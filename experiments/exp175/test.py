@@ -10,7 +10,12 @@ import pytest
 import torch
 from experiments.exp175 import dataset, recipe
 from experiments.exp175.analyse import summarize
-from experiments.exp175.compute import transfer_parameters, verify_parameters
+from experiments.exp175.compute import (
+    transfer_parameters,
+    varied_example_rows,
+    verify_parameters,
+    windowed_spike_distances,
+)
 from experiments.exp175.custom.reconstruction import pixel_mse, pixel_output
 from experiments.exp175.custom.snapshots import capture_selected
 from experiments.exp175.custom.streaming import (
@@ -36,6 +41,41 @@ def test_configuration_contract():
     assert cfg["white_pixel_count"] == 20.0
     cfg["window_steps"][0][0] = -1
     assert recipe.configuration()["window_steps"][0][0] == 500
+
+
+def test_windowed_spike_distance_preserves_neurons_and_compensates_delay():
+    traces = {s: np.zeros((4, 1, 2), dtype=bool) for s in "ABC"}
+    traces["A"][0, 0, 0] = True
+    traces["B"][0, 0, 1] = True
+    traces["C"][1, 0, 0] = True
+    cfg = dict(dt_ms=1.0, window_steps=[[1, 4], [1, 4]])
+    distances, cosines = windowed_spike_distances(
+        traces, np.array([0]), np.array([0]), cfg, tau_ms=2.0, lag_ms=1.0
+    )
+    assert distances[0, 0] == 0
+    expected = np.sqrt((1 + np.exp(-1) + np.exp(-2)) / 2)
+    assert distances[1, 0] == pytest.approx(expected)
+    np.testing.assert_allclose(cosines[:, 0], [1, 0])
+    unshifted, _ = windowed_spike_distances(
+        traces, np.array([0]), np.array([0]), cfg, tau_ms=2.0, lag_ms=0.0
+    )
+    assert unshifted[0, 0] > 0
+
+
+def test_varied_examples_cover_digits_from_validation_without_quality_selection():
+    digits = np.repeat([9, 3, 0, 1, 2, 4, 5, 6, 7, 8, 0], 4)
+    arrays = dict(
+        digits=digits,
+        original_ids=np.repeat(np.arange(11), 4),
+        validation_rows=np.arange(0, 44, 4),
+    )
+    rows = varied_example_rows(arrays)
+    np.testing.assert_array_equal(digits[rows], np.arange(10))
+    assert rows[0] == 8  # First validation zero, before its second occurrence.
+    assert [row % 4 for row in rows] == [digit % 4 for digit in range(10)]
+    arrays["validation_rows"] = arrays["validation_rows"][:-2]
+    with pytest.raises(ValueError, match="no digit 8"):
+        varied_example_rows(arrays)
 
 
 def test_single_ping_contains_only_one_body_and_transfers_weights(tmp_path):

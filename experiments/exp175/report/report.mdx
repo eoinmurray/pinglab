@@ -3,76 +3,179 @@ id: exp175
 title: "Reconstructing attended MNIST digits"
 author: "Eoin Murray"
 created_at: "2026-11-18T11:01:49Z"
-updated_at: "2026-11-25T12:42:00Z"
-description: "Saved validation results for direct relay training and single-PING reconstruction transferred into a fixed attention circuit."
+updated_at: "2026-12-01T12:35:56Z"
+description: "Saved validation results for Full Relay training and single-PING reconstruction transferred into a fixed attention circuit."
 collection: ["experiments"]
-tags: ["draft"]
+tags: ["draft", "data"]
 inputs: ["exp175"]
 ---
 
 import RunFigure from '../../../site/src/components/RunFigure.astro';
-import Results from './Results.astro';
+import './figures.css';
 
 ## Abstract
 
-<Results abstract />
+We tested whether a spiking relay circuit could select and reconstruct an attended image from two competing inputs. Training an encoder and decoder through the full relay produced recognisable reconstructions. Transferring weights learned around a single PING population initially produced almost no output, but increasing relay excitation restored reconstruction without changing either learned matrix. Filtered spike patterns in the receiver more closely resembled the attended sender than the distractor in both configurations. These validation results support selective transmission and show that successful transfer depends on matching circuit activity levels.
 
 ## Results
 
-<Results />
-
 ### Training curves
 
-<RunFigure experiment="exp175" file="learning-curves.svg" number={1} id="fig-training-curves" alt="Training and validation pixel MSE across ten epochs for direct relay training and single-PING training.">
-  Direct relay training (left) and single-PING training (right). Solid curves show
-  fixed-weight validation MSE; dashed curves show online training MSE. Stars mark
-  the selected checkpoint. Epoch zero is the initial validation baseline. Vertical
-  scales differ; both runs use seed 175001 and select epoch 10.
+We compared two training procedures for reconstructing an attended MNIST image. Full Relay training optimised the shared **784-channel sensory-input→A/B excitatory encoder weights** and the **C excitatory→784-pixel output decoder weights**, with both competing images present and a contrast cue identifying the target. Single PING training optimised the **784-channel sensory-input→single-PING excitatory encoder weights** and the **single-PING excitatory→784-pixel output decoder weights**, receiving only the target stream. These matrices were subsequently copied into the relay, with the decoder reading C, without further training. Local E/I and A/B→C relay weights remained fixed during training. Both procedures minimised pixel mean-squared reconstruction error over ten epochs using 1,000 training images, with checkpoint selection based on 100 validation images.
+
+<RunFigure experiment="exp175" file="learning-curves.svg" number={1} id="fig-training-curves" alt="Training and validation pixel MSE across ten epochs for Full Relay training and single-PING training.">
+  Full Relay (left) and Single PING (right). Solid lines show validation pixel MSE;
+  dashed lines show training MSE. Stars mark selected checkpoints; epoch zero is
+  the initial baseline. Vertical scales differ.
 </RunFigure>
 
-### Direct relay reconstructions
+### Learned weight distributions
 
-<RunFigure experiment="exp175" file="reconstructions.svg" number={2} id="fig-reconstructions" alt="Input images, attended targets and direct relay reconstructions for eight predetermined validation presentations.">
-  First two validation targets in all four cue conditions, retained without
-  selection by reconstruction quality. Columns show image A, image B, the attended
-  target and the directly trained relay output. Row labels give the attended sender
-  and scoring phase: 50–90 ms or 150–190 ms, around a cue switch at 100 ms.
-  All images share a fixed 0–1 intensity scale; predictions are clipped only for
-  display. This figure contains reconstructions, not spike rasters.
+<RunFigure experiment="exp175" file="learned-weight-distributions.svg" number={2} id="fig-learned-weights" alt="Histograms comparing Full Relay and Single PING encoder and decoder weights at their selected training checkpoints.">
+  Encoder (A) and decoder (B) weights from the selected training snapshots.
+  Black shows Full Relay; red shows Single PING, whose encoder and decoder were
+  copied unchanged into Single Transfer. Each panel uses 60 common bins spanning
+  both matrices, including zero weights, with probability density on a logarithmic
+  vertical scale. Weights are shown in µS without rescaling. The 32-fold transfer
+  adjustment affected only A/B-to-C relay excitation, which is not plotted here.
 </RunFigure>
 
-### Single-PING transfer
+Full Relay likely learned larger weights to compensate for the additional A/B→C transmission stage: stronger encoder weights can help drive activity through the fixed relay, while stronger decoder weights can reconstruct pixels from weaker C activity. Single PING’s decoder reads directly from the stimulated population, so it avoids that bottleneck. The reconstruction loss imposed no explicit penalty on weight size or firing rate, allowing this compensation.
 
-<RunFigure experiment="exp175" file="transfer-comparison.svg" number={3} id="fig-transfer" alt="Paired validation MSE before and after transfer from a single PING into the relay.">
-  Paired single-draw evaluation of 400 presentations from 100 validation images.
-  The encoder and decoder are copied into the frozen relay with zero fine-tuning
-  updates. Lower pixel MSE is better. This comparison does not establish that the
-  relay selects attended content.
+### Full Relay
+
+Figure 3 shows reconstructions from the Full Relay training case, where the shared sensory encoder and C-to-pixel decoder were trained through the complete A/B→C circuit with both competing images present. Local E/I and relay connections remained fixed during training.
+
+<RunFigure experiment="exp175" file="reconstructions.svg" number={3} id="fig-reconstructions" alt="Input images, attended targets and Full Relay reconstructions for target digits zero through nine.">
+  Columns show inputs A and B, the attended target and Full Relay reconstruction
+  for digits 0–9. Row labels identify the attended sender and scoring phase:
+  50–90 ms or 150–190 ms. Images share a 0–1 display scale.
 </RunFigure>
 
-<RunFigure experiment="exp175" file="transfer-reconstructions.svg" number={4} id="fig-transfer-examples" alt="Matched single-PING and transferred relay reconstructions for the first two validation targets across cue conditions.">
-  The first two validation targets in all four cue conditions, using the paired
-  evaluation draw. Columns show both inputs, target, single-PING output and
-  transferred relay output. Rows are chosen by dataset order, not performance;
-  grayscale uses the same fixed 0–1 display range as Figure 2. The single PING
-  receives only the target sender's stream; the relay receives both inputs.
+### Single Transfer
+
+Figure 4 compares reconstructions from Single PING training with those produced after transferring its learned encoder and decoder into the full A/B→C relay. The transferred matrices received no further training; **sender-to-C excitation was increased 32-fold** to restore reconstruction with both competing inputs present.
+
+<RunFigure experiment="exp175" file="transfer-reconstructions.svg" number={4} id="fig-transfer-examples" alt="Matched single-PING and transferred relay reconstructions for target digits zero through nine.">
+  Columns show inputs A and B, the attended target, Single PING reconstruction
+  and adjusted Single Transfer reconstruction for digits 0–9. Single PING receives
+  only the target stream; Single Transfer receives both inputs with the same learned
+  encoder and decoder. Row labels identify cue and phase; images share a 0–1 scale.
 </RunFigure>
+
+### Spike-pattern similarity
+
+<RunFigure experiment="exp175" file="filtered-spike-cosine-distributions.svg" number={5} id="fig-spike-similarity" alt="Filtered-spike cosine similarity distributions between receiver C and the attended or distractor sender for Full Relay and adjusted Single Transfer.">
+  Full Relay (left) and adjusted Single Transfer (right). Black compares C's
+  excitatory spike patterns with the attended sender; red compares them with the
+  distractor. Higher cosine similarity means closer patterns; dashed lines mark
+  medians. Each distribution contains 400 presentations of 100 validation images,
+  using 10 ms exponential filtering, 2 ms sender-delay compensation and the
+  attended 40 ms scoring window.
+</RunFigure>
+
+1. **Both configurations favour the attended sender:** C’s spike patterns generally resemble the cued sender more than the distractor.
+2. **Full Relay separates attended and distractor patterns more clearly**, with less overlap between their similarity distributions.
+3. **The advantage mainly concerns lower distractor similarity.** Resemblance to the attended sender is similar across configurations, while Full Relay’s output resembles the distractor less.
+4. **Single Transfer retains selective transmission** after the relay excitation adjustment, although its separation is weaker.
+5. **The cause remains unresolved:** encoder training and relay excitation differ, so the figure cannot isolate their contributions.
+
+
 
 ## Methods
 
-1. **Spike-count reconstruction loss.** Count each pixel neuron's spikes within
-   the attended scoring window and minimise pixel mean-squared error:
+### 1. Full Relay training and learned weights
 
-   $$
-   \mathcal{L} = \frac{1}{784B}
-   \sum_{b=1}^{B}\sum_{p=1}^{784}
-   \left(\frac{n_{bp}}{n_{\mathrm{white}}} - x_{bp}\right)^2.
-   $$
+Full Relay training used 1,000 training and 100 validation MNIST images from
+separate, stratified subsets of the source model's seed-42 partitions. Each
+200-ms presentation paired a target with a different-digit distractor from the
+same split. Training varied the distractor, target sender and supervised cue
+phase between epochs.
 
-   Here, $\mathcal{L}$ is the loss, $B$ is batch size, $b$ indexes images,
-   $p$ indexes the 784 pixels, $n_{bp}$ is the corresponding output spike count,
-   $n_{\mathrm{white}}$ is the configured count representing white, and $x_{bp}$
-   is the original attended image's pixel value divided by 255. Counts remain
-   unclipped so overshoot is penalised. Surrogate gradients train the shared
-   input encoder and pixel readout; attention weights stay fixed. No
-   classification or firing-rate penalty is added.
+The only trained matrices were the shared sensory encoder
+$W_{\mathrm{enc}}\in\mathbb{R}^{1024\times784}$ and pixel decoder
+$W_{\mathrm{dec}}\in\mathbb{R}^{1024\times784}$, with entries in $\mu\mathrm{S}$.
+The encoder mapped each sender's 784 sensory channels into its 1,024 excitatory
+neurons, using identical weights for A and B. The decoder mapped C's excitatory
+neurons into 784 spiking pixel-output neurons. These are native parameter shapes:
+the encoder indexes target neurons by input channels, whereas the decoder indexes
+source neurons by output neurons. The encoder and local E/I weights
+were initialised from the unpenalised TR02 PING model; the decoder was initialised
+from a normal distribution with mean 0.05 and standard deviation 0.04
+$\mu\mathrm{S}$, clamped below at zero. Both learned matrices were constrained
+nonnegative. Local E/I and A/B-to-C relay weights remained fixed.
+
+### 2. Contrast cue in the sensory input
+
+Both images remained present. The cue changed their spatial contrast while
+preserving the same mean input rate for each sender:
+
+$$
+r^H_{sp}=\mu+\alpha(x_{sp}-\bar x_s),\qquad
+r^L_{sp}=\mu+\frac{\alpha}{12}(x_{sp}-\bar x_s),\qquad
+\alpha=\frac{\mu}{\max(\bar x_A,\bar x_B)}. \tag{1}
+$$
+
+Here $r^H_{sp}$ and $r^L_{sp}$ are input rates in Hz,
+$s\in\{A,B\}$ identifies the sender, $p$ indexes pixels,
+$x_{sp}\in[0,1]$ is its image intensity, and $\bar x_s$ is its mean across pixels.
+The common mean rate is $\mu\approx35.45$ Hz; $\alpha$ scales image modulation
+in Hz. Superscripts $H$ and $L$ denote high and low contrast. Their modulation
+amplitudes differ twelvefold, but both have mean $\mu$. At each 0.1-ms timestep,
+each input channel independently emitted a Bernoulli spike with probability
+$r_{sp}\Delta t$, where $\Delta t$ is the timestep in seconds. A received high
+contrast while B received low contrast, or conversely; these assignments switched
+at 100 ms. There was no separate cue-input population.
+
+### 3. Spike-count reconstruction loss
+
+The output reconstructed the sender assigned high contrast during the supervised
+phase. Output spikes were counted over $[50,90)$ ms or $[150,190)$ ms:
+
+$$
+\widehat x_{bp}=\frac{n_{bp}}{20},\qquad
+\mathcal L=\frac{1}{784N}\sum_{b=1}^{N}\sum_{p=1}^{784}
+(\widehat x_{bp}-x^{\mathrm{target}}_{bp})^2. \tag{2}
+$$
+
+Here $\mathcal L$ is the pixel mean-squared error, $N$ is batch size,
+$b$ indexes presentations, $n_{bp}$ is pixel-output
+neuron $p$'s spike count in that presentation's scoring window, and
+$x^{\mathrm{target}}_{bp}\in[0,1]$ is the original attended image.
+Twenty spikes represented white, corresponding to 500 Hz over 40 ms.
+Predictions $\widehat x_{bp}$ remained unclipped in the loss. The clean image
+entered only the objective, never the neural inputs. There was no classification
+loss or firing-rate penalty.
+
+### 4. Optimisation and checkpoint selection
+
+Training ran for ten epochs with seed 175001, shuffled batches of 64, AdamW
+learning rate $4\times10^{-4}$, zero weight decay and gradient clipping at 1.
+Gradients through spikes used a fast-sigmoid surrogate with slope 1. Validation
+covered both target locations and both scoring phases: 400 presentations per
+encoding draw, averaged over three fixed draws. The checkpoint with minimum
+validation loss was selected, including the untrained baseline as a candidate;
+epoch 10 was selected. The source model had already used this validation split
+for selection, so it was not an independent test set.
+
+### 5. Measuring selective transmission
+
+A separate saved evaluation compared C's excitatory spike pattern with those of
+the cued and distractor senders across 400 validation presentations using one
+encoding draw. Each neuron's spike train was filtered causally from trial onset
+with a 10-ms exponential decay. Sender trains were delayed by 2 ms to compensate
+for relay transmission. Concatenating filtered values across the 1,024 neurons
+and scoring-window timesteps gave receiver vector $\mathbf c$ and sender vector
+$\mathbf f_s$. Similarity was
+
+$$
+S_s=\frac{\mathbf c^\top\mathbf f_s}
+{\lVert\mathbf c\rVert_2\lVert\mathbf f_s\rVert_2}. \tag{3}
+$$
+
+Here $S_s$ is cosine similarity for sender $s$, and $\lVert\cdot\rVert_2$ is the
+Euclidean norm; zero-norm comparisons were assigned zero. Neuron correspondence
+was preserved rather than averaging population rates. A presentation favoured
+the cued sender when $S_{\mathrm{cued}}>S_{\mathrm{distractor}}$.
+This measures selective transmission under the imposed contrast cue, not general
+attention. The four presentations per validation image are dependent observations.

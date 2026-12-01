@@ -1,12 +1,16 @@
 ---
 import Table from '../../../site/src/components/Table.astro';
-import { reportSnapshots } from '../../../site/src/lib/report-data';
+import { reportData, reportSnapshots } from '../../../site/src/lib/report-data';
 import { formatTableNumber as n } from '../../../site/src/lib/table-number';
 const single = await reportSnapshots('exp175', { computeInput: 'compute', snapshots: { single: 'best-validation/snapshot.json', transfer: 'relay-evaluation-start/snapshot.json' } });
 const direct = await reportSnapshots('exp175', { computeInput: 'direct', snapshots: { direct: 'best-validation/snapshot.json' } });
-const configs = [direct.configuration, single.configuration, single.configuration];
-const snapshots = [direct.snapshots.direct, single.snapshots.single, single.snapshots.transfer];
-const labels = ['Direct relay', 'Single PING', 'Transferred relay'];
+const data = await reportData('exp175');
+const transfer = data.transfer.excitation_gain
+  ? await reportSnapshots('exp175', { computeInput: 'transfer', snapshots: { transfer: 'relay-evaluation-start/snapshot.json' } })
+  : single;
+const configs = [direct.configuration, single.configuration, transfer.configuration];
+const snapshots = [direct.snapshots.direct, single.snapshots.single, transfer.snapshots.transfer];
+const labels = ['Full Relay', 'Single PING', 'Single Transfer'];
 const symbols = { A_E: 'E_A', A_I: 'I_A', B_E: 'E_B', B_I: 'I_B', C_E: 'E_C', C_I: 'I_C', readout: 'R', X_A: 'X_A', X_B: 'X_B', X_C: 'X_C', score_window: 'M' };
 const math = id => ({ math: symbols[id] });
 const row = (label, read) => [label, ...snapshots.map((s, i) => read(s.network, configs[i], i))];
@@ -30,6 +34,7 @@ const groups = [
  row('Mean sensory rate / contrast ratio', (_, c) => `${n(c.mean_input_hz)} Hz/channel / ${n(c.contrast_ratio)}`),
  row('AMPA / GABA decay', (_, c) => `${n(c.tau_ampa_ms)} / ${n(c.tau_gaba_ms)} ms`),
  row('Relay decay / delay', (_, c,i) => i===1 ? 'Inapplicable' : `${n(c.relay_tau_ms)} / ${n(c.relay_delay_ms)} ms`),
+ row('Relay total input to E / I per sender', (_, c,i) => i===1 ? 'Inapplicable' : `${n(c.relay_e_total_us)} / ${n(c.relay_i_total_us)} µS`),
  ] },
  { label: 'Training and measurement', rows: [
  row('Training / validation images', (_,c) => `${n(c.train_images)} / ${n(c.validation_images)}`),
@@ -51,16 +56,14 @@ const matrices = snapshots.map((s, index) => {
 });
 ---
 <Table number="A1" headers={['Parameter', ...labels]} groups={groups} id="parameters">
-  Settings are read from each selected source's native snapshots and recorded
-  configuration. E and I are excitatory and inhibitory populations, R the pixel
-  readout, X external inputs and M the measurement mask. Numerical quantities use
-  two significant figures; seed identifiers are exact. The transferred relay uses
-  the single-PING checkpoint with no further training. X_C is silent.
+  Settings for the three displayed circuits. E and I denote excitatory and
+  inhibitory populations, R the pixel readout, X external inputs and M the
+  measurement mask. X_C is silent. Quantities use two significant figures;
+  seed identifiers are exact.
 </Table>
 {matrices.map((m,i)=><Table number={`A${i+2}`} headers={m.headers} rows={m.rows} rowHeaders label={`${labels[i]} connectivity`}>
-  Sources are rows and targets columns. W denotes the exact per-connection matrix
-  retained in this model's snapshot, in µS; j indexes target neurons and i source
-  neurons. Density counts eligible pairs, including zero weights; autapses are
-  excluded where specified by the native graph. Disabled zero projections remain
-  distinct from absent connections. M controls measurement and has no projection.
+  Rows are sources; columns are targets. Cells give eligible-pair density and
+  weight in µS. W is the saved weight matrix; j indexes target neurons and i
+  source neurons. Density includes zero weights and respects self-connection
+  exclusions. Disabled and absent connections are distinguished; M has no projection.
 </Table>)}

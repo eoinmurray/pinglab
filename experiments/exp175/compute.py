@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -21,7 +22,7 @@ from experiments.exp175.custom.snapshots import capture_selected
 from experiments.exp175.custom.streaming import native_spike_counts
 from experiments.exp175.custom.transfer import inference_checkpoint
 from pingstore.library import Store, source_run, stage_run, utc_now, write_json_atomic
-from snnlab import sim
+from snnlab import lang, sim
 
 
 def load_tr02(cfg):
@@ -126,16 +127,22 @@ def verify_parameters(final, initial, *, require_change):
     return changes
 
 
-def record_examples(run, bundle, path, arrays, cfg):
-    """After future training, retain the first two validation targets in all cue conditions."""
-    rows = list(range(cfg["train_images"], cfg["train_images"] + 8))
+def record_examples(run, bundle, path, arrays, cfg, *, rows=None, checkpoint=None):
+    """Retain predetermined validation presentations without quality selection."""
+    rows = (
+        list(range(cfg["train_images"], cfg["train_images"] + 8))
+        if rows is None
+        else list(rows)
+    )
     binding = replace(
         dataset.binding(path, cfg, "validation"), sample_indices=tuple(rows)
     )
     with native_spike_counts():
         result = sim.simulate(
             bundle=bundle,
-            checkpoint=run.export / "best.checkpoint",
+            checkpoint=checkpoint
+            if checkpoint is not None
+            else run.export / "best.checkpoint",
             input_bindings=[binding],
             device=cfg["device"],
             batch_size=1,
@@ -168,7 +175,75 @@ def record_examples(run, bundle, path, arrays, cfg):
         phase=np.asarray(phase),
         reconstructed=result.outputs["pixels"].detach().cpu().numpy(),
         counts=result.outputs["counts"].detach().cpu().numpy(),
+        digits=arrays["digits"][rows],
+        original_ids=arrays["original_ids"][rows],
+        source_rows=np.asarray(rows),
     )
+
+
+def varied_example_rows(arrays):
+    """First validation target per digit, cycling A/B and scoring phase."""
+    rows = []
+    for digit in range(10):
+        candidates = arrays["validation_rows"][
+            arrays["digits"][arrays["validation_rows"]] == digit
+        ]
+        if not len(candidates):
+            raise ValueError(f"Validation split has no digit {digit}")
+        base = int(candidates[0])
+        row = base + digit % 4
+        if arrays["original_ids"][row] != arrays["original_ids"][base]:
+            raise ValueError("Cue variants must share a target identity")
+        rows.append(row)
+    return rows
+
+
+def reconstruct_examples(identity, device):
+    """Evaluate ten class-balanced examples from the saved Full Relay checkpoint."""
+    started = time.perf_counter()
+    source = source_run(
+        ROOT / ".pingstore", identity, experiment=recipe.SLUG, stage="compute"
+    )
+    cfg = dict(source.details["execution"]["configuration"])
+    if cfg.get("architecture", "relay") != "relay":
+        raise ValueError("Varied examples require Full Relay training")
+    cfg.update(device=device, threads=1, architecture="relay")
+    torch.set_num_threads(cfg["threads"])
+    with np.load(source.file("dataset.npz")) as saved:
+        arrays = dict(saved)
+    rows = varied_example_rows(arrays)
+    bundle = lang.load_bundle(source.file("network.bundle"))
+    with stage_run(
+        ROOT,
+        recipe.SLUG,
+        "compute",
+        inputs={"trained": source},
+        configuration=cfg,
+        phase="varied-examples",
+    ) as run:
+        record_examples(
+            run,
+            bundle,
+            source.file("dataset.npz"),
+            arrays,
+            cfg,
+            rows=rows,
+            checkpoint=source.file("best.checkpoint"),
+        )
+        write_json_atomic(
+            run.export / "selection.json",
+            dict(
+                rule="First validation target per digit 0–9; variant digit modulo four; no selection by output quality",
+                source_rows=rows,
+                digits=list(range(10)),
+                checkpoint="best.checkpoint",
+                training_updates=0,
+            ),
+        )
+        write_json_atomic(
+            run.export / "timing.json",
+            dict(total_seconds=time.perf_counter() - started),
+        )
 
 
 def compute(cfg, *, run_id=None):
@@ -293,6 +368,372 @@ def transfer_parameters(base, selected):
     return result
 
 
+def windowed_spike_distances(traces, cues, phases, cfg, *, tau_ms=10.0, lag_ms=2.0):
+    """Windowed van Rossum distances, preserving the common neuron ordering."""
+    dt = cfg["dt_ms"]
+    lag = round(lag_ms / dt)
+    if tau_ms <= 0 or lag < 0 or not math.isclose(lag * dt, lag_ms):
+        raise ValueError(
+            "Require a positive timescale and nonnegative timestep-aligned lag"
+        )
+    steps, batch, cells = traces["C"].shape
+    if any(x.shape != (steps, batch, cells) for x in traces.values()):
+        raise ValueError("Sender and receiver spike arrays must have matching axes")
+    states = np.zeros((3, batch, cells), dtype=np.float64)
+    totals = np.zeros((7, batch), dtype=np.float64)
+    windows = np.asarray(cfg["window_steps"])[phases]
+    decay = np.exp(-dt / tau_ms)
+    for step in range(steps):
+        states *= decay
+        states[0] += traces["C"][step]
+        if step >= lag:
+            a, b = traces["A"][step - lag], traces["B"][step - lag]
+            states[1] += np.where(cues[:, None] == 0, a, b)
+            states[2] += np.where(cues[:, None] == 0, b, a)
+        mask = (windows[:, 0] <= step) & (step < windows[:, 1])
+        c, t, d = states
+        values = ((c - t) ** 2, (c - d) ** 2, c * c, t * t, d * d, c * t, c * d)
+        for total, value in zip(totals, values, strict=True):
+            total += value.sum(1) * mask
+    distances = np.sqrt(totals[:2] * dt / tau_ms / cells)
+    norms = np.sqrt(totals[2] * totals[3:5])
+    cosines = np.divide(totals[5:7], norms, out=np.zeros_like(norms), where=norms > 0)
+    return distances, cosines
+
+
+def record_spike_distances(full_identity, transfer_identity, device):
+    """Record both relay cases across the common 400-presentation validation set."""
+    started = time.perf_counter()
+    store = Store(ROOT / ".pingstore")
+    full = source_run(
+        store.root, full_identity, experiment=recipe.SLUG, stage="compute"
+    )
+    transfer = source_run(
+        store.root,
+        transfer_identity,
+        experiment=recipe.SLUG,
+        stage="compute",
+        phase="retuned-transfer",
+    )
+    trained = store.get(transfer.details["inputs"]["trained"]["run_id"])
+    with np.load(full.file("dataset.npz")) as z:
+        arrays = dict(z)
+    with np.load(trained.file("dataset.npz")) as z:
+        for key in (
+            "features",
+            "original_ids",
+            "digits",
+            "variants",
+            "validation_rows",
+        ):
+            np.testing.assert_array_equal(arrays[key], z[key])
+    cfgs = [
+        dict(r.details["execution"]["configuration"], device=device)
+        for r in (full, transfer)
+    ]
+    for key in (
+        "seed",
+        "dt_ms",
+        "steps",
+        "window_steps",
+        "contrast_ratio",
+        "mean_input_hz",
+    ):
+        if cfgs[0][key] != cfgs[1][key]:
+            raise ValueError(f"Relay cases differ in input or scoring protocol: {key}")
+    torch.set_num_threads(1)
+    rows = np.arange(cfgs[0]["train_images"], len(arrays["ids"]))
+    if len(rows) != 400 or len(np.unique(arrays["original_ids"][rows])) != 100:
+        raise ValueError(
+            "Expected the existing 100-image, 400-presentation validation set"
+        )
+    configuration = dict(
+        tau_ms=10.0,
+        lag_ms=2.0,
+        device=device,
+        batch_size=40,
+        validation_images=100,
+        presentations=400,
+        encoding_draws=1,
+        distance="sqrt(dt/tau * sum_time,sum_neurons((filtered_C-filtered_sender_delayed)^2) / 1024)",
+        window="Saved 40-ms attended scoring window; causal filters start at trial time zero",
+        scope="Neuron-preserving hidden relay comparison; four dependent cue presentations per validation target, not an independent test set",
+    )
+    records = []
+    with stage_run(
+        ROOT,
+        recipe.SLUG,
+        "compute",
+        inputs={"full": full, "transfer": transfer},
+        configuration=configuration,
+        phase="spike-distances",
+    ) as run:
+        for (
+            case,
+            source,
+            cfg,
+            bundle_name,
+            checkpoint_name,
+            dataset_source,
+            diagram,
+        ) in (
+            (
+                "Full Relay",
+                full,
+                cfgs[0],
+                "network.bundle",
+                "best.checkpoint",
+                full,
+                "circuit.svg",
+            ),
+            (
+                "Single Transfer",
+                transfer,
+                cfgs[1],
+                "relay.bundle",
+                "relay-transfer.checkpoint",
+                trained,
+                "relay-circuit.svg",
+            ),
+        ):
+            local = run.export / case.lower().replace(" ", "-")
+            local.mkdir()
+            bundle = lang.load_bundle(source.file(bundle_name))
+            bundle.write(local / "network.bundle", visualise=False)
+            shutil.copyfile(source.file(diagram), local / "circuit.svg")
+            for start in range(0, len(rows), 40):
+                selected_rows = rows[start : start + 40]
+                binding = replace(
+                    dataset.binding(
+                        dataset_source.file("dataset.npz"), cfg, "validation"
+                    ),
+                    sample_indices=tuple(int(r) for r in selected_rows),
+                )
+                with native_spike_counts():
+                    result = sim.simulate(
+                        bundle=bundle,
+                        checkpoint=source.file(checkpoint_name),
+                        input_bindings=[binding],
+                        seed=cfg["seed"],
+                        device=device,
+                        batch_size=40,
+                        diagnostics=False,
+                        retain_outputs=False,
+                        recording=sim.RecordingSpec(
+                            signals=[
+                                sim.SignalRecording(f"{s}_E.spikes") for s in "ABC"
+                            ]
+                        ),
+                        snapshot=sim.SnapshotSpec(
+                            local / "simulation-start", stage="start", parameters=True
+                        )
+                        if start == 0
+                        else None,
+                        performance=sim.Performance(
+                            compile_mode=cfg["compile_mode"], precision=cfg["precision"]
+                        ),
+                        retain_parameters=False,
+                        retain_final_state=False,
+                        retain_runtime_state=False,
+                    )
+                traces = {
+                    s: result.recorded_signals[f"{s}_E.spikes"]
+                    .detach()
+                    .cpu()
+                    .numpy()
+                    .astype(bool)
+                    for s in "ABC"
+                }
+                del result
+                np.savez_compressed(
+                    local / f"spikes-{start:03d}.npz", rows=selected_rows, **traces
+                )
+                presentations = [
+                    dataset.presentation(arrays, int(r), cfg) for r in selected_rows
+                ]
+                cues = np.array([p[1] for p in presentations])
+                phases = np.array([p[2] for p in presentations])
+                distances, cosines = windowed_spike_distances(traces, cues, phases, cfg)
+                for i, row in enumerate(selected_rows):
+                    records.append(
+                        dict(
+                            case=case,
+                            source_row=int(row),
+                            original_id=int(arrays["original_ids"][row]),
+                            digit=int(arrays["digits"][row]),
+                            cue="AB"[cues[i]],
+                            phase=int(phases[i]) + 1,
+                            target_distance=float(distances[0, i]),
+                            distractor_distance=float(distances[1, i]),
+                            target_cosine=float(cosines[0, i]),
+                            distractor_cosine=float(cosines[1, i]),
+                        )
+                    )
+                del traces
+                write_json_atomic(
+                    run.export / "distances.json",
+                    dict(protocol=configuration, rows=records),
+                )
+                print(
+                    f"{case}: {start + len(selected_rows)}/400 ({time.perf_counter() - started:.1f} s)",
+                    flush=True,
+                )
+        write_json_atomic(
+            run.export / "timing.json",
+            dict(total_seconds=time.perf_counter() - started),
+        )
+
+
+def retune_transfer(identity, excitation_gain, device):
+    """Paired fixed-weight evaluation after scaling only A/B→C excitation."""
+    if not math.isfinite(excitation_gain) or excitation_gain <= 0:
+        raise ValueError("Relay excitation gain must be finite and positive")
+    started = time.perf_counter()
+    source = source_run(
+        ROOT / ".pingstore", identity, experiment=recipe.SLUG, stage="compute"
+    )
+    original = dict(source.details["execution"]["configuration"])
+    if original.get("architecture") != "single":
+        raise ValueError("Retuning requires a single-PING training source")
+    cfg = dict(original, architecture="relay", device=device, threads=1)
+    cfg["relay_e_total_us"] *= excitation_gain
+    torch.set_num_threads(cfg["threads"])
+    selected = sim.load_training_checkpoint(source.file("best.checkpoint"))
+    baseline = sim.load_training_checkpoint(source.file("relay-transfer.checkpoint"))
+    tuned = {name: value.clone() for name, value in baseline.parameters.items()}
+    for sender in "AB":
+        tuned[f"{sender}_E_to_C_E.weight"] *= excitation_gain
+    changed = {
+        name
+        for name in tuned
+        if not torch.equal(tuned[name], baseline.parameters[name])
+    }
+    if changed != {"A_E_to_C_E.weight", "B_E_to_C_E.weight"}:
+        raise ValueError("Retuning must change only the two excitatory relay matrices")
+    for name in recipe.TRAINABLE:
+        if not torch.equal(tuned[name], selected.parameters[name]):
+            raise ValueError(f"Learned parameter changed: {name}")
+    with np.load(source.file("dataset.npz")) as saved:
+        arrays = dict(saved)
+    rows = np.arange(cfg["train_images"], len(arrays["ids"]))
+    pilot_rows = varied_example_rows(arrays)
+    pilot_ids = set(arrays["original_ids"][pilot_rows].tolist())
+    remaining = np.array(
+        [int(arrays["original_ids"][row]) not in pilot_ids for row in rows]
+    )
+    expected = arrays["features"][rows] / 255.0
+    pairs = [dataset.presentation(arrays, int(row), cfg) for row in rows]
+    distractors = np.array(
+        [arrays["features"][pair[1 - sender]] / 255.0 for pair, sender, _ in pairs]
+    )
+    with stage_run(
+        ROOT,
+        recipe.SLUG,
+        "compute",
+        inputs={"trained": source},
+        configuration=cfg,
+        phase="retuned-transfer",
+    ) as run:
+        bundle = recipe.author_network(cfg)
+        bundle.write(run.export / "relay.bundle", visualise=False)
+        bundle.visualise(run.export / "relay-circuit.svg", view="circuit")
+        inference_checkpoint(
+            bundle,
+            tuned,
+            run.export / "relay-transfer.checkpoint",
+            seed=cfg["seed"],
+            source_epoch=int(selected.data_state["epoch"]),
+        )
+        outputs, comparison = {}, {}
+        for name, network, local, checkpoint in (
+            (
+                "single",
+                lang.load_bundle(source.file("network.bundle")),
+                dict(original, device=device),
+                source.file("best.checkpoint"),
+            ),
+            (
+                "baseline",
+                lang.load_bundle(source.file("relay.bundle")),
+                dict(original, architecture="relay", device=device),
+                source.file("relay-transfer.checkpoint"),
+            ),
+            ("relay", bundle, cfg, run.export / "relay-transfer.checkpoint"),
+        ):
+            tick = time.perf_counter()
+            with native_spike_counts():
+                result = sim.simulate(
+                    bundle=network,
+                    checkpoint=checkpoint,
+                    input_bindings=[
+                        dataset.binding(source.file("dataset.npz"), local, "validation")
+                    ],
+                    seed=cfg["seed"],
+                    device=device,
+                    batch_size=10,
+                    diagnostics=False,
+                    performance=sim.Performance(
+                        compile_mode=cfg["compile_mode"], precision=cfg["precision"]
+                    ),
+                    snapshot=sim.SnapshotSpec(
+                        run.export / f"{name}-evaluation-start",
+                        stage="start",
+                        parameters=True,
+                    ),
+                    retain_parameters=False,
+                    retain_final_state=False,
+                    retain_runtime_state=False,
+                )
+            prediction = result.outputs["pixels"].detach().cpu().numpy()
+            if prediction.shape != expected.shape or not np.isfinite(prediction).all():
+                raise ValueError("Invalid retuned reconstruction output")
+            losses = ((prediction - expected) ** 2).mean(1)
+            distractor_losses = ((prediction - distractors) ** 2).mean(1)
+            outputs[name] = prediction
+            comparison[name] = dict(
+                pixel_mse=float(losses.mean()),
+                remaining_90_images_mse=float(losses[remaining].mean()),
+                pilot_10_images_mse=float(losses[~remaining].mean()),
+                target_closer_fraction=float((losses < distractor_losses).mean()),
+                mean_output=float(prediction.mean()),
+                blank_presentations=int(np.all(prediction == 0, axis=1).sum()),
+                seconds=time.perf_counter() - tick,
+            )
+            print(name, json.dumps(comparison[name]), flush=True)
+        np.savez_compressed(
+            run.export / "transfer-reconstructions.npz",
+            rows=rows,
+            original_ids=arrays["original_ids"][rows],
+            digits=arrays["digits"][rows],
+            images_A=np.array([arrays["features"][p[0][0]] / 255.0 for p in pairs]),
+            images_B=np.array([arrays["features"][p[0][1]] / 255.0 for p in pairs]),
+            targets=expected,
+            cue=np.array([p[1] for p in pairs]),
+            phase=np.array([p[2] for p in pairs]),
+            **outputs,
+        )
+        write_json_atomic(
+            run.export / "transfer-metrics.json",
+            dict(
+                comparison=comparison,
+                excitation_gain=excitation_gain,
+                relay_finetuning_updates=0,
+                encoder_decoder_bit_identical=True,
+                changed_parameters=sorted(changed),
+                protocol="Paired MPS simulate-phase draw; all three conditions use batch 10 and the same inputs",
+                validation_images=100,
+                presentations=len(rows),
+                encoding_draws=1,
+                pilot_original_ids=sorted(pilot_ids),
+                selection="Gain chosen using ten validation target identities; remaining 90 were not used as tuning targets, but pilot distractors came from the same validation pool. Existing validation split, not an independent test.",
+            ),
+        )
+        write_json_atomic(
+            run.export / "timing.json",
+            dict(total_seconds=time.perf_counter() - started),
+        )
+
+
 def evaluate_transfer(run, single_bundle, selected, path, arrays, cfg):
     """Paired single-draw validation, without any relay training or selection."""
     started = time.perf_counter()
@@ -398,6 +839,24 @@ def main():
     commands.add_parser(
         "prepare-input", help="Create the small TR02 input export; no simulation"
     )
+    reconstructor = commands.add_parser(
+        "reconstruct", help="Evaluate ten varied Full Relay examples"
+    )
+    reconstructor.add_argument("--source", required=True)
+    reconstructor.add_argument("--device", default="mps")
+    retuner = commands.add_parser(
+        "retune-transfer",
+        help="Evaluate fixed learned weights with adjusted relay excitation",
+    )
+    retuner.add_argument("--source", required=True)
+    retuner.add_argument("--excitation-gain", type=float, required=True)
+    retuner.add_argument("--device", default="mps")
+    distances = commands.add_parser(
+        "spike-distances", help="Record full validation-set van Rossum distributions"
+    )
+    distances.add_argument("--full", required=True)
+    distances.add_argument("--transfer", required=True)
+    distances.add_argument("--device", default="mps")
     trainer = commands.add_parser(
         "train", help="Explicitly execute training; requires separate authorisation"
     )
@@ -442,6 +901,12 @@ def main():
         )
     elif args.command == "prepare-input":
         prepare_tr02_input(recipe.configuration())
+    elif args.command == "reconstruct":
+        reconstruct_examples(args.source, args.device)
+    elif args.command == "retune-transfer":
+        retune_transfer(args.source, args.excitation_gain, args.device)
+    elif args.command == "spike-distances":
+        record_spike_distances(args.full, args.transfer, args.device)
     else:
         timing = (
             {}
