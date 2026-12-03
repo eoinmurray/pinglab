@@ -47,6 +47,15 @@ neural timestep; it is not claimed to reduce training memory or runtime. No trai
 
 ## Commands
 
+Matched dynamics figures use `compute.py dynamics --source ANALYSE_ID --device cpu --duration-ms 2000`
+to replay the first validation presentation at both displayed relay checkpoints,
+recording A/B/C E/I spikes without training. Dynamics default to 2 s, with a cue
+switch at 1 s and diagnostic windows at 500–900 and 1500–1900 ms. Training and
+reconstruction evaluation retain their original 200-ms protocol. This requires explicit inference
+authorisation. Pass the resulting run to `analyse.py --dynamics COMPUTE_ID` alongside
+the existing training, transfer, reconstruction and spike-comparison sources;
+`present.py --source ANALYSE_ID` renders the two rasters and two phase figures.
+
 Inspect the scaffold and run non-simulating checks:
 
 ```sh

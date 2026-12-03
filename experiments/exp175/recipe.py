@@ -17,6 +17,47 @@ FROZEN = (
 )
 
 
+def dynamics_configuration():
+    """Timing and peak-based phase diagnostic for the relay examples."""
+    return dict(
+        duration_ms=2000.0,
+        phase_method="population_peak_interpolation_v2",
+        smoothing_ms=1.0,
+        minimum_peak_distance_ms=2.0,
+        peak_distance_checks_ms=(0.5, 1.0, 2.0, 3.0),
+        rate_check_windows_ms=((500.0, 600.0), (1500.0, 1600.0)),
+        prominence_fraction=0.1,
+        minimum_prominence_hz=0.05,
+        prominence_start_ms=50.0,
+        locking_window_cycles=5,
+    )
+
+
+def dynamics_replay_configuration(original, duration_ms, device):
+    """Extend diagnostic timing without changing the saved circuit or training."""
+    timing = configuration(
+        duration_ms=duration_ms,
+        switch_ms=duration_ms / 2,
+        windows_ms=(
+            (duration_ms * 0.25, duration_ms * 0.45),
+            (duration_ms * 0.75, duration_ms * 0.95),
+        ),
+        white_pixel_rate_hz=original["white_pixel_rate_hz"],
+    )
+    cfg = dict(original, device=device)
+    for key in (
+        "duration_ms",
+        "switch_ms",
+        "windows_ms",
+        "steps",
+        "switch_step",
+        "window_steps",
+        "white_pixel_count",
+    ):
+        cfg[key] = timing[key]
+    return cfg
+
+
 def configuration(**overrides):
     """Counts refer to unique images; cue contrast is a fixed mean-matched ratio."""
     cfg = dict(

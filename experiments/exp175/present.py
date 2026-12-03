@@ -273,6 +273,218 @@ def examples(
             )
 
 
+def wrapped_phase_trace(times, relative):
+    """Break every crossed wrap boundary, including multiple wraps per sample."""
+    wrapped = (relative + 0.5) % 1 - 0.5
+    winding = np.floor(relative + 0.5)
+    breaks = np.flatnonzero(np.diff(winding) != 0) + 1
+    return np.insert(times, breaks, np.nan), np.insert(wrapped, breaks, np.nan)
+
+
+def dynamics_markers(ax, cfg):
+    ax.axvline(cfg["switch_ms"], color=theme.INK_BLACK, ls="--", lw=1.2)
+    for start, end in cfg["windows_ms"]:
+        for boundary in (start, end):
+            ax.axvline(boundary, color=theme.GREY_MID, ls=":", lw=0.65)
+    ax.set_xlim(0, cfg["duration_ms"])
+
+
+def phase_peak_validation(source, run, plt, evidence):
+    """Show detected E peaks on fixed rate segments before and after the cue."""
+    windows = evidence["phase_method"]["rate_check_windows_ms"]
+    for case, label in (
+        ("full-relay", "Full Relay"),
+        ("single-transfer", "Single Transfer"),
+    ):
+        fig, axes = plt.subplots(3, 2, figsize=(12, 7), layout="constrained")
+        with np.load(source.file(f"{case}-phases.npz")) as phases:
+            t = phases["rate_time_ms"]
+            for row, sender in enumerate("ABC"):
+                rate = phases[f"rate_{sender}_hz"]
+                peaks = phases[f"peaks_{sender}_ms"]
+                peak_indices = np.rint(
+                    peaks / evidence["cases"][case]["configuration"]["dt_ms"]
+                ).astype(int)
+                for col, (start, stop) in enumerate(windows):
+                    ax = axes[row, col]
+                    inside = (t >= start) & (t <= stop)
+                    chosen = (peaks >= start) & (peaks <= stop)
+                    ax.plot(
+                        t[inside],
+                        rate[inside],
+                        color=theme.INK_BLACK,
+                        lw=1,
+                        label="Smoothed E rate",
+                    )
+                    ax.scatter(
+                        peaks[chosen],
+                        rate[peak_indices[chosen]],
+                        color=theme.DEEP_RED,
+                        s=12,
+                        label="Detected E peaks",
+                        zorder=3,
+                    )
+                    ax.set(
+                        title=f"{sender} · {start:g}–{stop:g} ms",
+                        xlabel="Time (ms)",
+                        ylabel="E population rate (Hz)",
+                        xlim=(start, stop),
+                    )
+            axes[0, 0].legend(frameon=False)
+        fig.suptitle(f"{label} · phase peak detection check", fontsize=theme.SIZE_BASE)
+        theme.label_panels(axes.ravel())
+        for suffix in ("svg", "png"):
+            fig.savefig(run.export / f"{case}-phase-validation.{suffix}", dpi=180)
+        plt.close(fig)
+
+
+def dynamics_figures(source, run, plt, evidence):
+    """Matched relay rasters and peak-based phase traces, without fitted shading."""
+    selection = evidence["selection"]
+    for case, label in (
+        ("full-relay", "Full Relay"),
+        ("single-transfer", "Single Transfer"),
+    ):
+        cfg = evidence["cases"][case]["configuration"]
+
+        caption = (
+            f"{label} · A: digit {selection['digits'][0]}, B: digit {selection['digits'][1]}"
+            f" · high contrast {selection['first_high_sender']} → "
+            f"{'B' if selection['first_high_sender'] == 'A' else 'A'}"
+        )
+        fig, axes = plt.subplots(1, 3, figsize=(12, 4.2), layout="constrained")
+        with np.load(source.file(f"{case}-spikes.npz")) as spikes:
+            for ax, sender in zip(axes, "ABC", strict=True):
+                ne, ni = cfg["n_e"], cfg["n_i"]
+                for population, offset, color in (
+                    ("E", 0, theme.INK_BLACK),
+                    ("I", ne, theme.DEEP_RED),
+                ):
+                    values = spikes[f"{sender}_{population}"]
+                    if values.shape != (cfg["steps"], ne if population == "E" else ni):
+                        raise ValueError("Invalid E/I raster dimensions")
+                    times, cells = np.nonzero(values)
+                    ax.scatter(
+                        times * cfg["dt_ms"],
+                        cells + offset + 1,
+                        marker=".",
+                        s=2.5,
+                        linewidths=0,
+                        color=color,
+                        rasterized=True,
+                    )
+                ax.axhline(ne + 0.5, color=theme.GREY_LIGHT, lw=0.5)
+                ax.text(
+                    0.98,
+                    0.96,
+                    "I",
+                    color=theme.DEEP_RED,
+                    ha="right",
+                    va="top",
+                    transform=ax.transAxes,
+                )
+                ax.text(
+                    0.98,
+                    0.72,
+                    "E",
+                    color=theme.INK_BLACK,
+                    ha="right",
+                    va="top",
+                    transform=ax.transAxes,
+                )
+                dynamics_markers(ax, cfg)
+                ax.set(
+                    title=f"{sender} · E/I raster",
+                    xlabel="Time (ms)",
+                    ylabel="Neuron index",
+                    ylim=(0.5, ne + ni + 0.5),
+                    yticks=[1, ne, ne + ni],
+                )
+        fig.suptitle(caption, fontsize=theme.SIZE_BASE)
+        theme.label_panels(axes)
+        for suffix in ("svg", "png"):
+            fig.savefig(run.export / f"{case}-rasters.{suffix}", dpi=180)
+        plt.close(fig)
+
+        fig, axes = plt.subplots(
+            3,
+            1,
+            figsize=(12, 8),
+            sharex=True,
+            gridspec_kw=dict(height_ratios=[1, 1, 0.65]),
+            layout="constrained",
+        )
+        with np.load(source.file(f"{case}-phases.npz")) as phases:
+            times = phases["time_ms"]
+            for sender, color in (("A", theme.INK_BLACK), ("B", theme.DEEP_RED)):
+                relative = phases[f"relative_{sender}"]
+                axes[0].plot(
+                    times,
+                    relative,
+                    color=color,
+                    lw=1,
+                    marker=".",
+                    label=f"{sender} − C",
+                )
+                wrapped_times, wrapped_values = wrapped_phase_trace(times, relative)
+                axes[1].plot(
+                    wrapped_times,
+                    wrapped_values,
+                    color=color,
+                    lw=1,
+                    marker=".",
+                    label=f"{sender} − C",
+                )
+                axes[2].plot(
+                    times,
+                    phases[f"locking_{sender}"],
+                    color=color,
+                    lw=1,
+                    marker=".",
+                    label=f"{sender} − C",
+                )
+            for ax in axes:
+                dynamics_markers(ax, cfg)
+                ax.legend(frameon=False, loc="upper right")
+            for ax, title in zip(
+                axes[:2],
+                ("Unwrapped phase per C cycle", "Wrapped phase per C cycle"),
+                strict=True,
+            ):
+                ax.axhline(0, color=theme.GREY_MID, ls=":", lw=0.7)
+                ax.set(title=title, ylabel="Sender − C phase (cycles)")
+            axes[1].set_ylim(-0.55, 0.55)
+            window = evidence["phase_method"]["locking_window_cycles"]
+            axes[2].set(
+                title=f"Local phase locking · trailing {window} C cycles",
+                xlabel="Time (ms)",
+                ylabel="E(t)",
+                ylim=(-0.02, 1.02),
+            )
+            if not any(np.isfinite(phases[f"relative_{s}"]).any() for s in "AB"):
+                for ax in axes[:2]:
+                    ax.text(
+                        0.5,
+                        0.5,
+                        "Insufficient detected peaks for relative phase",
+                        ha="center",
+                        transform=ax.transAxes,
+                    )
+            if not any(np.isfinite(phases[f"locking_{s}"]).any() for s in "AB"):
+                axes[2].text(
+                    0.5,
+                    0.5,
+                    "Insufficient complete five-cycle windows",
+                    ha="center",
+                    transform=axes[2].transAxes,
+                )
+        fig.suptitle(caption, fontsize=theme.SIZE_BASE)
+        theme.label_panels(axes)
+        for suffix in ("svg", "png"):
+            fig.savefig(run.export / f"{case}-relative-phase.{suffix}", dpi=180)
+        plt.close(fig)
+
+
 def present(identity):
     import matplotlib
 
@@ -467,6 +679,9 @@ def present(identity):
             fig.savefig(run.export / "filtered-spike-cosine-distributions.svg")
             fig.savefig(run.export / "filtered-spike-cosine-distributions.png", dpi=180)
             plt.close(fig)
+        if "dynamics" in summary:
+            dynamics_figures(source, run, plt, summary["dynamics"])
+            phase_peak_validation(source, run, plt, summary["dynamics"])
         write_json_atomic(run.export / "numbers.json", summary)
         write_json_atomic(run.export / "summary.json", summary)
         write_json_atomic(

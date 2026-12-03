@@ -1,9 +1,9 @@
 ---
 id: exp175
-title: "Reconstructing attended MNIST digits"
+title: "Selective Attention Reconstruction Training"
 author: "Eoin Murray"
 created_at: "2026-11-18T11:01:49Z"
-updated_at: "2026-12-01T12:35:56Z"
+updated_at: "2026-12-03T08:07:53Z"
 description: "Saved validation results for Full Relay training and single-PING reconstruction transferred into a fixed attention circuit."
 collection: ["experiments"]
 tags: ["draft", "data"]
@@ -11,7 +11,11 @@ inputs: ["exp175"]
 ---
 
 import RunFigure from '../../../site/src/components/RunFigure.astro';
+import { reportData } from '../../../site/src/lib/report-data';
 import './figures.css';
+export const data = await reportData('exp175');
+export const dynamics = data.dynamics;
+export const dynamicsCfg = dynamics.cases['full-relay'].configuration;
 
 ## Abstract
 
@@ -52,20 +56,70 @@ Figure 3 shows reconstructions from the Full Relay training case, where the shar
   50–90 ms or 150–190 ms. Images share a 0–1 display scale.
 </RunFigure>
 
+### Full Relay dynamics
+
+Figures 4–5 show the first validation presentation in saved dataset order, without selection for reconstruction quality or phase smoothness. The same images and contrast schedule are used for Single Transfer below.
+
+<RunFigure experiment="exp175" file="full-relay-rasters.svg" number={4} id="fig-full-relay-rasters" alt="Full Relay A/B/C excitatory and inhibitory spike rasters for one matched digit pair.">
+  Full Relay: (A–C) populations A, B and C; excitatory spikes black, inhibitory
+  spikes red above them. A receives digit {dynamics.selection.digits[0]}, B digit
+  {dynamics.selection.digits[1]}. High contrast switches from
+  {dynamics.selection.first_high_sender} to the other sender at
+  {dynamicsCfg.switch_ms} ms (dashed); dotted lines bound diagnostic windows
+  {dynamicsCfg.windows_ms.map(w => `${w[0]}–${w[1]} ms`).join(' and ')}.
+  One {dynamicsCfg.duration_ms}-ms
+  replay with fixed learned weights; no trial averaging.
+</RunFigure>
+
+<RunFigure experiment="exp175" file="full-relay-relative-phase.svg" number={5} id="fig-full-relay-phase" alt="Full Relay unwrapped and wrapped sender-minus-C phase and local phase locking for the raster example.">
+  Same trial as Figure 4. Sender-minus-C phase in cycles: (A) unwrapped;
+  (B) wrapped to [−0.5, 0.5); (C) local phase-locking value E(t) over the latest
+  {dynamics.phase_method.locking_window_cycles} C-cycle samples. A black, B red;
+  points sample detected C excitatory peaks. Dashed and dotted lines as in
+  Figure 4. Phase is interpolated between population-rate peaks without delay
+  correction; missing phase and incomplete locking windows are unavailable.
+  Wrapped connections are omitted when successive unwrapped samples cross a
+  wrap boundary, including multiple wraps between C peaks.
+  No spatial-dominance labels or transmission-window estimates are inferred.
+</RunFigure>
+
 ### Single Transfer
 
-Figure 4 compares reconstructions from Single PING training with those produced after transferring its learned encoder and decoder into the full A/B→C relay. The transferred matrices received no further training; **sender-to-C excitation was increased 32-fold** to restore reconstruction with both competing inputs present.
+Figure 6 compares reconstructions from Single PING training with those produced after transferring its learned encoder and decoder into the full A/B→C relay. The transferred matrices received no further training; **sender-to-C excitation was increased 32-fold** to restore reconstruction with both competing inputs present.
 
-<RunFigure experiment="exp175" file="transfer-reconstructions.svg" number={4} id="fig-transfer-examples" alt="Matched single-PING and transferred relay reconstructions for target digits zero through nine.">
+<RunFigure experiment="exp175" file="transfer-reconstructions.svg" number={6} id="fig-transfer-examples" alt="Matched single-PING and transferred relay reconstructions for target digits zero through nine.">
   Columns show inputs A and B, the attended target, Single PING reconstruction
   and adjusted Single Transfer reconstruction for digits 0–9. Single PING receives
   only the target stream; Single Transfer receives both inputs with the same learned
   encoder and decoder. Row labels identify cue and phase; images share a 0–1 scale.
 </RunFigure>
 
+### Single Transfer dynamics
+
+Figures 7–8 show adjusted Single Transfer for the exact validation image pair and contrast schedule used in Figures 4–5. Neither learned matrix was changed for this replay.
+
+<RunFigure experiment="exp175" file="single-transfer-rasters.svg" number={7} id="fig-transfer-rasters" alt="Adjusted Single Transfer A/B/C excitatory and inhibitory spike rasters for the same digit pair as Full Relay.">
+  Adjusted Single Transfer, with 32-fold sender-to-C excitation. Same images,
+  input seed and contrast schedule as Figure 4: A digit
+  {dynamics.selection.digits[0]}, B digit {dynamics.selection.digits[1]}.
+  (A–C) A/B/C rasters; E black, I red above E. Dashed:
+  {dynamicsCfg.switch_ms}-ms contrast switch; dotted: diagnostic-window
+  boundaries. One fixed-weight {dynamicsCfg.duration_ms}-ms replay.
+</RunFigure>
+
+<RunFigure experiment="exp175" file="single-transfer-relative-phase.svg" number={8} id="fig-transfer-phase" alt="Adjusted Single Transfer unwrapped and wrapped relative phase and local phase locking for the matched example.">
+  Same trial as Figure 7, with the method and plotting conventions of Figure 5:
+  (A) unwrapped sender-minus-C phase; (B) wrapped phase; (C) trailing
+  {dynamics.phase_method.locking_window_cycles}-cycle phase-locking value.
+  A black, B red. These illustrative traces do not establish causal
+  entrainment or rhythmicity across the validation set.
+</RunFigure>
+
+Full Relay shows strong ongoing relative-phase drift. Single Transfer has flatter intervals interspersed with cycle accumulation. Neither example establishes sustained one-to-one phase locking across the full trial; brief or higher-order locking is not excluded by this comparison.
+
 ### Spike-pattern similarity
 
-<RunFigure experiment="exp175" file="filtered-spike-cosine-distributions.svg" number={5} id="fig-spike-similarity" alt="Filtered-spike cosine similarity distributions between receiver C and the attended or distractor sender for Full Relay and adjusted Single Transfer.">
+<RunFigure experiment="exp175" file="filtered-spike-cosine-distributions.svg" number={9} id="fig-spike-similarity" alt="Filtered-spike cosine similarity distributions between receiver C and the attended or distractor sender for Full Relay and adjusted Single Transfer.">
   Full Relay (left) and adjusted Single Transfer (right). Black compares C's
   excitatory spike patterns with the attended sender; red compares them with the
   distractor. Higher cosine similarity means closer patterns; dashed lines mark
@@ -179,3 +233,41 @@ was preserved rather than averaging population rates. A presentation favoured
 the cued sender when $S_{\mathrm{cued}}>S_{\mathrm{distractor}}$.
 This measures selective transmission under the imposed contrast cue, not general
 attention. The four presentations per validation image are dependent observations.
+
+### 6. Illustrative rasters and relative phase
+
+<p>The first validation presentation was replayed once per relay checkpoint on the
+local CPU using the same sample-stable sensory encoding seed. Dataset image
+identities and contrast settings were checked across cases. No weights were
+trained or adjusted. The example uses original MNIST image identifiers
+{dynamics.selection.original_ids[0]} (A) and {dynamics.selection.original_ids[1]} (B).
+Each diagnostic replay lasts {dynamicsCfg.duration_ms} ms, switching contrast at
+{dynamicsCfg.switch_ms} ms. Dotted reference windows are scaled with this
+duration; the training and reconstruction evaluations above retain their
+original 200-ms protocol.</p>
+
+<p>Excitatory population rates were smoothed with a Gaussian standard deviation of
+{dynamics.phase_method.smoothing_ms} ms. Peaks were separated by at least
+{dynamics.phase_method.minimum_peak_distance_ms} ms, with prominence at least
+{dynamics.phase_method.minimum_prominence_hz} Hz or
+{100 * dynamics.phase_method.prominence_fraction}% of the smoothed rate range
+from {dynamics.phase_method.prominence_start_ms} ms onward, whichever was larger.
+The earlier 15-ms minimum spacing skipped faster sender peaks and has been
+replaced. For all six population traces, detected peak locations were identical
+with minimum spacings of
+{dynamics.phase_method.peak_distance_checks_ms.map(v => `${v} ms`).join(', ')}.
+Fixed 500–600 and 1500–1600 ms rate segments were also plotted with peak markers
+to check that the detector resolved the observed excursions.
+Each population's phase increased by one cycle between successive detected
+peaks, with no extrapolation beyond its first and last peaks. Sender-minus-C
+phase was sampled at C peaks without relay-delay correction. Wrapped traces
+break whenever successive unwrapped samples cross a wrap boundary, even when
+more than one cycle accumulates between C peaks. Local phase locking is the magnitude of the mean
+unit phasor over the latest {dynamics.phase_method.locking_window_cycles} finite
+relative-phase samples, including the current sample; incomplete windows remain
+unavailable. This is the moving-window phase-locking value used in
+<a href="/experiments/exp172">exp172</a>, with shorter minimum peak spacing to
+resolve exp175's faster activity and peak prominence measured after
+{dynamics.phase_method.prominence_start_ms} ms. Integer cycle slips are visible
+in unwrapped phase but not in phase-locking magnitude. These examples do not
+establish population-wide rhythmicity across validation images.</p>

@@ -584,6 +584,152 @@ def record_spike_distances(full_identity, transfer_identity, device):
         )
 
 
+def record_dynamics(identity, device, duration_ms):
+    """Replay the first validation presentation in both displayed relay cases."""
+    started = time.perf_counter()
+    analysis = source_run(
+        ROOT / ".pingstore", identity, experiment=recipe.SLUG, stage="analyse"
+    )
+    store = Store(ROOT / ".pingstore")
+    full = store.get(analysis.details["inputs"]["direct"]["run_id"])
+    transfer = store.get(analysis.details["inputs"]["transfer"]["run_id"])
+    trained = store.get(transfer.details["inputs"]["trained"]["run_id"])
+    with np.load(full.file("dataset.npz")) as saved:
+        arrays = dict(saved)
+    with np.load(trained.file("dataset.npz")) as saved:
+        for key in (
+            "features",
+            "original_ids",
+            "digits",
+            "variants",
+            "validation_rows",
+        ):
+            np.testing.assert_array_equal(arrays[key], saved[key])
+    row = int(arrays["validation_rows"][0])
+    cfg = recipe.dynamics_replay_configuration(
+        full.details["execution"]["configuration"], duration_ms, device
+    )
+    pair, cue, phase = dataset.presentation(arrays, row, cfg)
+    selection = dict(
+        source_row=row,
+        pair_rows=pair,
+        digits=arrays["digits"][pair].tolist(),
+        original_ids=arrays["original_ids"][pair].tolist(),
+        first_high_sender="AB"[cue if phase == 0 else 1 - cue],
+        selection="First validation presentation in saved dataset order; no performance selection",
+    )
+    torch.set_num_threads(1)
+    with stage_run(
+        ROOT,
+        recipe.SLUG,
+        "compute",
+        inputs={"full": full, "transfer": transfer},
+        configuration=dict(
+            device=device,
+            source_row=row,
+            duration_ms=duration_ms,
+            switch_ms=cfg["switch_ms"],
+            windows_ms=cfg["windows_ms"],
+        ),
+        phase="dynamics",
+    ) as run:
+        evidence = dict(selection=selection, cases={})
+        for case, source, data_source, bundle_name, checkpoint_name in (
+            ("full-relay", full, full, "network.bundle", "best.checkpoint"),
+            (
+                "single-transfer",
+                transfer,
+                trained,
+                "relay.bundle",
+                "relay-transfer.checkpoint",
+            ),
+        ):
+            cfg_case = recipe.dynamics_replay_configuration(
+                source.details["execution"]["configuration"], duration_ms, device
+            )
+            for key in (
+                "seed",
+                "dt_ms",
+                "steps",
+                "switch_ms",
+                "windows_ms",
+                "contrast_ratio",
+                "mean_input_hz",
+            ):
+                if cfg_case[key] != cfg[key]:
+                    raise ValueError(f"Unmatched relay input protocol: {key}")
+            if dataset.presentation(arrays, row, cfg_case) != (pair, cue, phase):
+                raise ValueError("Relay examples use different image presentations")
+            local = run.export / case
+            local.mkdir()
+            bundle = lang.load_bundle(source.file(bundle_name))
+            bundle.write(local / "network.bundle", visualise=False)
+            shutil.copyfile(
+                source.file(
+                    "circuit.svg" if case == "full-relay" else "relay-circuit.svg"
+                ),
+                local / "circuit.svg",
+            )
+            binding = replace(
+                dataset.binding(
+                    data_source.file("dataset.npz"), cfg_case, "validation"
+                ),
+                sample_indices=(row,),
+            )
+            case_started = time.perf_counter()
+            with native_spike_counts():
+                result = sim.simulate(
+                    bundle=bundle,
+                    checkpoint=source.file(checkpoint_name),
+                    input_bindings=[binding],
+                    seed=cfg_case["seed"],
+                    device=device,
+                    batch_size=1,
+                    diagnostics=False,
+                    retain_outputs=False,
+                    recording=sim.RecordingSpec(
+                        signals=[
+                            sim.SignalRecording(f"{s}_{p}.spikes")
+                            for s in "ABC"
+                            for p in "EI"
+                        ]
+                    ),
+                    snapshot=sim.SnapshotSpec(
+                        local / "simulation-start", stage="start", parameters=True
+                    ),
+                    performance=sim.Performance(
+                        compile_mode=cfg_case["compile_mode"],
+                        precision=cfg_case["precision"],
+                    ),
+                    retain_parameters=False,
+                    retain_final_state=False,
+                    retain_runtime_state=False,
+                )
+            traces = {
+                f"{s}_{p}": result.recorded_signals[f"{s}_{p}.spikes"]
+                .detach()
+                .cpu()
+                .numpy()[:, 0]
+                .astype(bool)
+                for s in "ABC"
+                for p in "EI"
+            }
+            np.savez_compressed(
+                local / "spikes.npz",
+                **traces,
+                images=arrays["features"][pair].reshape(2, 28, 28) / 255.0,
+            )
+            evidence["cases"][case] = dict(
+                configuration=cfg_case, seconds=time.perf_counter() - case_started
+            )
+            del result
+        write_json_atomic(run.export / "dynamics.json", evidence)
+        write_json_atomic(
+            run.export / "timing.json",
+            dict(total_seconds=time.perf_counter() - started),
+        )
+
+
 def retune_transfer(identity, excitation_gain, device):
     """Paired fixed-weight evaluation after scaling only A/B→C excitation."""
     if not math.isfinite(excitation_gain) or excitation_gain <= 0:
@@ -857,6 +1003,19 @@ def main():
     distances.add_argument("--full", required=True)
     distances.add_argument("--transfer", required=True)
     distances.add_argument("--device", default="mps")
+    dynamics = commands.add_parser(
+        "dynamics",
+        help="Replay one matched E/I raster and phase example per relay case",
+    )
+    dynamics.add_argument(
+        "--source", required=True, help="Analysis binding both displayed checkpoints"
+    )
+    dynamics.add_argument("--device", default="mps")
+    dynamics.add_argument(
+        "--duration-ms",
+        type=float,
+        default=recipe.dynamics_configuration()["duration_ms"],
+    )
     trainer = commands.add_parser(
         "train", help="Explicitly execute training; requires separate authorisation"
     )
@@ -907,6 +1066,8 @@ def main():
         retune_transfer(args.source, args.excitation_gain, args.device)
     elif args.command == "spike-distances":
         record_spike_distances(args.full, args.transfer, args.device)
+    elif args.command == "dynamics":
+        record_dynamics(args.source, args.device, args.duration_ms)
     else:
         timing = (
             {}

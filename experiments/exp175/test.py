@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 from experiments.exp175 import dataset, recipe
-from experiments.exp175.analyse import summarize
+from experiments.exp175.analyse import phase_dynamics, summarize
 from experiments.exp175.compute import (
     transfer_parameters,
     varied_example_rows,
@@ -23,10 +23,56 @@ from experiments.exp175.custom.streaming import (
     native_spike_counts,
 )
 from experiments.exp175.custom.transfer import inference_checkpoint
+from experiments.exp175.present import wrapped_phase_trace
 from snnlab import sim
 from snnlab.sim.graph import forward_pass
 from snnlab.sim.graph.plan import _signal_axes
 from snnlab.sim.inputs import resolution
+
+
+def test_wrapped_phase_breaks_when_multiple_cycles_pass_between_samples():
+    times, values = wrapped_phase_trace(
+        np.arange(5, dtype=float), np.array([0, 1.2, 1.3, 1.9, 2.1])
+    )
+    np.testing.assert_allclose(times, [0, np.nan, 1, 2, np.nan, 3, 4], equal_nan=True)
+    np.testing.assert_allclose(
+        values, [0, np.nan, 0.2, 0.3, np.nan, -0.1, 0.1], atol=1e-12, equal_nan=True
+    )
+
+
+@pytest.mark.parametrize("period", [200, 60])
+def test_peak_phase_recovers_known_offsets_and_complete_locking_windows(period):
+    cfg = dict(steps=2000, dt_ms=0.1, n_e=1)
+    spikes = {f"{s}_E": np.zeros((2000, 1), dtype=bool) for s in "ABC"}
+    for sender, offset in (
+        ("A", period // 4),
+        ("B", 3 * period // 4),
+        ("C", period // 2),
+    ):
+        spikes[f"{sender}_E"][offset::period] = True
+    result = phase_dynamics(spikes, cfg, recipe.dynamics_configuration())
+    for sender, offset in (("A", 0.25), ("B", -0.25)):
+        relative = result[f"relative_{sender}"]
+        interior = (
+            np.isfinite(relative) & (result["time_ms"] > 20) & (result["time_ms"] < 180)
+        )
+        np.testing.assert_allclose(relative[interior], offset, atol=1e-12)
+        assert len(result[f"peaks_{sender}_ms"]) >= 2000 // period - 1
+        locking = result[f"locking_{sender}"]
+        assert np.isnan(locking[:4]).all()
+        assert np.isfinite(locking).any()
+        np.testing.assert_allclose(locking[np.isfinite(locking)], 1)
+
+
+def test_peak_phase_does_not_invent_phase_for_silent_populations():
+    cfg = dict(steps=2000, dt_ms=0.1, n_e=1)
+    spikes = {f"{s}_E": np.zeros((2000, 1), dtype=bool) for s in "ABC"}
+    spikes["C_E"][100::200] = True
+    result = phase_dynamics(spikes, cfg, recipe.dynamics_configuration())
+    assert len(result["time_ms"]) > 0
+    for sender in "AB":
+        assert np.isnan(result[f"relative_{sender}"]).all()
+        assert np.isnan(result[f"locking_{sender}"]).all()
 
 
 def test_configuration_contract():
