@@ -1,8 +1,8 @@
 {
   "build": {
-    "revision": "030457da39f2726b26df3d0b01ab56a3d3780220",
-    "source_revision": "030457da39f2726b26df3d0b01ab56a3d3780220",
-    "source_dirty": false
+    "revision": "81c283984acd536c9bc1b5e2819efa5d9326ce69",
+    "source_revision": "81c283984acd536c9bc1b5e2819efa5d9326ce69",
+    "source_dirty": true
   },
   "selections": {
     "exp022": "exp022-r041-present",
@@ -44,7 +44,8 @@
     "exp172": "exp172-r20261120131337423956781944-present",
     "exp173": "exp173-r027-present",
     "exp174": "exp174-r016-present",
-    "exp175": "exp175-r20261201121200579321274751-present"
+    "exp175": "exp175-r20261203080933670082118952-present",
+    "exp177": "exp177-r20261202123523771142830936-present"
   },
   "dependencies": {
     "exp022-r001-compute": [],
@@ -539,6 +540,73 @@
     ],
     "exp175-r20261201121200579321274751-present": [
       "exp175-r20261130104426124872727935-analyse"
+    ],
+    "exp175-r20261203072022303549165194-compute-phase-dynamics": [
+      "exp175-r20261118160856869264858065-compute",
+      "exp175-r20261130083945346870269246-compute-phase-retuned-transfer"
+    ],
+    "exp175-r20261203072113298225983355-analyse": [
+      "exp175-r20261118183341117019898157-compute",
+      "exp175-r20261118160856869264858065-compute",
+      "exp175-r20261127124930315411620288-compute-phase-varied-examples",
+      "exp175-r20261130083945346870269246-compute-phase-retuned-transfer",
+      "exp175-r20261130101132388638946171-compute-phase-spike-distances",
+      "exp175-r20261203072022303549165194-compute-phase-dynamics"
+    ],
+    "exp175-r20261203072151451918998950-present": [
+      "exp175-r20261203072113298225983355-analyse"
+    ],
+    "exp175-r20261203072320458976888186-analyse": [
+      "exp175-r20261118183341117019898157-compute",
+      "exp175-r20261118160856869264858065-compute",
+      "exp175-r20261127124930315411620288-compute-phase-varied-examples",
+      "exp175-r20261130083945346870269246-compute-phase-retuned-transfer",
+      "exp175-r20261130101132388638946171-compute-phase-spike-distances",
+      "exp175-r20261203072022303549165194-compute-phase-dynamics"
+    ],
+    "exp175-r20261203072344918482443571-present": [
+      "exp175-r20261203072320458976888186-analyse"
+    ],
+    "exp175-r20261203075447484036424105-compute-phase-dynamics": [
+      "exp175-r20261118160856869264858065-compute",
+      "exp175-r20261130083945346870269246-compute-phase-retuned-transfer"
+    ],
+    "exp175-r20261203075551907070401502-analyse": [
+      "exp175-r20261118183341117019898157-compute",
+      "exp175-r20261118160856869264858065-compute",
+      "exp175-r20261127124930315411620288-compute-phase-varied-examples",
+      "exp175-r20261130083945346870269246-compute-phase-retuned-transfer",
+      "exp175-r20261130101132388638946171-compute-phase-spike-distances",
+      "exp175-r20261203075447484036424105-compute-phase-dynamics"
+    ],
+    "exp175-r20261203075559526827555698-present": [
+      "exp175-r20261203075551907070401502-analyse"
+    ],
+    "exp175-r20261203080753350446215218-analyse": [
+      "exp175-r20261118183341117019898157-compute",
+      "exp175-r20261118160856869264858065-compute",
+      "exp175-r20261127124930315411620288-compute-phase-varied-examples",
+      "exp175-r20261130083945346870269246-compute-phase-retuned-transfer",
+      "exp175-r20261130101132388638946171-compute-phase-spike-distances",
+      "exp175-r20261203075447484036424105-compute-phase-dynamics"
+    ],
+    "exp175-r20261203080804286805492192-present": [
+      "exp175-r20261203080753350446215218-analyse"
+    ],
+    "exp175-r20261203080933670082118952-present": [
+      "exp175-r20261203080753350446215218-analyse"
+    ],
+    "exp177-r20261202111108364826290343-compute": [],
+    "exp177-r20261202113851879825724300-compute": [],
+    "exp177-r20261202120301041222465389-compute": [],
+    "exp177-r20261202123512186801730155-analyse": [
+      "exp177-r20261202120301041222465389-compute"
+    ],
+    "exp177-r20261202123523771142830936-present": [
+      "exp177-r20261202123512186801730155-analyse"
+    ],
+    "exp177-r20261202125707843974254724-compute": [
+      "exp177-r20261202120301041222465389-compute"
     ]
   },
   "publication_mode": "bundled"
