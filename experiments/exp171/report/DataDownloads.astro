@@ -1,0 +1,36 @@
+---
+import { optionalPresentation } from '../../../site/src/lib/pingstore';
+import { runStore } from '../../../site/src/lib/run-store';
+import { ancestry } from '../../../site/src/lib/run-index';
+
+const selected = await optionalPresentation('exp171');
+const index = await runStore.index();
+const catalog = selected ? await runStore.catalog() : undefined;
+const computeRuns = selected ? ancestry(index.runs, selected.id)
+  .filter(id => index.runs[id]?.record.experiment === 'exp171'
+    && index.runs[id].record.stage === 'compute') : [];
+const weights = (await Promise.all(computeRuns.map(async id => {
+  const details = await runStore.json(id, 'details.json');
+  const sources = details.consolidation?.sources
+    ? Object.values(details.consolidation.sources) as any[]
+    : [{ record: details, export_paths: { 'final.checkpoint/tensors.npz': 'final.checkpoint/tensors.npz' } }];
+  return sources.flatMap(source => {
+    const path = source.export_paths?.['final.checkpoint/tensors.npz'];
+    const bytes = catalog?.runs[id]?.files[`export/${path}`];
+    if (bytes === undefined) return [];
+    const target = source.record.execution.configuration.rate_target_hz;
+    return [{
+      url: runStore.url(id, `export/${path}`),
+      label: target === null ? 'Unpenalised' : `${target} Hz training ceiling`,
+      size: (bytes / 1_000_000).toFixed(1),
+    }];
+  });
+}))).flat();
+---
+
+{weights.length ? <>
+  <p>Final-epoch trained weights from R2 (NPZ).</p>
+  <ol>
+    {weights.map(weight => <li><a href={weight.url}>{weight.label}</a> ({weight.size} MB)</li>)}
+  </ol>
+</> : <p>Trained weights are unavailable in R2 for the selected report.</p>}
