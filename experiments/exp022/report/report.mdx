@@ -2,7 +2,7 @@
 id: "exp022"
 title: "MNIST"
 created_at: "2026-08-11"
-updated_at: "2026-10-28T20:37:05Z"
+updated_at: "2026-12-11T07:15:49Z"
 description: "Seven controlled training families, their retained checkpoint bank, validation learning curves, and raster diagnostics."
 collection: ["gamma-gated-sparsity", "datasets", "experiments"]
 author: "Eoin Murray"
@@ -15,7 +15,10 @@ import RunFigure from '../../../site/src/components/RunFigure.astro';
 import Table from '../../../site/src/components/Table.astro';
 
 import { reportData, display } from '../../../site/src/lib/report-data';
+import { optionalPresentation } from '../../../site/src/lib/pingstore';
+import { trainingDownloads } from './downloads';
 export const run = await reportData("exp022", { allowUnavailable: true });
+export const downloads = await trainingDownloads(run, (await optionalPresentation('exp022'))?.id);
 export const rStandardTMs = run ? display(run.standard.t_ms) : 'unavailable';
 export const rStandardEpochs = run ? display(run.standard.epochs) : 'unavailable';
 export const rStandardBatchSize = run ? display(run.standard.batch_size) : 'unavailable';
@@ -34,6 +37,27 @@ export const familyValidationRange = family => { if (!run) return 'unavailable';
 ## Abstract
 
 We assembled {run ? display(run.n_cells) : 'unavailable'} trained spiking networks to recognise handwritten MNIST digits. Seven training groups compare network types, activity limits, timing, connection settings, and input rates. Their saved models and learning histories provide a reusable bank for later experiments.
+
+## Model downloads
+
+Download the final-epoch model checkpoints used in this report. Rows identify model conditions; columns identify initialization seeds. Links point directly to the saved `.pth` files.
+
+{downloads ? <Table
+  id="model-downloads"
+  label="Final-epoch checkpoint downloads by training family, condition and seed"
+  headers={["Model / condition", "Seed 42", "Seed 43", "Seed 44"]}
+  rowHeaders={true}
+  groups={downloads.map(group => ({
+    label: group.title,
+    rows: group.conditions.map(condition => [
+      condition.label,
+      ...[42, 43, 44].map(seed => {
+        const link = condition.links.find(link => link.seed === seed);
+        return link ? { markdown: `[Download](${link.url})` } : 'Unavailable';
+      }),
+    ]),
+  }))}
+/> : <p>Model downloads are unavailable because this report has no selected training evidence.</p>}
 
 ## Training-run overview
 

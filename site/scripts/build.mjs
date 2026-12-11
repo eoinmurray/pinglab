@@ -58,8 +58,11 @@ while (pending.length) {
       if (asset.endsWith('.json')) pending.push(asset);
     }
   }
-  if (/https?:\/\/[^\s"'<>]*\/pingstore(?:-v2)?\/runs\//.test(content)) {
-    throw new Error(`Publication still references a remote run asset: ${name}`);
+  for (const match of content.matchAll(/https?:\/\/[^\s"'<>]*\/pingstore(?:-v2)?\/runs\/[^\s"'<>)]*/g)) {
+    // Checkpoints are explicit downloads; figures and other run assets must be bundled.
+    if (!new URL(match[0]).pathname.endsWith('.pth')) {
+      throw new Error(`Publication still references a remote run asset: ${name}`);
+    }
   }
 }
 evidence.publication_mode = 'bundled';
