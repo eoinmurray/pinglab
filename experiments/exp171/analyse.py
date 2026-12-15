@@ -1359,7 +1359,22 @@ def analyse_matched_input(identity, baseline_analysis_id, run_id=None):
         np.load(computed.file("matched-counts.npz")) as counts,
     ):
         np.testing.assert_array_equal(raster["E_spikes"].sum(0), counts["e"][anchor])
-        np.testing.assert_allclose(counts["e"].mean(1) / 0.2, measured["e_rate_hz"])
+        duration_s = cfg["duration_ms"] / 1000
+        np.testing.assert_allclose(
+            counts["e"].mean(1) / duration_s, measured["e_rate_hz"]
+        )
+        np.testing.assert_array_equal(counts["input_rates_hz"], match["input_rates_hz"])
+        np.testing.assert_array_equal(
+            raster["artificial_events"].sum(0), counts["artificial"][anchor]
+        )
+        if counts["artificial"].shape != counts["e"].shape:
+            raise ValueError(
+                "Per-rate artificial event counts differ from E dimensions"
+            )
+        np.testing.assert_allclose(
+            counts["artificial"].mean(1) / duration_s,
+            measured["artificial_event_rate_hz"],
+        )
         if raster["I_spikes"].any() or raster["E_spikes"].shape != (2000, 1024):
             raise ValueError("Invalid matched raster")
         fraction = raster["E_spikes"].mean(1)
@@ -1387,6 +1402,10 @@ def analyse_matched_input(identity, baseline_analysis_id, run_id=None):
             fit["poisson_rate_hz"], fit["amplitude"], cfg
         )
         target = fit["teacher_conductance"].astype(np.float64)
+        if target.shape != (2000, len(match["input_rates_hz"]), 1024):
+            raise ValueError("Incomplete per-rate teacher conductance targets")
+        if mean.shape != target.shape[1:]:
+            raise ValueError("Per-rate fitted parameter dimensions differ")
         np.testing.assert_allclose(mean, target.mean(0), rtol=2e-6, atol=1e-8)
         np.testing.assert_allclose(sd, target.std(0), rtol=2e-6, atol=1e-8)
     result = copy.deepcopy(json.loads(retained.file("results.json").read_text()))

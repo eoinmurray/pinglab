@@ -1820,3 +1820,39 @@ def test_test_frontier_uses_test_measurements_and_retains_test_axis():
     assert fig.axes[0].get_ylabel() == "test accuracy (%)"
     assert fig.axes[0].get_xlabel() == "test-set E firing rate (Hz)"
     plt.close(fig)
+
+
+def test_matched_input_encoder_keeps_rate_specific_inhibition():
+    from experiments.exp171.compute import encode_matched_input
+    from snnlab import sim
+
+    cfg = recipe.configuration(train_images=1, validation_images=1)
+    bundle = recipe.author_network(cfg)
+    signature = sim.runtime_state_signature(plan_graph(bundle.graph))
+    arrays = {
+        "drive": np.zeros((3, 4, 784), dtype=np.float32),
+        "artificial": np.arange(3 * 4 * cfg["n_e"], dtype=np.float32).reshape(3, 4, -1),
+        "conductance": np.arange(3 * cfg["n_e"], dtype=np.float32).reshape(3, -1),
+        "pending": np.arange(3 * cfg["n_e"], dtype=np.float32).reshape(3, -1) + 1,
+    }
+    selected = [2, 0]
+    batch = encode_matched_input(
+        arrays,
+        selected,
+        dt_ms=cfg["dt_ms"],
+        channels=784,
+        config={"signature": signature, "history_steps": 600},
+        seed=42,
+        context=None,
+    )
+    np.testing.assert_array_equal(
+        batch.inputs["artificial"], arrays["artificial"][selected].transpose(1, 0, 2)
+    )
+    np.testing.assert_array_equal(
+        batch.initial_state.conductances["artificial_to_E"],
+        arrays["conductance"][selected],
+    )
+    np.testing.assert_array_equal(
+        batch.initial_state.input_histories["artificial"],
+        arrays["pending"][selected][None],
+    )

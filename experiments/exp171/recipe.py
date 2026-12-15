@@ -385,15 +385,15 @@ def test_configuration():
 def matched_input_configuration(training_run, baseline_analysis):
     """Frozen selected student on the exact retained TR01 digit-zero input."""
     return dict(
-        schema="exp171.matched-input/v1",
+        schema="exp171.matched-input/v2",
         training_run=training_run,
         baseline_analysis=baseline_analysis,
         baseline_rate_hz=25.0,
         device="cpu",
         threads=2,
         seed=42,
-        teacher_policy="TR02 teacher calibrated on the same recorded 25-Hz digit-zero sensory drive",
-        inhibition_policy="one private Poisson draw and its 60-ms GABA prehistory, fixed across the sensory-rate sweep",
+        teacher_policy="TR02 teacher calibrated separately on each exact recorded digit-zero sensory-rate draw",
+        inhibition_policy="per-rate private Poisson parameters fit teacher conductance mean and variance in stationary expectation; per-rate 60-ms GABA prehistory; common image/draw RNG seed across rates",
         checkpoint_policy="retain original best-validation student; no retraining",
         scope="one digit-zero image, one trained student, one input/noise draw; descriptive diagnostic",
     )

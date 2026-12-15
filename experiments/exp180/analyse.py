@@ -545,8 +545,14 @@ def imported_dynamics(inputs, documents, read_arrays):
             np.trapezoid(relative[band], values["frequency_hz"][band]), 1.0, rtol=1e-12
         ):
             raise PingstoreError("Parent PSD band area differs from one")
-    if len(artificial["e_rate_hz"]) != len(match["input_rates_hz"]):
-        raise PingstoreError("Incomplete artificial-I response")
+    for key in ("e_rate_hz", "artificial_event_rate_hz"):
+        values = np.asarray(artificial[key])
+        if (
+            values.shape != (len(match["input_rates_hz"]),)
+            or not np.isfinite(values).all()
+            or np.any(values < 0)
+        ):
+            raise PingstoreError(f"Incomplete artificial-I response: {key}")
     return dict(
         configuration={
             **baseline["configuration"],
@@ -555,7 +561,11 @@ def imported_dynamics(inputs, documents, read_arrays):
         spectra=spectra,
         rates={
             **baseline["rates"],
-            "artificial": dict(e=artificial["e_rate_hz"], i=artificial["i_rate_hz"]),
+            "artificial": dict(
+                e=artificial["e_rate_hz"],
+                i=artificial["i_rate_hz"],
+                events=artificial["artificial_event_rate_hz"],
+            ),
         },
         source_checkpoints=baseline["source_checkpoints"],
         anchor_validation=baseline["anchor_validation"],

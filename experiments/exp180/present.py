@@ -1046,6 +1046,13 @@ def fig_unified_opening(data, timestep, out_path, *, axes=None, diagram_axes=Non
     )
     timestep_axis = fig.add_subplot(learning_grid[0, 2]) if standalone else axes[8]
     dynamics = data["dynamics"]
+    response_rates = {
+        **dynamics["rates"],
+        "artificial": {
+            **dynamics["rates"]["artificial"],
+            "i": dynamics["rates"]["artificial"]["events"],
+        },
+    }
     insets = []
     for raster, kind in zip(rasters, (*MODELS, "artificial"), strict=True):
         values = dynamics["spectra"][kind]
@@ -1075,7 +1082,7 @@ def fig_unified_opening(data, timestep, out_path, *, axes=None, diagram_axes=Non
             inset.set_xlabel("Frequency (Hz)", labelpad=1)
             inset.spines[["left", "right", "top"]].set_visible(False)
         for axis, population in ((rate_e, "e"), (rate_i, "i")):
-            if kind == "artificial" and population == "i":
+            if kind == "coba" and population == "i":
                 continue
             inhibitory = not standalone and population == "i"
             response_colour = (
@@ -1085,7 +1092,7 @@ def fig_unified_opening(data, timestep, out_path, *, axes=None, diagram_axes=Non
             )
             axis.plot(
                 dynamics["configuration"]["input_rates_hz"],
-                dynamics["rates"][kind][population],
+                response_rates[kind][population],
                 color=response_colour,
                 marker=MODEL_MARKERS[kind],
                 linestyle="--" if inhibitory else "-",
@@ -1113,12 +1120,14 @@ def fig_unified_opening(data, timestep, out_path, *, axes=None, diagram_axes=Non
         handletextpad=0.3,
     )
     max_rate = max(
-        max(dynamics["rates"][kind][population])
+        max(response_rates[kind][population])
         for kind in (*MODELS, "artificial")
         for population in ("e", "i")
     )
     rate_axes = (
-        ((rate_e, "E"), (rate_i, "I")) if standalone else ((rate_e, "Per-neuron"),)
+        ((rate_e, "E"), (rate_i, "I"))
+        if standalone
+        else ((rate_e, "Per-neuron/channel"),)
     )
     for axis, population in rate_axes:
         axis.set(
@@ -3665,11 +3674,11 @@ PANEL_DESCRIPTIONS = {
     "F2": "Excitatory and inhibitory spiking with the reciprocal loop active.",
     "F3": "Excitatory spikes and private artificial-inhibition events.",
     "F4": "Per-neuron firing rates under matched sensory input sweeps.",
-    "F5": "Validation accuracy during training; inset: dt during training.",
-    "F6": "Test accuracy and realised E rates across training rate ceilings.",
+    "F13": "Validation accuracy during training; inset: dt during training.",
+    "F7": "Test accuracy and realised E rates across training rate ceilings.",
     "F8": "E/I firing rates and rhythmicity across reciprocal coupling strengths.",
     "F11": "Mean-field eigenvalues; insets: amplitude and onset frequency.",
-    "F13": "Cycle participation and rhythmicity across inhibitory decay times.",
+    "F5": "Cycle participation and rhythmicity across inhibitory decay times.",
     "F15": "Time–spike costs for first reaching 80% accuracy.",
     "F16": "Accuracy versus elapsed time; inset: cumulative excitatory spikes.",
     "F17": "Population spike rates and accuracy with a compensated smaller I pool.",
@@ -3685,7 +3694,7 @@ PANEL_DESCRIPTIONS = {
 # Width / height of the complete plotting cells before descriptions were added.
 # The shorter axes reserve space for circuit diagrams, legends or colour scales.
 GRID_ASPECTS = (2.1502, 1.9947, 2.0529, 1.9881, 1.9944)
-KEY_ABOVE = {"F5", "F6", "F17", "F18", "F19", "F21"}
+KEY_ABOVE = {"F13", "F7", "F17", "F18", "F19", "F21"}
 
 
 def slide_grid(fig, aspect):
@@ -3840,6 +3849,12 @@ def plot_two_by_two(data, output_dir):
     omitted_slots = (3, 12, 13, 14, 22, 30, 32, 33, 34)
     overlays = (5, 8, 10, 11, 16, 17, 19, 20, 24, 26, 27, 36)
     retained = [i for i in range(39) if i not in omitted_slots + overlays]
+    # Swap the training and participation cells, carrying their insets.
+    training_slot, participation_slot = retained.index(6), retained.index(18)
+    retained[training_slot], retained[participation_slot] = (
+        retained[participation_slot],
+        retained[training_slot],
+    )
     for start in range(0, len(retained), 4):
         count = min(4, len(retained) - start)
         fig = plt.figure(figsize=(FIGURE_WIDTH_IN, SLIDE_HEIGHT_IN))
@@ -3935,12 +3950,11 @@ def plot_two_by_two(data, output_dir):
     titles[35] = "Inhibitory jitter"
     titles[31] = "Spike deletion and insertion"
     _style_grid_insets(all_axes)
+    numbered_insets = {6: (8,), 9: (10, 11), 15: (17,), 18: (20,)}
     original_slots = [
-        i
-        for i in range(39)
-        if i
-        not in omitted_slots
-        + tuple(i for i in overlays if i not in (8, 10, 11, 17, 20))
+        slot
+        for source_index in retained
+        for slot in (source_index, *numbered_insets.get(source_index, ()))
     ]
     panel_number = 0
     for fig, axes in zip(figures, panels, strict=True):

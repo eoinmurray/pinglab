@@ -188,7 +188,7 @@ def test_unified_opening_uses_trained_rasters_spectra_and_rate_sweep(monkeypatch
             kinds = (
                 ("coba", "ping", "artificial")
                 if population == "e"
-                else ("coba", "ping")
+                else ("ping", "artificial")
             )
             for line, kind in zip(panels[letter].lines, kinds, strict=True):
                 np.testing.assert_array_equal(
@@ -196,7 +196,12 @@ def test_unified_opening_uses_trained_rasters_spectra_and_rate_sweep(monkeypatch
                     data["dynamics"]["configuration"]["input_rates_hz"],
                 )
                 np.testing.assert_array_equal(
-                    line.get_ydata(), data["dynamics"]["rates"][kind][population]
+                    line.get_ydata(),
+                    data["dynamics"]["rates"][kind][
+                        "events"
+                        if (kind, population) == ("artificial", "i")
+                        else population
+                    ],
                 )
         assert panels["E"].get_ylim() == panels["F"].get_ylim()
         np.testing.assert_array_equal(
@@ -573,7 +578,7 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
         number = len(seen) + 1
         collected.update(panels)
         count = 2 if number == 5 else 4
-        ids = [i for i in range(1, 24) if i not in (7, 9, 10, 12, 14)]
+        ids = [i for i in range(1, 24) if i not in (6, 9, 10, 12, 14)]
         start = (number - 1) * 4
         assert set(panels) == {f"F{i}" for i in ids[start : start + count]}
         fig.canvas.draw()
@@ -582,7 +587,7 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
         _check_grid_layout(fig, panels, ids, start, count, number, renderer, pt)
         if number == 1:
             response = collected["F4"]
-            assert response.get_ylabel() == "Per-neuron rate (Hz)"
+            assert response.get_ylabel() == "Per-neuron/channel rate (Hz)"
             legend = response.get_legend()
             assert [t.get_text() for t in legend.get_texts()] == [
                 "Loop off",
@@ -598,10 +603,10 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
             dynamics = data["figure03"]["dynamics"]
             expected = [
                 ("coba", "e"),
-                ("coba", "i"),
                 ("ping", "e"),
                 ("ping", "i"),
                 ("artificial", "e"),
+                ("artificial", "i"),
             ]
             for line, (kind, population) in zip(response.lines, expected, strict=True):
                 assert line.get_color() == (
@@ -615,7 +620,10 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                     line.get_xdata(), dynamics["configuration"]["input_rates_hz"]
                 )
                 np.testing.assert_array_equal(
-                    line.get_ydata(), dynamics["rates"][kind][population]
+                    line.get_ydata(),
+                    dynamics["rates"][kind]["events"]
+                    if (kind, population) == ("artificial", "i")
+                    else dynamics["rates"][kind][population],
                 )
             for name, kind in (("F1", "coba"), ("F2", "ping"), ("F3", "artificial")):
                 (inset,) = panels[name].findobj(
@@ -638,8 +646,8 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                 np.testing.assert_array_equal(
                     inset.lines[0].get_ydata(), values["band_normalized_density"][band]
                 )
-        elif number == 2:
-            off, on, artificial, connector = collected["F5"].lines
+        elif number == 3:
+            off, on, artificial, connector = collected["F13"].lines
             for curve in (off, on):
                 assert curve.get_markevery()[-1] == len(curve.get_xdata()) - 1
             assert connector.get_linestyle() == "--"
@@ -647,7 +655,7 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                 connector.get_xydata(),
                 [off.get_xydata()[-1], artificial.get_xydata()[0]],
             )
-        elif number == 3:
+        elif number == 2:
             maps = collected["F8"].child_axes
             assert (
                 maps[0].images[0].get_clim() == maps[1].images[0].get_clim() == (0, 300)
@@ -819,7 +827,7 @@ def _check_loop_and_decision(fig, collected, data, present):
     assert upper.get_legend().get_window_extent(renderer).y0 > upper.bbox.y1
     (inset,) = [
         ax
-        for ax in collected["F13"].child_axes
+        for ax in collected["F5"].child_axes
         if ax.get_gid() == "cycle-fractions-inset"
     ]
     taus, fractions = present.cycle_fraction_matrix(data["figure06"]["cycles"])
@@ -866,7 +874,7 @@ def _check_loop_and_decision(fig, collected, data, present):
             cost.lines[i].get_ydata(), main.lines[i].get_ydata()
         )
     np.testing.assert_array_equal(
-        collected["F13"].lines[0].get_ydata(),
+        collected["F5"].lines[0].get_ydata(),
         [
             r["participation_e_pct"]
             for r in data["decay_tradeoff"]["dynamics"]["summaries"]
@@ -902,7 +910,7 @@ def _check_grid_layout(fig, panels, ids, start, count, number, renderer, pt):
         expected = (2.150, 1.995, 2.053, 1.988, 1.994)[number - 1]
         if name in ("F1", "F2", "F3"):
             expected = 3.215
-        elif name in ("F5", "F6", "F17", "F19", "F21"):
+        elif name in ("F13", "F7", "F17", "F19", "F21"):
             expected /= 0.78
         elif name == "F18":
             expected /= 0.78 * 0.435

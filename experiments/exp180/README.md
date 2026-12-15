@@ -51,6 +51,6 @@ A/B, their spectra and input-rate curves; parent exp171 supplies the corrected
 C raster, its spectrum and input-rate curve. A–C share digit-zero test image 3
 and exactly the same 25-Hz sensory spike train. D contains three E-population spectra labelled A/B/C; E and F separately show
 E and biological-I rates, with the same three condition colours and rate scale.
-The third row contains learning (G), test accuracy/activity (H), and timestep (I). Private inhibition is calibrated at 25 Hz and held fixed
-while C’s sensory input is increased. All diagnostics are single-image/seed-42.
+The third row contains learning (G), test accuracy/activity (H), and timestep (I). Private inhibition is calibrated separately from the TR02 teacher at each
+paired sensory-rate draw; the 25-Hz setting supplies C’s raster. All diagnostics are single-image/seed-42.
 The artificial-I training, frontier and timestep protocols remain identified.

@@ -1984,7 +1984,7 @@ def replay_correct(identity, run_id=None):
 def encode_matched_input(
     arrays, selected, *, dt_ms, channels, config, seed, context, device="cpu"
 ):
-    """Replay retained sensory inputs and fixed private-GABA initial conditions."""
+    """Replay paired sensory inputs and their per-rate private-GABA initial conditions."""
     selected = np.asarray(selected)
     return sim.PreparedBatch(
         {
@@ -2084,9 +2084,7 @@ def compute_matched_input(training_id, baseline_id, run_id=None):
             observed = sim.simulate(
                 bundle=teacher,
                 checkpoint=teacher_checkpoint,
-                input_bindings=[
-                    sim.DenseArrayBinding("drive", drive[:, anchor : anchor + 1])
-                ],
+                input_bindings=[sim.DenseArrayBinding("drive", drive)],
                 seed=cfg["seed"],
                 device="cpu",
                 diagnostics=False,
@@ -2098,12 +2096,17 @@ def compute_matched_input(training_id, baseline_id, run_id=None):
                 retain_final_state=False,
                 retain_runtime_state=False,
             )
-        target = observed.outputs["g_ping"][:, 0].cpu().numpy()
-        poisson_rate, amplitude = poisson_parameters(target.astype(np.float64), cfg)
+        target = observed.outputs["g_ping"].cpu().numpy()
+        fitted = [
+            poisson_parameters(target[:, row].astype(np.float64), cfg)
+            for row in range(len(rates))
+        ]
+        poisson_rate = np.stack([fit[0] for fit in fitted])
+        amplitude = np.stack([fit[1] for fit in fitted])
         events, conductance, pending = poisson_device(
-            poisson_rate[None],
-            amplitude[None],
-            np.array([image_id]),
+            poisson_rate,
+            amplitude,
+            np.full(len(rates), image_id),
             cfg,
             "cpu",
             draw=0,
@@ -2111,9 +2114,9 @@ def compute_matched_input(training_id, baseline_id, run_id=None):
         )
         history = cfg["inhibition_prehistory_steps"]
         event_counts = np.rint(
-            events[:, 0].numpy() / np.where(amplitude > 0, amplitude, 1)[None]
+            events.numpy() / np.where(amplitude > 0, amplitude, 1)[None]
         ).astype(np.uint32)
-        private = events[history:, 0].numpy()
+        private = events[history:].numpy()
         cfg["matched_input"]["selected_epoch"] = int(selected.data_state["epoch"])
         checkpoint_meta = json.loads(
             (run.scratch / "selected.checkpoint" / "manifest.json").read_text()
@@ -2141,9 +2144,9 @@ def compute_matched_input(training_id, baseline_id, run_id=None):
             labels=np.zeros(n, np.int64),
             ids=np.arange(n),
             drive=drive.numpy().transpose(1, 0, 2).astype(bool),
-            artificial=np.repeat(private[None], n, axis=0),
-            conductance=np.repeat(conductance.numpy(), n, axis=0),
-            pending=np.repeat(pending[0].numpy(), n, axis=0),
+            artificial=private.transpose(1, 0, 2),
+            conductance=conductance.numpy(),
+            pending=pending[0].numpy(),
         )
         extensions.register_encoder(
             "pinglab.exp171.matched-input/v1", encode_matched_input
@@ -2214,13 +2217,16 @@ def compute_matched_input(training_id, baseline_id, run_id=None):
             run.export / "raster.npz",
             E_spikes=output["E_spikes"][:, anchor].astype(bool),
             I_spikes=output["I_spikes"][:, anchor].astype(bool),
-            artificial_events=event_counts[history:],
-            prehistory_events=event_counts[:history],
+            artificial_events=event_counts[history:, anchor],
+            prehistory_events=event_counts[:history, anchor],
             sensory_packed=np.packbits(drive[:, anchor].numpy().astype(bool), axis=0),
             g_artificial=output["g_artificial"][:, anchor],
         )
         np.savez_compressed(
-            run.export / "matched-counts.npz", e=output["e_count"], input_rates_hz=rates
+            run.export / "matched-counts.npz",
+            e=output["e_count"],
+            artificial=event_counts[history:].sum(axis=0, dtype=np.uint64),
+            input_rates_hz=rates,
         )
         np.savez_compressed(
             run.export / "matched-calibration.npz",
@@ -2236,6 +2242,11 @@ def compute_matched_input(training_id, baseline_id, run_id=None):
                 configuration=cfg["matched_input"],
                 raster=raster,
                 e_rate_hz=rates_e.tolist(),
+                artificial_event_rate_hz=(
+                    event_counts[history:].sum(axis=(0, 2), dtype=np.float64)
+                    / cfg["n_e"]
+                    / (cfg["duration_ms"] / 1000)
+                ).tolist(),
                 simulation_seconds=time.perf_counter() - tick,
             ),
         )
