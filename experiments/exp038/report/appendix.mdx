@@ -6,7 +6,7 @@ import { reportSnapshots, reportData } from '../../../site/src/lib/report-data';
 
 
 export const nativeColumns = ["Loop off", "Loop on"];
-export const nativeEvidence = await reportSnapshots('exp038', { snapshots: {"Loop off": "ei_sweep/coba__seed42__0/inference/start/snapshot.json", "Loop on": "ei_sweep/coba__seed42__1/inference/start/snapshot.json"}, allowUnavailable: true });
+export const nativeEvidence = await reportSnapshots('exp038', { computeInput: 'compute', snapshots: {"Loop off": "ei_sweep/coba__seed42__0/inference/start/snapshot.json", "Loop on": "ei_sweep/coba__seed42__1/inference/start/snapshot.json"}, allowUnavailable: true });
 export const nativeValue = value => {
   if (value === undefined || value === null) return 'Unavailable';
   if (Array.isArray(value)) return value.map(nativeValue).join(' / ');
