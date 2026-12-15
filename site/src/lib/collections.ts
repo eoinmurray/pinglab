@@ -36,6 +36,11 @@ const collections = [
     description: "Tools for building, simulating, and analysing spiking neural networks.",
   },
   {
+    id: "tutorials",
+    label: "Tutorials",
+    description: "Interactive introductions to neurons, synapses, and the electrical principles behind spiking networks.",
+  },
+  {
     id: "guides",
     label: "Guides",
     description: "Technical explanations of the models, methods, and tools used in Pinglab.",

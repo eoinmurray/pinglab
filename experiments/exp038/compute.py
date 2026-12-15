@@ -21,7 +21,14 @@ import torch.nn.functional as F
 from experiments.exp038 import recipe
 from experiments.exp038.custom import evidence, inputs
 from experiments.exp038.custom.network_artifacts import model_execution
-from pingstore.library import PingstoreError, file_sha256, write_json_atomic
+from pingstore.library import (
+    PingstoreError,
+    file_sha256,
+    load_json,
+    source_run,
+    stage_run,
+    write_json_atomic,
+)
 from snnlab.lang import duration_steps
 from snnlab.sim import (
     GraphExecutor,
@@ -69,13 +76,115 @@ def compute(identity, *, run_id=None):
     return run.run_id
 
 
+def compute_rhythmicity(identity, *, run_id=None):
+    """Rerun only the single-image diagnostic, keeping the test sweep frozen."""
+    from time import monotonic
+
+    from experiments.exp038.custom.network_artifacts import record_snapshot_policy
+
+    started = monotonic()
+    previous = source_run(
+        REPO / ".pingstore", identity, experiment=recipe.SLUG, stage="analyse"
+    )
+    result = load_json(previous.file("results.json"))
+    if result.get("schema") != "exp038.analysis/v2":
+        raise PingstoreError("Expected the retained rhythmicity analysis")
+    pin = previous.details["inputs"]["compute"]
+    computed = source_run(
+        REPO / ".pingstore",
+        pin["run_id"],
+        reference=pin,
+        experiment=recipe.SLUG,
+        stage="compute",
+    )
+    envelope = load_json(computed.file("evidence.json"))
+    if (
+        envelope["recipe"] != result["recipe"]
+        or envelope["training_contract"]["checkpoints"]
+        != result["checkpoint_provenance"]
+    ):
+        raise PingstoreError("Original checkpoint or recipe differs")
+    bank_pin = computed.details["inputs"]["bank"]
+    bank = source_run(
+        REPO / ".pingstore",
+        bank_pin["run_id"],
+        reference=bank_pin,
+        experiment="exp022",
+        stage="compute",
+    )
+    cfg = recipe.rhythmicity_sweep_configuration(result["recipe"])
+    template = next(job for job in envelope["jobs"] if job["kind"] == "ei_raster")
+    if (template["seed"], template["sample_index"]) != (
+        cfg["seed"],
+        cfg["sample_index"],
+    ):
+        raise PingstoreError("Diagnostic seed or image differs")
+    jobs = [
+        dict(
+            template,
+            ei_strength=strength,
+            path=f"ei_raster/coba__seed{cfg['seed']}__{strength:g}",
+        )
+        for strength in cfg["strengths"]
+    ]
+    previous_threads = torch.get_num_threads()
+    torch.set_num_threads(cfg["torch_threads"])
+    try:
+        with stage_run(
+            REPO,
+            recipe.SLUG,
+            "compute",
+            run_id=run_id,
+            inputs={
+                "previous_analysis": previous,
+                "original_compute": computed,
+                "bank": bank,
+            },
+            configuration=cfg,
+        ) as run:
+            for job in jobs:
+                training = envelope["training_contract"]["configs"][job["cell_name"]]
+                request = dict(
+                    recipe.inference_request(training, job), device=cfg["device"]
+                )
+                run_inference(
+                    train=bank.unit(job["cell_name"]),
+                    output=run.export / job["path"],
+                    attachments=run.export / job["path"] / "provenance",
+                    training=training,
+                    request=request,
+                    author=recipe.author_network,
+                )
+                evidence.recordings(run.export / job["path"], training, job)
+            write_json_atomic(
+                run.export / "evidence.json",
+                dict(
+                    schema="exp038.rhythmicity-compute/v1",
+                    configuration=cfg,
+                    jobs=jobs,
+                    training_contract=envelope["training_contract"],
+                    previous_analysis=previous.run_id,
+                    original_compute=computed.run_id,
+                    elapsed_seconds=monotonic() - started,
+                ),
+            )
+            record_snapshot_policy(run)
+            run.details["execution"]["elapsed_seconds"] = monotonic() - started
+        return run.run_id
+    finally:
+        torch.set_num_threads(previous_threads)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--source", required=True)
+    sources = p.add_mutually_exclusive_group(required=True)
+    sources.add_argument("--source")
+    sources.add_argument("--rhythmicity-from-analysis")
     p.add_argument("--run-id")
     a = p.parse_args()
     try:
-        compute(a.source, run_id=a.run_id)
+        operation = compute_rhythmicity if a.rhythmicity_from_analysis else compute
+        print(operation(a.rhythmicity_from_analysis or a.source, run_id=a.run_id))
     except (PingstoreError, OSError, KeyError, ValueError) as exc:
         p.exit(1, f"exp038 compute: {exc}\n")
 

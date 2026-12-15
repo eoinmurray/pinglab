@@ -2,6 +2,7 @@
 import { getEntry, render, type CollectionEntry } from 'astro:content';
 import { getReports } from '../lib/reports';
 import Report from '../layouts/Report.astro';
+import SlideDeck from '../layouts/SlideDeck.astro';
 
 export async function getStaticPaths() {
   return (await getReports()).map((report) => ({
@@ -19,6 +20,12 @@ if (!report) throw new Error(`Missing report: ${Astro.params.id}`);
 const { Content, headings } = await render(report);
 ---
 
-<Report report={report} headings={headings}>
-  <Content />
-</Report>
+{report.data.format === 'slides' ? (
+  <SlideDeck title={report.data.title} author={report.data.author} description={report.data.description}>
+    <Content />
+  </SlideDeck>
+) : (
+  <Report report={report} headings={headings}>
+    <Content />
+  </Report>
+)}

@@ -1602,9 +1602,255 @@ def present(
     return run.run_id
 
 
+def control_rows(data, condition):
+    return [
+        data["cases"][f"seed{seed}-{condition}"] for seed in data["settings"]["seeds"]
+    ]
+
+
+def control_summary_figure(data, output):
+    conditions = data["settings"]["conditions"]
+    x = np.arange(len(conditions))
+    labels = [
+        {
+            "baseline": "Baseline",
+            "relay_replay": "Relay replay",
+            "desynchronised": "Desynchronised",
+            "shift_B_5ms": "B +5 ms",
+            "shift_B_10ms": "B +10 ms",
+            "shift_B_15ms": "B +15 ms",
+            "shift_both_10ms": "A/B +10 ms",
+            "inhibition_replay_C": "I replay C",
+            "private_C": "Private I: C",
+            "private_ABC": "Private I: A/B/C",
+        }[name]
+        for name in conditions
+    ]
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9), layout="constrained")
+    for index, name in enumerate(conditions):
+        rows = control_rows(data, name)
+        color = theme.INK_BLACK if name == "baseline" else theme.DEEP_RED
+        for ax, values in (
+            (axes[0, 0], [r["mean_preference"] for r in rows]),
+            (
+                axes[1, 0],
+                [np.mean([e["rates_hz"]["C_E"] for e in r["epochs"]]) for r in rows],
+            ),
+            (
+                axes[1, 1],
+                [np.mean([e["modulation_cv"]["C"] for e in r["epochs"]]) for r in rows],
+            ),
+        ):
+            ax.scatter(
+                index + np.linspace(-0.14, 0.14, len(values)), values, color=color, s=15
+            )
+            ax.plot(index, np.mean(values), color=color, marker="_", ms=16, mew=2)
+        for width, offset, series_color in (
+            ("20.0", -0.12, theme.INK_BLACK),
+            ("100.0", 0.12, theme.DEEP_RED),
+        ):
+            values = [
+                np.mean([e["bin_success_by_ms"][width] for e in r["epochs"]])
+                for r in rows
+            ]
+            axes[0, 1].scatter(
+                index + offset,
+                np.mean(values),
+                color=series_color,
+                s=20,
+                label=width.removesuffix(".0") + " ms" if index == 0 else None,
+            )
+            axes[0, 1].errorbar(
+                index + offset,
+                np.mean(values),
+                yerr=np.std(values, ddof=1),
+                color=series_color,
+                capsize=2,
+                lw=0.8,
+            )
+    axes[0, 0].set(
+        title="Whole-window spatial preference",
+        ylabel="(Attended − distractor)\n/ summed pattern amplitude",
+        ylim=(-1.02, 1.02),
+    )
+    axes[0, 0].axhline(0, color=theme.GREY_MID, lw=0.7)
+    axes[0, 1].set(
+        title="Fixed-time spatial selection",
+        ylabel="Fraction of bins selecting\nattended pattern",
+        ylim=(-0.02, 1.02),
+    )
+    axes[0, 1].legend(frameon=False, fontsize=10)
+    axes[1, 0].set(title="Receiver activity", ylabel="C E mean firing rate (Hz)")
+    axes[1, 1].set(
+        title="Receiver population-rate modulation",
+        ylabel="Rate SD / mean (1-ms smoothing)",
+    )
+    for ax in axes.flat:
+        ax.set_xticks(x, labels, rotation=50, ha="right", fontsize=9)
+        ax.set_xlim(-0.6, len(x) - 0.4)
+    theme.label_panels(axes.flat)
+    fig.suptitle(
+        "3× contrast cue, C background 32 Hz/channel · five previously used input seeds",
+        fontsize=theme.SIZE_BASE,
+    )
+    for suffix in ("svg", "png"):
+        fig.savefig(output / f"contrast-mechanism-summary.{suffix}", dpi=180)
+    plt.close(fig)
+
+
+def control_shift_figure(data, output):
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), layout="constrained")
+    conditions = ["relay_replay", "shift_B_5ms", "shift_B_10ms", "shift_B_15ms"]
+    delays = [0, 5, 10, 15]
+    for phase, color in ((0, theme.INK_BLACK), (1, theme.DEEP_RED)):
+        for ax, kind in ((axes[0], "preference"), (axes[1], "selection")):
+            samples = np.array(
+                [
+                    [
+                        r["epochs"][phase]["preference"]
+                        if kind == "preference"
+                        else r["epochs"][phase]["bin_success_by_ms"]["20.0"]
+                        for r in control_rows(data, name)
+                    ]
+                    for name in conditions
+                ]
+            )
+            ax.errorbar(
+                delays,
+                samples.mean(1),
+                yerr=samples.std(1, ddof=1),
+                color=color,
+                marker="o",
+                capsize=3,
+                label="Attend " + "AB"[phase],
+            )
+            common = [
+                r["epochs"][phase]["preference"]
+                if kind == "preference"
+                else r["epochs"][phase]["bin_success_by_ms"]["20.0"]
+                for r in control_rows(data, "shift_both_10ms")
+            ]
+            ax.plot(
+                10,
+                np.mean(common),
+                color=color,
+                marker="D",
+                mfc="none",
+                ms=8,
+                label="Both +10 ms" if phase == 0 else None,
+            )
+    axes[0].set(
+        title="Count-matched whole-pattern shifts",
+        ylabel="Whole-window spatial preference",
+    )
+    axes[1].set(
+        title="Selection at 20-ms resolution",
+        ylabel="Fraction of bins correct",
+        ylim=(-0.02, 1.02),
+    )
+    for ax in axes:
+        ax.set_xlabel("Applied circular shift of B (ms)")
+        ax.set_xticks(delays)
+        ax.legend(frameon=False, fontsize=10)
+    theme.label_panels(axes)
+    for suffix in ("svg", "png"):
+        fig.savefig(output / f"contrast-mechanism-shifts.{suffix}", dpi=180)
+    plt.close(fig)
+
+
+def control_calibration_figure(data, output):
+    fig, axes = plt.subplots(1, 2, figsize=(9, 4), layout="constrained")
+    for condition, color in (
+        ("private_C", theme.INK_BLACK),
+        ("private_ABC", theme.DEEP_RED),
+    ):
+        matches = [
+            fit
+            for row in control_rows(data, condition)
+            for fit in row["inhibition_match"].values()
+        ]
+        for ax, measure in zip(axes, ("mean", "sd"), strict=True):
+            ax.scatter(
+                [m[f"target_{measure}_us"] for m in matches],
+                [m[f"achieved_{measure}_us"] for m in matches],
+                s=15,
+                color=color,
+                label=condition,
+            )
+    for ax, measure in zip(axes, ("mean", "SD"), strict=True):
+        low, high = ax.get_xlim()
+        ylo, yhi = ax.get_ylim()
+        lo = min(low, ylo)
+        hi = max(high, yhi)
+        ax.plot([lo, hi], [lo, hi], color=theme.GREY_MID, ls=":", lw=0.8)
+        ax.set(
+            xlabel=f"Target conductance {measure} (µS)",
+            ylabel=f"Achieved conductance {measure} (µS)",
+            xlim=(lo, hi),
+            ylim=(lo, hi),
+        )
+        ax.legend(frameon=False, fontsize=9)
+    theme.label_panels(axes)
+    fig.suptitle(
+        "Population averages; per-neuron finite-trial errors are retained in the JSON",
+        fontsize=11,
+    )
+    for suffix in ("svg", "png"):
+        fig.savefig(output / f"contrast-mechanism-calibration.{suffix}", dpi=180)
+    plt.close(fig)
+
+
+def present_contrast_mechanisms(identity, run_id=None):
+    from pingstore.library import Store
+
+    started = perf_counter()
+    analysis = source_run(
+        REPO / ".pingstore",
+        identity,
+        experiment="exp172",
+        stage="analyse",
+        phase="contrast-mechanisms",
+    )
+    store = Store(REPO / ".pingstore")
+    previous = store.get(store.latest("exp172")["id"])
+    measured = json.loads(analysis.file("contrast-mechanisms.json").read_text())
+    theme.set_paper_mode(False)
+    theme.apply()
+    with stage_run(
+        REPO,
+        "exp172",
+        "present",
+        run_id=run_id,
+        inputs={"analyse": analysis, "previous_present": previous},
+        phase="contrast-mechanisms",
+    ) as run:
+        shutil.copytree(previous.export, run.export, dirs_exist_ok=True)
+        control_summary_figure(measured, run.export)
+        control_shift_figure(measured, run.export)
+        control_calibration_figure(measured, run.export)
+        shutil.copyfile(
+            analysis.file("contrast-mechanisms.json"),
+            run.export / "contrast-mechanisms.json",
+        )
+        numbers = json.loads(previous.file("numbers.json").read_text())
+        numbers["contrast_mechanisms"] = measured
+        (run.export / "numbers.json").write_text(
+            json.dumps(numbers, indent=2, allow_nan=False) + "\n"
+        )
+        (run.export / "timing.json").write_text(
+            json.dumps(dict(total_seconds=perf_counter() - started), indent=2) + "\n"
+        )
+    return run.run_id
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True)
+    parser.add_argument(
+        "--contrast-mechanisms",
+        action="store_true",
+        help="Render contrast mechanism controls, retaining the existing report evidence",
+    )
     parser.add_argument(
         "--add-contrast-raster",
         action="store_true",
@@ -1624,7 +1870,9 @@ if __name__ == "__main__":
     parser.add_argument("--probe-source")
     parser.add_argument("--used-window-source")
     args = vars(parser.parse_args())
-    if args.pop("add_contrast_raster"):
+    if args.pop("contrast_mechanisms"):
+        present_contrast_mechanisms(args["source"], args["run_id"])
+    elif args.pop("add_contrast_raster"):
         add_contrast_raster(args["source"], args["run_id"])
     else:
         present(**args)

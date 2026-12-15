@@ -690,3 +690,130 @@ def test_mean_matched_contrast_profiles_across_sweep_and_swapped_centres():
                 assert np.isfinite(profile).all() and (profile >= 0).all()
     with pytest.raises(ValueError, match="invalid rates"):
         contrast_rate_profiles(cfg, 7.0)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "desynchronised",
+        "shift_B_5ms",
+        "shift_B_10ms",
+        "shift_B_15ms",
+        "shift_both_10ms",
+    ],
+)
+def test_contrast_timing_controls_preserve_each_neurons_scoring_window_counts(
+    condition,
+):
+    from experiments.exp172.compute import mechanism_blocks, retime_sources
+    from experiments.exp172.recipe import contrast_mechanism_configuration
+
+    cfg = configuration(dt_ms=1.0)
+    raw = np.zeros((2400, 20), dtype=np.uint8)
+    raw[::20] = 1
+    original = {"A_E": raw, "B_E": raw}
+    result = retime_sources(
+        original, cfg, condition, 185, contrast_mechanism_configuration()
+    )
+    for name in "AB":
+        for lo, hi in cfg["windows_ms"] + cfg["stability_search"]["windows_ms"]:
+            np.testing.assert_array_equal(
+                result[name][int(lo) : int(hi)].sum(0), raw[int(lo) : int(hi)].sum(0)
+            )
+    if condition == "desynchronised":
+        assert result["B"].sum(1).max() < raw.sum(1).max()
+    else:
+        shift = int(condition.rsplit("_", 1)[1].removesuffix("ms"))
+        boundaries = mechanism_blocks(cfg)
+        for lo, hi in zip(boundaries[:-1], boundaries[1:], strict=True):
+            np.testing.assert_array_equal(
+                result["B"][lo:hi], np.roll(raw[lo:hi], shift, axis=0)
+            )
+
+
+def test_poisson_inhibition_matches_stationary_moments_without_conditioning_draws():
+    from experiments.exp172.compute import private_inhibition_events
+    from experiments.exp172.recipe import contrast_mechanism_configuration
+
+    cfg = configuration()
+    settings = contrast_mechanism_configuration()
+    target = (0.5 + 0.2 * np.sin(np.arange(24000) * np.pi / 10))[:, None] * np.array(
+        [[1.0, 1.5, 2.0]]
+    )
+    events, history, amplitudes, fits = private_inhibition_events(
+        target, cfg, 185, "C", settings
+    )
+    decay = np.exp(-cfg["dt_ms"] / cfg["network"]["local"]["I_to_E"]["tau_ms"])
+    impulse = decay ** np.arange(10000)
+    for phase in range(2):
+        name = f"private_C_{phase}"
+        fit = fits[name]
+        expected_mean = (
+            fit["amplitude_us"]
+            * fit["event_rate_hz"]
+            * cfg["dt_ms"]
+            / 1000
+            * impulse.sum()
+        )
+        expected_var = (
+            fit["amplitude_us"] ** 2
+            * fit["event_rate_hz"]
+            * cfg["dt_ms"]
+            / 1000
+            * np.sum(impulse**2)
+        )
+        np.testing.assert_allclose(expected_mean, fit["target_mean"], rtol=1e-10)
+        np.testing.assert_allclose(expected_var, fit["target_sd"] ** 2, rtol=1e-10)
+        assert events[name].max() >= 2
+    assert not events["private_C_0"][12000:].any()
+    assert not events["private_C_1"][:12000].any()
+    assert history["private_C_0"].any() and not history["private_C_1"].any()
+
+
+def test_private_prehistory_keeps_fresh_cells_and_initialises_all_input_delay_slots():
+    from experiments.exp172.custom.private_history import initial_private_state
+    from experiments.exp172.recipe import author_network
+    from snnlab.sim import Performance, build
+
+    cfg = configuration()
+    bundle, _ = author_network(cfg, private_populations=("C",))
+    model = build(
+        graph=bundle.graph,
+        seed=1,
+        device="cpu",
+        performance=Performance(compile_mode=None),
+    ).model
+    histories = {
+        f"private_C_{phase}": np.zeros((900, 400), dtype=np.int16) for phase in range(2)
+    }
+    histories["private_C_0"][-1] = 1
+    amplitudes = {name: np.full(400, 0.01) for name in histories}
+    state = initial_private_state(model, histories, amplitudes, 0.1, 9.0, -65.0)
+    assert set(state.input_histories) == {
+        "X_A",
+        "X_B",
+        "X_C",
+        "U_A",
+        "U_B",
+        "private_C_0",
+        "private_C_1",
+    }
+    assert state.completed_steps == 0 and all(
+        torch.all(v == -65) for v in state.voltages.values()
+    )
+    assert torch.all(state.input_histories["private_C_0"] == 1)
+    assert not state.conductances["private_C_0_to_E"].any()
+
+
+def test_fixed_time_selection_does_not_drop_silent_output_windows():
+    from experiments.exp172.analyse import contrast_control_metrics
+
+    cfg = configuration(dt_ms=1.0)
+    spikes = {name + "_E": np.zeros((2400, 400), dtype=np.uint8) for name in "ABC"}
+    result = contrast_control_metrics(spikes, cfg)
+    assert result["mean_preference"] == 0 and result["fixed_bin_success"] == 0
+    assert all(
+        value == 0
+        for epoch in result["epochs"]
+        for value in epoch["bin_success_by_ms"].values()
+    )

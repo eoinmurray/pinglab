@@ -19,7 +19,7 @@ d-article {
   overflow-x: hidden;
   border-top: 1px solid rgb(var(--ink) / 0.1);
   padding-top: 2rem;
-  color: rgb(var(--ink) / 0.8);
+  color: var(--text-body);
 }
 
 d-article > * {
@@ -34,7 +34,7 @@ d-article > * {
 
 @media(min-width: 1024px) {
   d-article {
-    font-size: 1.06rem;
+    font-size: 17px;
     line-height: 1.7em;
   }
 }
@@ -69,6 +69,9 @@ d-article .marker:hover span {
 
 d-article h2 {
   font-weight: 600;
+  font-family: var(--font-heading);
+  color: var(--text-heading);
+  letter-spacing: -.015em;
   font-size: 24px;
   line-height: 1.25em;
   margin: 2rem 0 1.5rem 0;
@@ -78,14 +81,15 @@ d-article h2 {
 
 @media(min-width: 1024px) {
   d-article h2 {
-    font-size: 36px;
+    font-size: 28px;
   }
 }
 
 /* H3 */
 
 d-article h3 {
-  font-weight: 700;
+  font-weight: 600;
+  color: var(--text-heading);
   font-size: 18px;
   line-height: 1.4em;
   margin-bottom: 0.5em;
@@ -118,10 +122,6 @@ d-article > figure:has(+ :is(ul, ol)) {
   margin-bottom: 1em;
 }
 
-d-article a {
-  color: inherit;
-}
-
 d-article p,
 d-article ul,
 d-article ol,
@@ -140,12 +140,7 @@ d-article blockquote {
 }
 
 d-article a {
-  border-bottom: 1px solid rgb(var(--ink) / 0.4);
-  text-decoration: none;
-}
-
-d-article a:hover {
-  border-bottom: 1px solid rgb(var(--ink) / 0.8);
+  border-bottom: none;
 }
 
 d-article .link {

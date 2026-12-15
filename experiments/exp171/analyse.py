@@ -1307,6 +1307,133 @@ def analyse(identity, run_id=None, *, raster_source=None, test_source=None):
     return run.run_id
 
 
+def analyse_matched_input(identity, baseline_analysis_id, run_id=None):
+    """Publish the matched raster/spectrum/response while retaining earlier task results."""
+    import copy
+
+    from scipy.signal import welch
+
+    started = time.perf_counter()
+    computed = source_run(
+        ROOT / ".pingstore", identity, experiment="exp171", stage="compute"
+    )
+    retained = source_run(
+        ROOT / ".pingstore", baseline_analysis_id, experiment="exp171", stage="analyse"
+    )
+    cfg = computed.details["execution"]["configuration"]
+    measured = json.loads(computed.file("matched-dynamics.json").read_text())
+    match = measured["configuration"]
+    baseline = source_run(
+        ROOT / ".pingstore",
+        match["baseline_analysis"],
+        experiment="exp025",
+        stage="analyse",
+    )
+    expected = recipe.matched_input_configuration(
+        match["training_run"], baseline.run_id
+    )
+    if (
+        any(match.get(key) != value for key, value in expected.items())
+        or cfg["matched_input"] != match
+    ):
+        raise ValueError("Matched-input recipe differs")
+    if (
+        computed.details["inputs"]["training"]["run_id"]
+        != retained.details["inputs"]["compute"]["run_id"]
+    ):
+        raise ValueError(
+            "Selected student and retained task results have different training"
+        )
+    baseline_document = json.loads(baseline.file("results.json").read_text())
+    if (
+        match["anchor_input_sha256"]
+        != baseline_document["dynamics"]["anchor_input_sha256"]
+    ):
+        raise ValueError("Artificial-I sensory anchor differs from TR01")
+    with np.load(computed.file("matched-input.npz")) as inputs:
+        anchor = match["input_rates_hz"].index(25)
+        if digest(inputs["drive"][anchor].astype(bool)) != match["anchor_input_sha256"]:
+            raise ValueError("Sensory hash differs from retained input")
+    with (
+        np.load(computed.file("raster.npz")) as raster,
+        np.load(computed.file("matched-counts.npz")) as counts,
+    ):
+        np.testing.assert_array_equal(raster["E_spikes"].sum(0), counts["e"][anchor])
+        np.testing.assert_allclose(counts["e"].mean(1) / 0.2, measured["e_rate_hz"])
+        if raster["I_spikes"].any() or raster["E_spikes"].shape != (2000, 1024):
+            raise ValueError("Invalid matched raster")
+        fraction = raster["E_spikes"].mean(1)
+        frequency, density = welch(
+            fraction - fraction.mean(),
+            fs=10000,
+            nperseg=2000,
+            window="hann",
+            detrend=False,
+            scaling="density",
+        )
+        normalization = recipe.spectrum_configuration()
+        band = (frequency >= normalization["band_hz"][0]) & (
+            frequency <= normalization["band_hz"][1]
+        )
+        band_power = float(np.trapezoid(density[band], frequency[band]))
+        if not np.isfinite(band_power) or band_power <= 0:
+            raise ValueError("Cannot normalize a zero-power spectrum")
+        normalized = density / band_power
+        np.testing.assert_allclose(
+            np.trapezoid(normalized[band], frequency[band]), 1.0, rtol=1e-12
+        )
+    with np.load(computed.file("matched-calibration.npz")) as fit:
+        mean, sd = poisson_expected_moments(
+            fit["poisson_rate_hz"], fit["amplitude"], cfg
+        )
+        target = fit["teacher_conductance"].astype(np.float64)
+        np.testing.assert_allclose(mean, target.mean(0), rtol=2e-6, atol=1e-8)
+        np.testing.assert_allclose(sd, target.std(0), rtol=2e-6, atol=1e-8)
+    result = copy.deepcopy(json.loads(retained.file("results.json").read_text()))
+    parameters = NetworkSnapshot.read(
+        computed.file("student", "start", "snapshot.json").parent, parameters=True
+    ).load_parameters()
+    if np.any(np.asarray(parameters["E_to_I.weight"]) != 0):
+        raise ValueError(
+            "Biological I response cannot be declared silent with active E→I weights"
+        )
+    measured["i_rate_hz"] = [0.0] * len(measured["e_rate_hz"])
+    measured["biological_i_policy"] = (
+        "No direct I drive and zero E_to_I weights; biological I is silent at every sensory rate"
+    )
+    result["raster"] = measured["raster"]
+    result["matched_dynamics"] = measured
+    result["matched_dynamics"]["spectrum"] = dict(
+        policy="same E raster as displayed; mean-subtracted population fraction; full-window Hann Welch density",
+        frequency_band_hz=[5, 150],
+    )
+    result["matched_dynamics"].update(
+        spectrum_normalization=normalization, band_power=band_power
+    )
+    with stage_run(
+        ROOT,
+        "exp171",
+        "analyse",
+        inputs=dict(
+            compute=computed, retained_analysis=retained, baseline_analysis=baseline
+        ),
+        configuration=cfg,
+        operation="matched-image-dynamics",
+        run_id=run_id,
+    ) as run:
+        np.savez_compressed(
+            run.export / "raster_spectrum.npz",
+            frequency_hz=frequency,
+            density=density,
+            band_normalized_density=normalized,
+        )
+        write_json(run.export / "results.json", result)
+        run.details["measurement"] = normalization
+        run.details["execution"]["elapsed_seconds"] = time.perf_counter() - started
+    print(run.run_id, flush=True)
+    return run.run_id
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1316,6 +1443,10 @@ if __name__ == "__main__":
         help="Compute input; repeat for all six ceilings to analyse a sweep",
     )
     parser.add_argument("--run-id")
+    parser.add_argument(
+        "--matched-retained",
+        help="exp171 analysis whose task evidence is retained during matched-image correction",
+    )
     parser.add_argument("--raster-source")
     parser.add_argument("--test-source")
     parser.add_argument("--prepare-test-inputs", action="store_true")
@@ -1324,6 +1455,11 @@ if __name__ == "__main__":
         help="retained TR02 test analysis; no new baseline inference",
     )
     args = parser.parse_args()
+    if args.matched_retained:
+        if len(args.source) != 1:
+            parser.error("Matched-image analysis requires one corrected compute run")
+        analyse_matched_input(args.source[0], args.matched_retained, args.run_id)
+        sys.exit(0)
     if args.prepare_test_inputs:
         if not args.baseline_source or args.test_source or args.raster_source:
             parser.error(

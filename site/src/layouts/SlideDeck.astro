@@ -1,6 +1,10 @@
 ---
 import 'katex/dist/katex.min.css';
 import '../styles/slides.css';
+import '../styles/theme.css';
+import '../styles/links.css';
+import ThemeHead from '../components/ThemeHead.astro';
+import { siteTheme } from '../../theme.config';
 import '../styles/slide-templates.css';
 import '../styles/deferred-media.css';
 
@@ -8,9 +12,10 @@ interface Props { title: string; author: string; description: string; }
 const { title, author, description } = Astro.props;
 ---
 <!doctype html>
-<html lang="en">
+<html lang="en" data-design={siteTheme.design} data-theme={siteTheme.mode === 'dark' ? 'dark' : 'light'}>
   <head>
     <meta charset="utf-8" />
+    <ThemeHead />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content={description} />
     <meta name="author" content={author} />
@@ -19,11 +24,10 @@ const { title, author, description } = Astro.props;
     <noscript><style is:inline>[data-deferred-media] { display: none !important; }</style></noscript>
   </head>
   <body class="deck-page">
-    <header class="deck-header">
-      <h1>{title}</h1>
-    </header>
     <main class="deck" aria-label={title}><slot /></main>
     <footer class="deck-controls" hidden>
+      <h1 class="deck-title">{title}</h1>
+      <button type="button" data-figure-details hidden aria-haspopup="dialog">Figure details</button>
       <button type="button" data-previous aria-label="Previous slide">←</button>
       <output data-counter aria-live="polite" aria-atomic="true"></output>
       <button type="button" data-next aria-label="Next slide">→</button>
@@ -34,6 +38,13 @@ const { title, author, description } = Astro.props;
         </svg>
       </button>
     </footer>
+    <dialog class="figure-details-dialog" data-figure-details-dialog aria-labelledby="figure-details-title">
+      <header>
+        <h2 id="figure-details-title">Figure details</h2>
+        <form method="dialog"><button type="submit" aria-label="Close figure details">Close</button></form>
+      </header>
+      <figure data-figure-details-content></figure>
+    </dialog>
     <noscript><p class="deck-noscript">All slides are shown. Enable JavaScript for presentation controls.</p></noscript>
     <script>import '../scripts/slides';</script>
     <script>import '../scripts/deferred-media';</script>

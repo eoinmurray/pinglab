@@ -31,7 +31,7 @@ export const onRequest = defineMiddleware((context, next) => withRunContext(asyn
       <style>body{font:18px/1.6 system-ui,sans-serif;max-width:900px;margin:10vh auto;padding:24px;color:#202124;background:#fff}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f4f6;color:#b42318;padding:24px;border-radius:8px}a{color:#315bba}</style>
       </head><body><main><h1>An error occurred.</h1>
       <p>This page could not be rendered.</p><pre>${escapeHtml(message)}</pre>
-      <p><a href="/">Return to articles</a></p></main></body></html>`, {
+      <p><a href="/articles">Return to articles</a></p></main></body></html>`, {
       status: 500, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
     });
   }

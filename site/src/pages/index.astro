@@ -1,13 +1,6 @@
 ---
-import Page from '../layouts/Page.astro';
-import ArticleBrowser from '../components/ArticleBrowser.astro';
-import { getPosts } from '../lib/posts';
-import { getPapers } from '../lib/papers';
-
-const posts = await getPosts();
-const papers = await getPapers();
+import ArticlesPage from '../components/ArticlesPage.astro';
+import WelcomePage from '../components/WelcomePage.astro';
 ---
 
-<Page title="Articles" description="Scientific reports, notes, and slide decks from Pinglab." compact>
-  <ArticleBrowser posts={posts} papers={papers} sortable />
-</Page>
+{import.meta.env.DEV ? <ArticlesPage /> : <WelcomePage />}

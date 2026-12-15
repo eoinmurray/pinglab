@@ -34,3 +34,9 @@ uv run pytest experiments/exp025/test.py -q
 5. `custom/` — experiment-specific models, helpers and execution tools.
 6. `report/` — report, appendix and supporting components.
 7. `test.py` — automated checks.
+
+Matched opening-figure diagnostics are owned here: `compute.py --source BASELINE_ANALYSIS --matched-dynamics`, then `analyse.py --source COMPUTE_RUN --matched-dynamics`. They retain TR01 seed-42 epoch-50 checkpoints, digit-zero test image 3 and the original 25-Hz sensory spikes. The analysis verifies exact per-neuron replay counts, derives full-window Welch PSDs, and records eight-rate frozen responses with no training. Earlier task results are retained explicitly.
+
+The parent analysis retains absolute PSD density and a separate unit-area
+5–150 Hz density (trapezoidal band integral), rejecting zero-power spectra.
+This normalization compares frequency structure independently of absolute power.

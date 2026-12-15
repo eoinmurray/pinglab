@@ -21,10 +21,15 @@ import numpy as np
 from experiments import theme
 from experiments.exp038 import recipe
 from experiments.exp038.analyse import MEASUREMENT
-from experiments.exp038.custom import inputs
 from experiments.exp038.custom.network_artifacts import copy_circuits
 from experiments.exp038.recipe import EI_RASTER_N_E_PLOT, EI_RASTER_N_I_PLOT, MODELS
-from pingstore.library import PingstoreError, load_json, write_json_atomic
+from pingstore.library import (
+    PingstoreError,
+    load_json,
+    source_run,
+    stage_run,
+    write_json_atomic,
+)
 from snnlab import viz
 
 DEFAULT_FORMATS = ("svg", "pdf")
@@ -174,18 +179,25 @@ def format_duration(seconds: float) -> str:
 
 def present(identity, *, run_id=None):
 
-    source = inputs.source(REPO, identity, "analyse")
-    refs = source.details["inputs"]
-    if set(refs) != {"compute", "bank"}:
-        raise PingstoreError("analysis must pin compute and bank")
-    compute = inputs.source(
-        REPO, refs["compute"]["run_id"], "compute", reference=refs["compute"]
+    source = source_run(
+        REPO / ".pingstore", identity, experiment=recipe.SLUG, stage="analyse"
     )
-    cfg, bank, contract = inputs.compute_evidence(REPO, compute)
+    refs = source.details["inputs"]
+    if refs["compute"]["run_id"] not in source.record["depends_on"]:
+        raise PingstoreError("analysis must pin its computation")
+    compute = source_run(
+        REPO / ".pingstore",
+        refs["compute"]["run_id"],
+        experiment=recipe.SLUG,
+        stage="compute",
+        reference=refs["compute"],
+    )
+    envelope = load_json(compute.file("evidence.json"))
+    cfg, contract = envelope["recipe"], envelope["training_contract"]
     result = load_json(source.export / "results.json")
     if (
-        refs["bank"] != bank.reference
-        or result.get("schema") != "exp038.analysis/v1"
+        envelope.get("schema") != "exp038.compute/v1"
+        or result.get("schema") != "exp038.analysis/v2"
         or result.get("recipe") != cfg
         or result.get("measurement") != MEASUREMENT
         or source.details["execution"].get("configuration") != MEASUREMENT
@@ -215,13 +227,14 @@ def present(identity, *, run_id=None):
             }
         (rates if entry["job"]["kind"] == "rate_raster" else ei).append(data)
     started = time.monotonic()
-    with inputs.execution(
+    with stage_run(
         REPO,
+        recipe.SLUG,
         "present",
-        sources={"analysis": source},
+        inputs={"analysis": source, "compute": compute},
         run_id=run_id,
         configuration={
-            "schema": "exp038.presentation/v1",
+            "schema": "exp038.presentation/v2",
             "labels": "recorded image class; bidirectional loop strength; explicit population-mean sum",
         },
     ) as run:
@@ -239,6 +252,7 @@ def present(identity, *, run_id=None):
             ei[-1],
             out / "loop_transfer_compound",
             rid,
+            rhythmicity=result["rhythmicity"]["rows"],
         )
         duration = time.monotonic() - started
         write_json_atomic(
@@ -265,7 +279,7 @@ def main():
     p.add_argument("--run-id")
     a = p.parse_args()
     try:
-        present(a.source, run_id=a.run_id)
+        print(present(a.source, run_id=a.run_id))
     except (PingstoreError, OSError, KeyError, ValueError) as exc:
         p.exit(1, f"exp038 present: {exc}\n")
 
@@ -532,7 +546,9 @@ def _despine(ax):
         ax.spines[sp].set_visible(False)
 
 
-def fig_loop_transfer_compound(points, raster_lo, raster_hi, out_path, run_id):
+def fig_loop_transfer_compound(
+    points, raster_lo, raster_hi, out_path, run_id, *, rhythmicity
+):
     """Two illustrative rasters with saved mean and sample-SD transfer curves."""
     theme.apply()
     plt.rcParams["savefig.bbox"] = "standard"  # keep the saved 16:9 exact
@@ -544,12 +560,12 @@ def fig_loop_transfer_compound(points, raster_lo, raster_hi, out_path, run_id):
         2,
         figure=fig,
         height_ratios=[3.0, 2.6],
-        hspace=0.5,
-        wspace=0.22,
+        hspace=0.8,
+        wspace=0.62,
         top=0.93,
         bottom=0.1,
         left=0.07,
-        right=0.96,
+        right=0.97,
     )
 
     n_e, n_i, gap = EI_RASTER_N_E_PLOT, EI_RASTER_N_I_PLOT, 6
@@ -592,7 +608,7 @@ def fig_loop_transfer_compound(points, raster_lo, raster_hi, out_path, run_id):
     inh = np.asarray([p["inh_rate_hz"] for p in summary])
     hid_sd = np.asarray([p["hid_rate_hz_sd"] for p in summary])
     inh_sd = np.asarray([p["inh_rate_hz_sd"] for p in summary])
-    ax_r.plot(eis, hid, marker="o", ms=3, color=theme.INK_BLACK, label="E (hidden)")
+    ax_r.plot(eis, hid, marker="o", ms=3, color=theme.INK_BLACK, label="E")
     ax_r.plot(eis, inh, marker="s", ms=3, color=theme.DEEP_RED, label="I")
     ax_r.fill_between(
         eis, hid - hid_sd, hid + hid_sd, color=theme.INK_BLACK, alpha=0.15, linewidth=0
@@ -604,6 +620,33 @@ def fig_loop_transfer_compound(points, raster_lo, raster_hi, out_path, run_id):
     ax_r.set_ylabel("rate (Hz)")
     ax_r.legend(fontsize=theme.SIZE_LEGEND, frameon=False)
     _despine(ax_r)
+    rhythm = ax_r.twinx()
+    rhythm.plot(
+        [row["ei_strength"] for row in rhythmicity],
+        [np.nan if row["contrast"] is None else row["contrast"] for row in rhythmicity],
+        color=theme.ELECTRIC_CYAN,
+        marker="^",
+        ms=3,
+        ls="--",
+        label="Rhythmicity (one image)",
+    )
+    rhythm.set_ylabel("rhythmicity contrast", color=theme.ELECTRIC_CYAN)
+    rhythm.set_ylim(0, 1.05)
+    rhythm.tick_params(axis="y", colors=theme.ELECTRIC_CYAN)
+    rhythm.spines["top"].set_visible(False)
+    lines = ax_r.lines + rhythm.lines
+    ax_r.legend(
+        lines,
+        [line.get_label() for line in lines],
+        fontsize=theme.SIZE_LEGEND - 1,
+        frameon=False,
+        loc="lower left",
+        bbox_to_anchor=(0, 1.02),
+        ncol=3,
+        handlelength=1.5,
+        columnspacing=0.8,
+        borderaxespad=0,
+    )
 
     ax_a = fig.add_subplot(gs[1, 1])
     accs = np.asarray([p["acc"] for p in summary])

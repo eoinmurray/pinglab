@@ -11,6 +11,7 @@ const articleSchema = z.object({
   author: z.string(),
   description: z.string(),
   abstract: z.string().optional(),
+  format: z.enum(['article', 'slides']).default('article'),
   sidebar: z.boolean().default(true),
   created_at: z.union([z.string().datetime({ precision: 0 }), z.string().date()]),
   updated_at: z.string().datetime({ precision: 0 }),
@@ -40,7 +41,6 @@ const notes = defineCollection({
     generateId: ({ entry }) => entry.replace(/\.(md|mdx)$/, '').replace(/\/index$/, ''),
   }),
   schema: articleSchema.extend({
-    format: z.enum(['article', 'slides']).default('article'),
     inputs: z.array(z.string().regex(/^exp\d{3}$/)).default([]),
     presentation: z.string().regex(/^exp\d{3}$/).optional(),
     collection: collectionSchema.refine(value => typeof value === 'string' ? value === 'notes' : value.includes('notes'), 'Notes must include the notes collection'),

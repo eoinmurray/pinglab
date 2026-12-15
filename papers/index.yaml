@@ -48,6 +48,53 @@ collections:
       Perceptual rivalry, multistability, attention and oscillatory timing, including
       predictive-coding accounts and psychophysical and electrophysiological constraints.
 
+  ping-rivalry:
+    label: PING Rivalry
+    description: >-
+      Gamma and communication-through-coherence models of perceptual rivalry,
+      with supporting recordings and counterevidence. Membership does not imply
+      that a paper establishes PING as the mechanism of rivalry.
+
+  efficiency-and-robustness:
+    label: "Efficiency and robustness"
+    description: >-
+      Computational performance, robustness to input and circuit variation, spike and energy costs, and benchmarking of spiking and neuromorphic systems. Includes constraints on efficiency claims.
+
+  selective-communication-and-attention:
+    label: "Selective communication and attention"
+    description: >-
+      Communication through coherence, attentional selection and routing between competing inputs, with experimental tests, measurement methods, criticism and alternative explanations.
+
+  perceptual-rivalry:
+    label: "Perceptual rivalry"
+    description: >-
+      Binocular rivalry and multistable perception: competing representations, attention, predictive accounts and oscillatory timing. Includes gamma-based models, recordings and counterevidence.
+
+  perceptual-binding-and-grouping:
+    label: "Perceptual binding and grouping"
+    description: >-
+      Temporal binding, feature grouping and neuronal assemblies, including synchrony-based proposals, perceptual recordings and competing rate-based explanations.
+
+  sensory-gain-temporal-gating-and-phase-coding:
+    label: "Sensory gain, temporal gating and phase coding"
+    description: >-
+      Rhythmic gain control and inhibition, temporal integration and gating, resonance and phase-dependent sensory coding, including causal tests and interpretational limits.
+
+  prediction-error-signalling-and-alternative-predictive-functions:
+    label: "Prediction-error signalling and alternative predictive functions"
+    description: >-
+      Predictive coding and routing, contextual predictions, probabilistic population codes and sampling-based inference, with alternative accounts of oscillatory and transient dynamics.
+
+  memory-organisation-sequencing-and-routing:
+    label: "Memory organisation, sequencing and routing"
+    description: >-
+      Theta–gamma organisation, oscillatory subcycles, working memory, hippocampal routing and communication with prefrontal cortex, including supporting evidence and measurement caveats.
+
+  synaptic-plasticity-and-spike-timing:
+    label: "Synaptic plasticity and spike timing"
+    description: >-
+      Spike-timing-dependent and inhibitory plasticity, gamma-dependent learning, development of rhythmic circuits and learned synaptic rules. Includes models and experimental constraints.
+
 papers:
   # Keys are local PDF paths relative to this directory; an indexed PDF may not yet be held.
   # Existing citation details describe the saved version, including preprints.
@@ -60,7 +107,7 @@ papers:
     title: "The Hamiltonian Brain: Efficient Probabilistic Inference with Excitatory-Inhibitory Neural Circuit Dynamics"
     authors: [Laurence Aitchison, Máté Lengyel]
     year: 2016
-    collection: proposed-functions
+    collection: ["proposed-functions", "efficiency-and-robustness", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: PLOS Computational Biology
     doi: 10.1371/journal.pcbi.1005186
 
@@ -69,7 +116,7 @@ papers:
     title: Oscillations and Filtering Networks Support Flexible Routing of Information
     authors: [Thomas Akam, Dimitri M. Kullmann]
     year: 2010
-    collection: proposed-functions
+    collection: ["proposed-functions", "selective-communication-and-attention"]
     venue: Neuron
     doi: 10.1016/j.neuron.2010.06.019
 
@@ -78,7 +125,7 @@ papers:
     title: "Efficient “Communication through Coherence” Requires Oscillations Structured to Minimize Interference between Signals"
     authors: ["Thomas E. Akam", "Dimitri M. Kullmann"]
     year: 2012
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "selective-communication-and-attention"]
     tags: [criticism, mathematical-model]
     venue: "PLoS Computational Biology"
     doi: 10.1371/journal.pcbi.1002760
@@ -101,7 +148,7 @@ papers:
         "Raul Vicente",
       ]
     year: 2015
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "memory-organisation-sequencing-and-routing"]
     tags: [review, measurement]
     venue: "Current Opinion in Neurobiology (preprint: arXiv:1405.7965v2)"
     doi: 10.1016/j.conb.2014.08.002
@@ -160,7 +207,7 @@ papers:
     title: "Communication through coherence with inter-areal delays"
     authors: ["Andre M Bastos", "Julien Vezoli", "Pascal Fries"]
     year: 2015
-    collection: proposed-functions
+    collection: ["proposed-functions", "selective-communication-and-attention"]
     tags: [review, delays]
     venue: "Current Opinion in Neurobiology"
     doi: 10.1016/j.conb.2014.11.001
@@ -173,7 +220,7 @@ papers:
     title: "A Tutorial Review of Functional Connectivity Analysis Methods and Their Interpretational Pitfalls"
     authors: ["André M. Bastos", "Jan-Mathijs Schoffelen"]
     year: 2016
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "selective-communication-and-attention"]
     tags: [review, measurement]
     venue: "Frontiers in Systems Neuroscience"
     doi: 10.3389/fnsys.2015.00175
@@ -186,7 +233,7 @@ papers:
     title: "Oscillations in the prefrontal cortex: a gateway to memory and attention"
     authors: [Karim Benchenane, Paul H. Tiesinga, Francesco P. Battaglia]
     year: 2011
-    collection: proposed-functions
+    collection: ["proposed-functions", "selective-communication-and-attention", "memory-organisation-sequencing-and-routing"]
     tags: [ping, spiking-networks]
     venue: Current Opinion in Neurobiology
     doi: 10.1016/j.conb.2011.01.004
@@ -196,7 +243,7 @@ papers:
     title: "Synchronization in Networks of Excitatory and Inhibitory Neurons with Sparse, Random Connectivity"
     authors: [Christoph Börgers, Nancy Kopell]
     year: 2003
-    collection: generation-dynamics
+    collection: ["generation-dynamics", "efficiency-and-robustness"]
     tags: [ping, spiking-networks]
     venue: Neural Computation
     doi: 10.1162/089976603321192059
@@ -206,7 +253,7 @@ papers:
     title: "Gamma Oscillations and Stimulus Selection"
     authors: ["Christoph Börgers", "Nancy J. Kopell"]
     year: 2008
-    collection: proposed-functions
+    collection: ["proposed-functions", "selective-communication-and-attention"]
     tags: [ping, spiking-networks]
     venue: "Neural Computation"
     doi: 10.1162/neco.2007.07-06-289
@@ -230,7 +277,7 @@ papers:
         Pascal Fries,
       ]
     year: 2012
-    collection: experimental-tests
+    collection: ["experimental-tests", "selective-communication-and-attention"]
     venue: "Neuron (author manuscript)"
     doi: 10.1016/j.neuron.2012.06.037
 
@@ -284,7 +331,7 @@ papers:
         "Christopher I. Moore",
       ]
     year: 2009
-    collection: [experimental-tests, history-of-gamma]
+    collection: ["experimental-tests", "history-of-gamma", "sensory-gain-temporal-gating-and-phase-coding"]
     # History: Optogenetic intervention connecting fast-spiking interneurons, gamma generation, and sensory responses.
     tags: [causal-experiment]
     venue: "Nature"
@@ -331,7 +378,7 @@ papers:
         "Edvard I. Moser",
       ]
     year: 2009
-    collection: experimental-tests
+    collection: ["experimental-tests", "memory-organisation-sequencing-and-routing"]
     tags: [memory, experimental-recording]
     venue: "Nature"
     doi: 10.1038/nature08573
@@ -355,7 +402,7 @@ papers:
         Tim P. Vogels,
       ]
     year: 2025
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "synaptic-plasticity-and-spike-timing"]
     tags: [spiking-networks]
     venue: "bioRxiv:2025.05.28.656584v2"
     doi: 10.1101/2025.05.28.656584
@@ -403,7 +450,7 @@ papers:
     title: "Attentional modulation of inter-areal coherence explained by frequency shifts"
     authors: ["Jarrod Robert Dowdall", "Marius Schneider", "Martin Vinck"]
     year: 2023
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "selective-communication-and-attention"]
     tags: [criticism, mathematical-model]
     venue: "NeuroImage (author manuscript)"
     doi: 10.1016/j.neuroimage.2023.120256
@@ -416,7 +463,7 @@ papers:
     title: "Gamma-band synchronization between neurons in the visual cortex is causal for effective information processing and behavior"
     authors: ["Eric Drebitz", "Lukas-Paul Rausch", "Andreas K. Kreiter"]
     year: 2025
-    collection: experimental-tests
+    collection: ["experimental-tests", "selective-communication-and-attention"]
     tags: [causal-experiment]
     venue: "Nature Communications"
     doi: 10.1038/s41467-025-62732-8
@@ -428,7 +475,7 @@ papers:
     title: Cortical-like dynamics in recurrent circuits optimized for sampling-based probabilistic inference
     authors: [Rodrigo Echeveste, Laurence Aitchison, Guillaume Hennequin, Máté Lengyel]
     year: 2020
-    collection: proposed-functions
+    collection: ["proposed-functions", "prediction-error-signalling-and-alternative-predictive-functions"]
     tags: [ping]
     venue: Nature Neuroscience
     doi: 10.1038/s41593-020-0671-1
@@ -449,7 +496,7 @@ papers:
         Wei D. Lu,
       ]
     year: 2023
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "efficiency-and-robustness"]
     tags: [spiking-networks]
     venue: "arXiv:2109.12894v6"
     url: https://arxiv.org/abs/2109.12894v6
@@ -459,7 +506,7 @@ papers:
     title: "Statistically optimal perception and learning: from behavior to neural representations"
     authors: [József Fiser, Pietro Berkes, Gergő Orbán, Máté Lengyel]
     year: 2010
-    collection: proposed-functions
+    collection: ["proposed-functions", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: Trends in Cognitive Sciences
     doi: 10.1016/j.tics.2010.01.003
 
@@ -468,7 +515,7 @@ papers:
     title: "Rhythms for Cognition: Communication through Coherence"
     authors: [Pascal Fries]
     year: 2015
-    collection: proposed-functions
+    collection: ["proposed-functions", "efficiency-and-robustness", "selective-communication-and-attention"]
     tags: [ping, spiking-networks]
     venue: "Neuron (author manuscript)"
     doi: 10.1016/j.neuron.2015.09.034
@@ -478,7 +525,7 @@ papers:
     title: "Modulation of Oscillatory Neuronal Synchronization by Selective Visual Attention"
     authors: ["Pascal Fries", "John H. Reynolds", "Alan E. Rorie", "Robert Desimone"]
     year: 2001
-    collection: [experimental-tests, history-of-gamma]
+    collection: ["experimental-tests", "history-of-gamma", "selective-communication-and-attention"]
     # History: Landmark link between selective attention and gamma synchronization.
     tags: [experimental-recording]
     venue: "Science"
@@ -491,7 +538,7 @@ papers:
     title: "Relation between gamma oscillations and neuronal plasticity in the visual cortex"
     authors: ["Ralf A. W. Galuske", "Matthias H. J. Munk", "Wolf Singer"]
     year: 2019
-    collection: experimental-tests
+    collection: ["experimental-tests", "synaptic-plasticity-and-spike-timing"]
     tags: [plasticity, experimental-recording]
     venue: "Proceedings of the National Academy of Sciences"
     doi: 10.1073/pnas.1901277116
@@ -504,7 +551,7 @@ papers:
     title: "Attentional selection and communication through coherence: Scope and limitations"
     authors: ["Priscilla E. Greenwood", "Lawrence M. Ward"]
     year: 2024
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "selective-communication-and-attention"]
     tags: [criticism, mathematical-model]
     venue: "PLOS Computational Biology"
     doi: 10.1371/journal.pcbi.1011431
@@ -516,7 +563,7 @@ papers:
     title: "High-Frequency, Long-Range Coupling Between Prefrontal and Visual Cortex During Attention"
     authors: ["Georgia G. Gregoriou", "Stephen J. Gotts", "Huihui Zhou", "Robert Desimone"]
     year: 2009
-    collection: experimental-tests
+    collection: ["experimental-tests", "selective-communication-and-attention"]
     tags: [experimental-recording]
     venue: "Science"
     doi: 10.1126/science.1171402
@@ -528,7 +575,7 @@ papers:
     title: "Switching Neuronal Inputs by Differential Modulations of Gamma-Band Phase-Coherence"
     authors: ["Iris Grothe", "Simon D. Neitzel", "Sunita Mandon", "Andreas K. Kreiter"]
     year: 2012
-    collection: experimental-tests
+    collection: ["experimental-tests", "selective-communication-and-attention"]
     tags: [experimental-recording]
     venue: "The Journal of Neuroscience"
     doi: 10.1523/jneurosci.0890-12.2012
@@ -540,7 +587,7 @@ papers:
     title: "Gamma oscillations in visual cortex: the stimulus matters"
     authors: ["Dora Hermes", "Kai J. Miller", "Brian A. Wandell", "Jonathan Winawer"]
     year: 2015
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "perceptual-binding-and-grouping"]
     tags: [criticism, commentary]
     venue: "Trends in Cognitive Sciences"
     doi: 10.1016/j.tics.2014.12.009
@@ -552,7 +599,7 @@ papers:
     title: "Stimulus Dependence of Gamma Oscillations in Human Visual Cortex"
     authors: ["Dora Hermes", "Kai J. Miller", "Brian A. Wandell", "Jonathan Winawer"]
     year: 2015
-    collection: experimental-tests
+    collection: ["experimental-tests", "perceptual-binding-and-grouping"]
     tags: [criticism, experimental-recording]
     venue: "Cerebral Cortex"
     doi: 10.1093/cercor/bhu091
@@ -588,7 +635,7 @@ papers:
     title: "Gamma and the Coordination of Spiking Activity in Early Visual Cortex"
     authors: ["Xiaoxuan Jia", "Seiji Tanabe", "Adam Kohn"]
     year: 2013
-    collection: experimental-tests
+    collection: ["experimental-tests", "perceptual-binding-and-grouping", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [experimental-recording]
     venue: "Neuron"
     doi: 10.1016/j.neuron.2012.12.036
@@ -601,7 +648,7 @@ papers:
     title: "Learning to play with spikes: characterizing, predicting, and engineering unsupervised plasticity rules for spiking reservoir computing"
     authors: [Maciej Kania, Basile Confavreux, Tim P. Vogels]
     year: 2026
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "synaptic-plasticity-and-spike-timing"]
     tags: [spiking-networks]
     venue: "bioRxiv:2026.09.15.751573v1"
     doi: 10.64898/2026.09.15.751573
@@ -618,7 +665,7 @@ papers:
         "Markus Schuelke",
       ]
     year: 2011
-    collection: biological-constraints
+    collection: ["biological-constraints", "efficiency-and-robustness"]
     tags: [energetics, cellular-experiment]
     venue: "Brain"
     doi: 10.1093/brain/awq333
@@ -630,7 +677,7 @@ papers:
     title: "The Theta-Gamma Neural Code"
     authors: ["John E. Lisman", "Ole Jensen"]
     year: 2013
-    collection: proposed-functions
+    collection: ["proposed-functions", "memory-organisation-sequencing-and-routing"]
     tags: [review, memory]
     venue: "Neuron"
     doi: 10.1016/j.neuron.2013.03.007
@@ -643,7 +690,7 @@ papers:
     authors:
       [Eric Lowet, Mark Roberts, Avgis Hadjipapas, Alina Peter, Jan van der Eerden, Peter De Weerd]
     year: 2015
-    collection: generation-dynamics
+    collection: ["generation-dynamics", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [ping, spiking-networks]
     venue: PLOS Computational Biology
     doi: 10.1371/journal.pcbi.1004072
@@ -653,7 +700,7 @@ papers:
     title: A quantitative theory of gamma synchronization in macaque V1
     authors: [Eric Lowet, Mark J. Roberts, Alina Peter, Bart Gips, Peter De Weerd]
     year: 2017
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [ping, spiking-networks]
     venue: eLife
     doi: 10.7554/eLife.26642
@@ -671,7 +718,7 @@ papers:
         "Earl K. Miller",
       ]
     year: 2016
-    collection: experimental-tests
+    collection: ["experimental-tests", "memory-organisation-sequencing-and-routing"]
     tags: [memory, gamma-bursts]
     venue: "Neuron"
     doi: 10.1016/j.neuron.2016.02.028
@@ -683,7 +730,7 @@ papers:
     title: Bayesian inference with probabilistic population codes
     authors: [Wei Ji Ma, Jeffrey M. Beck, Peter E. Latham, Alexandre Pouget]
     year: 2006
-    collection: proposed-functions
+    collection: ["proposed-functions", "prediction-error-signalling-and-alternative-predictive-functions"]
     tags: [spiking-networks]
     venue: Nature Neuroscience
     doi: 10.1038/nn1790
@@ -711,7 +758,7 @@ papers:
         "Pascal Fries",
       ]
     year: 2016
-    collection: experimental-tests
+    collection: ["experimental-tests", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [causal-experiment]
     venue: "Neuron"
     doi: 10.1016/j.neuron.2016.09.003
@@ -724,7 +771,7 @@ papers:
     title: Neural Variability and Sampling-Based Probabilistic Representations in the Visual Cortex
     authors: [Gergő Orbán, Pietro Berkes, József Fiser, Máté Lengyel]
     year: 2016
-    collection: experimental-tests
+    collection: ["experimental-tests", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: Neuron
     doi: 10.1016/j.neuron.2016.09.038
 
@@ -733,7 +780,7 @@ papers:
     title: Neocortex saves energy by reducing coding precision during food scarcity
     authors: [Zahid Padamsey, Danai Katsanevaki, Nathalie Dupuy, Nathalie L. Rochefort]
     year: 2022
-    collection: biological-constraints
+    collection: ["biological-constraints", "efficiency-and-robustness"]
     tags: [spiking-networks]
     venue: Neuron
     doi: 10.1016/j.neuron.2021.10.024
@@ -751,7 +798,7 @@ papers:
         "Jessica A. Cardin",
       ]
     year: 2025
-    collection: experimental-tests
+    collection: ["experimental-tests", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [causal-experiment, gamma-bursts]
     venue: "Nature"
     doi: 10.1038/s41586-025-09604-9
@@ -764,7 +811,7 @@ papers:
     title: Inference and Computation with Population Codes
     authors: [Alexandre Pouget, Peter Dayan, Richard S. Zemel]
     year: 2003
-    collection: proposed-functions
+    collection: ["proposed-functions", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: Annual Review of Neuroscience
     doi: 10.1146/annurev.neuro.26.041002.131112
 
@@ -786,7 +833,7 @@ papers:
     title: "Do gamma oscillations play a role in cerebral cortex?"
     authors: ["Supratim Ray", "John H.R. Maunsell"]
     year: 2015
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "selective-communication-and-attention", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [review, criticism]
     venue: "Trends in Cognitive Sciences"
     doi: 10.1016/j.tics.2014.12.002
@@ -838,7 +885,7 @@ papers:
     title: "Communication before coherence"
     authors: ["Edmund T. Rolls", "Tristan J. Webb", "Gustavo Deco"]
     year: 2012
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "selective-communication-and-attention"]
     tags: [criticism, spiking-networks]
     venue: "European Journal of Neuroscience"
     doi: 10.1111/j.1460-9568.2012.08188.x
@@ -861,7 +908,7 @@ papers:
         "Martin Vinck",
       ]
     year: 2021
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "selective-communication-and-attention"]
     tags: [criticism]
     venue: "Neuron"
     doi: 10.1016/j.neuron.2021.09.037
@@ -873,7 +920,7 @@ papers:
     title: "Do cortical gamma oscillations promote or suppress perception? An under-asked question with an over-assumed answer"
     authors: ["William Sedley", "Mark O. Cunningham"]
     year: 2013
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [review, criticism]
     venue: "Frontiers in Human Neuroscience"
     doi: 10.3389/fnhum.2013.00595
@@ -885,7 +932,7 @@ papers:
     title: "Synchrony Unbound: A Critical Evaluation of the Temporal Binding Hypothesis"
     authors: ["Michael N. Shadlen", "J. Anthony Movshon"]
     year: 1999
-    collection: [criticism-competing-explanations, history-of-gamma]
+    collection: ["criticism-competing-explanations", "history-of-gamma", "perceptual-binding-and-grouping"]
     # History: Critical evaluation of temporal binding, preserving the historical debate rather than a progress-only narrative.
     tags: [review, criticism, binding]
     venue: "Neuron"
@@ -909,7 +956,7 @@ papers:
     title: "Neuronal Synchrony: A Versatile Code for the Definition of Relations?"
     authors: ["Wolf Singer"]
     year: 1999
-    collection: proposed-functions
+    collection: ["proposed-functions", "perceptual-binding-and-grouping"]
     tags: [review, binding]
     venue: "Neuron"
     doi: 10.1016/s0896-6273(00)80821-1
@@ -922,7 +969,7 @@ papers:
     title: "Parvalbumin neurons and gamma rhythms enhance cortical circuit performance"
     authors: ["Vikaas S. Sohal", "Feng Zhang", "Ofer Yizhar", "Karl Deisseroth"]
     year: 2009
-    collection: experimental-tests
+    collection: ["experimental-tests", "efficiency-and-robustness", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [causal-experiment]
     venue: "Nature"
     doi: 10.1038/nature07991
@@ -935,7 +982,7 @@ papers:
     title: "Born to learn: The inspiration, progress, and future of evolved plastic artificial neural networks"
     authors: [Andrea Soltoggio, Kenneth O. Stanley, Sebastian Risi]
     year: 2018
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "synaptic-plasticity-and-spike-timing"]
     tags: [neuroevolution]
     venue: "Neural Networks (author manuscript)"
     doi: 10.1016/j.neunet.2018.07.013
@@ -945,7 +992,7 @@ papers:
     title: Integration, coincidence detection and resonance in networks of spiking neurons expressing Gamma oscillations and asynchronous states
     authors: [Eduarda Susin, Alain Destexhe]
     year: 2021
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "efficiency-and-robustness", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [ping, spiking-networks]
     venue: PLOS Computational Biology
     doi: 10.1371/journal.pcbi.1009416
@@ -955,7 +1002,7 @@ papers:
     title: Phase Difference between Model Cortical Areas Determines Level of Information Transfer
     authors: [Marije ter Wal, Paul H. Tiesinga]
     year: 2017
-    collection: proposed-functions
+    collection: ["proposed-functions", "selective-communication-and-attention", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [ping, spiking-networks]
     venue: Frontiers in Computational Neuroscience
     doi: 10.3389/fncom.2017.00006
@@ -965,7 +1012,7 @@ papers:
     title: "Cortical Enlightenment: Are Attentional Gamma Oscillations Driven by ING or PING?"
     authors: [Paul Tiesinga, Terrence J. Sejnowski]
     year: 2009
-    collection: generation-dynamics
+    collection: ["generation-dynamics", "selective-communication-and-attention"]
     tags: [ping, spiking-networks]
     venue: Neuron
     doi: 10.1016/j.neuron.2009.09.009
@@ -997,7 +1044,7 @@ papers:
         "Pascal Fries",
       ]
     year: 2010
-    collection: experimental-tests
+    collection: ["experimental-tests", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [experimental-recording, phase-coding]
     venue: "The Journal of Neuroscience"
     doi: 10.1523/jneurosci.1623-09.2010
@@ -1030,7 +1077,7 @@ papers:
     authors:
       ["Martin Vinck", "Cem Uran", "Jarrod R. Dowdall", "Brian Rummell", "Andres Canales-Johnson"]
     year: 2025
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "prediction-error-signalling-and-alternative-predictive-functions"]
     tags: [review, criticism, predictive-processing]
     venue: "Trends in Cognitive Sciences"
     doi: 10.1016/j.tics.2024.09.013
@@ -1067,8 +1114,8 @@ papers:
     title: Establishing communication between neuronal populations through competitive entrainment
     authors: [Mark Wildie, Murray Shanahan]
     year: 2012
-    collection: proposed-functions
-    tags: [ping, spiking-networks]
+    collection: ["proposed-functions", "ping-rivalry", "selective-communication-and-attention", "perceptual-rivalry"]
+    tags: [ping, spiking-networks, rivalry, communication-through-coherence]
     venue: Frontiers in Computational Neuroscience
     doi: 10.3389/fncom.2011.00062
 
@@ -1077,7 +1124,7 @@ papers:
     title: "Gamma-band synchronization in visual cortex predicts speed of change detection"
     authors: ["Thilo Womelsdorf", "Pascal Fries", "Partha P. Mitra", "Robert Desimone"]
     year: 2006
-    collection: experimental-tests
+    collection: ["experimental-tests", "selective-communication-and-attention"]
     tags: [experimental-recording]
     venue: "Nature"
     doi: 10.1038/nature04258
@@ -1089,7 +1136,7 @@ papers:
     title: Dynamic circuit motifs underlying rhythmic gain control, gating and integration
     authors: [Thilo Womelsdorf, Taufik A. Valiante, Ned T. Sahin, Kai J. Miller, Paul Tiesinga]
     year: 2014
-    collection: proposed-functions
+    collection: ["proposed-functions", "selective-communication-and-attention", "sensory-gain-temporal-gating-and-phase-coding"]
     tags: [ping, spiking-networks]
     venue: Nature Neuroscience
     doi: 10.1038/nn.3764
@@ -1161,7 +1208,7 @@ papers:
       - M Munk
       - H J Reitboeck
     year: 1988
-    collection: history-of-gamma
+    collection: ["history-of-gamma", "perceptual-binding-and-grouping"]
     tags:
       - historical-landmark
       - experimental-recording
@@ -1179,7 +1226,7 @@ papers:
       - A K Engel
       - W Singer
     year: 1989
-    collection: history-of-gamma
+    collection: ["history-of-gamma", "perceptual-binding-and-grouping"]
     tags:
       - historical-landmark
       - experimental-recording
@@ -1231,7 +1278,7 @@ papers:
     - M. Idiart
     - J. E. Lisman
     year: 2009
-    collection: proposed-functions
+    collection: ["proposed-functions", "selective-communication-and-attention", "sensory-gain-temporal-gating-and-phase-coding"]
     venue: Journal of Neuroscience
     doi: 10.1523/JNEUROSCI.6044-08.2009
 
@@ -1249,7 +1296,7 @@ papers:
     - Henry Kennedy
     - Pascal Fries
     year: 2015
-    collection: experimental-tests
+    collection: ["experimental-tests", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: Neuron
     doi: 10.1016/j.neuron.2014.12.018
 
@@ -1266,7 +1313,7 @@ papers:
     - Matthew A Howard
     - Timothy D Griffiths
     year: 2016
-    collection: experimental-tests
+    collection: ["experimental-tests", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: eLife
     doi: 10.7554/eLife.11476
 
@@ -1277,7 +1324,7 @@ papers:
     - John E. Lisman
     - Marco A. P. Idiart
     year: 1995
-    collection: proposed-functions
+    collection: ["proposed-functions", "memory-organisation-sequencing-and-routing"]
     venue: Science
     doi: 10.1126/science.7878473
 
@@ -1289,7 +1336,7 @@ papers:
     - Frank Tennigkeit
     - Wolf Singer
     year: 2004
-    collection: experimental-tests
+    collection: ["experimental-tests", "synaptic-plasticity-and-spike-timing"]
     venue: The Journal of Neuroscience
     doi: 10.1523/JNEUROSCI.2221-04.2004
 
@@ -1304,7 +1351,7 @@ papers:
     - Wolf Singer
     - Eugenio Rodriguez
     year: 2007
-    collection: experimental-tests
+    collection: ["experimental-tests", "perceptual-binding-and-grouping"]
     venue: The Journal of Neuroscience
     doi: 10.1523/JNEUROSCI.4623-06.2007
 
@@ -1375,7 +1422,7 @@ papers:
     - Christoph Börgers
     - Nancy Kopell
     year: 2005
-    collection: generation-dynamics
+    collection: ["generation-dynamics", "efficiency-and-robustness"]
     venue: Neural Computation
     doi: 10.1162/0899766053019908
   van-vreeswijk-sompolinsky-1996.pdf:
@@ -1398,7 +1445,7 @@ papers:
     - Jorge V. José
     - Terrence J. Sejnowski
     year: 2004
-    collection: proposed-functions
+    collection: ["proposed-functions", "selective-communication-and-attention", "sensory-gain-temporal-gating-and-phase-coding"]
     venue: Neurocomputing
     doi: 10.1016/s0925-2312(04)00113-4
   vogels-et-al-2011.pdf:
@@ -1411,7 +1458,7 @@ papers:
     - C. Clopath
     - W. Gerstner
     year: 2011
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "memory-organisation-sequencing-and-routing", "synaptic-plasticity-and-spike-timing"]
     venue: Science (advance online publication)
     doi: 10.1126/science.1211095
   brunel-hakim-1999.pdf:
@@ -1438,7 +1485,7 @@ papers:
     - Andreas K. Engel
     - Pascal Fries
     year: 2007
-    collection: experimental-tests
+    collection: ["experimental-tests", "selective-communication-and-attention"]
     venue: Science
     doi: 10.1126/science.1139597
   siegle-et-al-2014.pdf:
@@ -1449,7 +1496,7 @@ papers:
     - Dominique L Pritchett
     - Christopher I Moore
     year: 2014
-    collection: experimental-tests
+    collection: ["experimental-tests", "sensory-gain-temporal-gating-and-phase-coding"]
     venue: Nature Neuroscience
     doi: 10.1038/nn.3797
   roelfsema-2023.pdf:
@@ -1459,7 +1506,7 @@ papers:
     authors:
     - Pieter R. Roelfsema
     year: 2023
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "perceptual-binding-and-grouping"]
     venue: Neuron
     doi: 10.1016/j.neuron.2023.03.016
   thiele-stoner-2003.pdf:
@@ -1469,7 +1516,7 @@ papers:
     - Alexander Thiele
     - Gene Stoner
     year: 2003
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "perceptual-binding-and-grouping"]
     venue: Nature
     doi: 10.1038/nature01285
   palanca-deangelis-2005.pdf:
@@ -1479,7 +1526,7 @@ papers:
     - Ben J.A. Palanca
     - Gregory C. DeAngelis
     year: 2005
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "perceptual-binding-and-grouping"]
     venue: Neuron
     doi: 10.1016/j.neuron.2005.03.002
   chalk-et-al-2010.pdf:
@@ -1493,7 +1540,7 @@ papers:
     - Sascha Gotthardt
     - Alexander Thiele
     year: 2010
-    collection: criticism-competing-explanations
+    collection: ["criticism-competing-explanations", "selective-communication-and-attention"]
     venue: Neuron
     doi: 10.1016/j.neuron.2010.03.013
   bastos-et-al-2012.pdf:
@@ -1507,7 +1554,7 @@ papers:
     - Pascal Fries
     - Karl J. Friston
     year: 2012
-    collection: proposed-functions
+    collection: ["proposed-functions", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: Neuron
     doi: 10.1016/j.neuron.2012.10.038
   vinck-bosman-2016.pdf:
@@ -1518,7 +1565,7 @@ papers:
     - Martin Vinck
     - Conrado A. Bosman
     year: 2016
-    collection: proposed-functions
+    collection: ["proposed-functions", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: Frontiers in Systems Neuroscience
     doi: 10.3389/fnsys.2016.00035
   bastos-et-al-2020.pdf:
@@ -1531,7 +1578,7 @@ papers:
     - Nancy Kopell
     - Earl K. Miller
     year: 2020
-    collection: experimental-tests
+    collection: ["experimental-tests", "prediction-error-signalling-and-alternative-predictive-functions"]
     venue: Proceedings of the National Academy of Sciences
     doi: 10.1073/pnas.2014868117
   yamamoto-et-al-2014.pdf:
@@ -1543,7 +1590,7 @@ papers:
     - Daigo Takeuchi
     - Susumu Tonegawa
     year: 2014
-    collection: experimental-tests
+    collection: ["experimental-tests", "memory-organisation-sequencing-and-routing"]
     venue: Cell
     doi: 10.1016/j.cell.2014.04.009
   spellman-et-al-2015.pdf:
@@ -1557,7 +1604,7 @@ papers:
     - Joseph A. Gogos
     - Joshua A. Gordon
     year: 2015
-    collection: experimental-tests
+    collection: ["experimental-tests", "memory-organisation-sequencing-and-routing"]
     venue: Nature
     doi: 10.1038/nature14445
   bi-poo-1998.pdf:
@@ -1568,7 +1615,7 @@ papers:
     - Guo-qiang Bi
     - Mu-ming Poo
     year: 1998
-    collection: biological-constraints
+    collection: ["biological-constraints", "synaptic-plasticity-and-spike-timing"]
     venue: The Journal of Neuroscience
     doi: 10.1523/jneurosci.18-24-10464.1998
   neftci-et-al-2019.pdf:
@@ -1608,7 +1655,7 @@ papers:
     - Friedemann Zenke
     - Tim P. Vogels
     year: 2021
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "efficiency-and-robustness"]
     venue: Neural Computation
     doi: 10.1162/neco_a_01367
   cramer-et-al-2022.pdf:
@@ -1666,7 +1713,7 @@ papers:
     - David Attwell
     - Simon B. Laughlin
     year: 2001
-    collection: biological-constraints
+    collection: ["biological-constraints", "efficiency-and-robustness"]
     venue: Journal of Cerebral Blood Flow &amp; Metabolism
     doi: 10.1097/00004647-200110000-00001
   davies-et-al-2018.pdf:
@@ -1697,7 +1744,7 @@ papers:
     - Yoonseok Yang
     - Hong Wang
     year: 2018
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "efficiency-and-robustness"]
     venue: IEEE Micro
     doi: 10.1109/mm.2018.112130359
   furber-et-al-2014.pdf:
@@ -1709,7 +1756,7 @@ papers:
     - Steve Temple
     - Luis A. Plana
     year: 2014
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "efficiency-and-robustness"]
     venue: Proceedings of the IEEE
     doi: 10.1109/jproc.2014.2304638
   banino-et-al-2018.pdf:
@@ -1781,7 +1828,7 @@ papers:
     - Yingxue Wang
     - Kwabena Boahen
     year: 2011
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "efficiency-and-robustness"]
     venue: Frontiers in Neuroscience
     doi: 10.3389/fnins.2011.00073
 
@@ -1790,7 +1837,7 @@ papers:
     title: Neuronal Oscillations in Cortical Networks
     authors: ["György Buzsáki", "Andreas Draguhn"]
     year: 2004
-    collection: generation-dynamics
+    collection: ["generation-dynamics", "memory-organisation-sequencing-and-routing"]
     venue: Science
     doi: 10.1126/science.1099745
     url: https://buzsakilab.com/content/PDFs/Buzsaki2004Science.pdf
@@ -1810,7 +1857,7 @@ papers:
     - Pascal Fries
     - Martin Vinck
     year: 2019
-    collection: experimental-tests
+    collection: ["experimental-tests", "prediction-error-signalling-and-alternative-predictive-functions"]
     tags:
     - predictive-processing
     - experimental-recording
@@ -1831,7 +1878,7 @@ papers:
     - Wolf Singer
     - Martin Vinck
     year: 2022
-    collection: experimental-tests
+    collection: ["experimental-tests", "prediction-error-signalling-and-alternative-predictive-functions"]
     tags:
     - predictive-processing
     - experimental-recording
@@ -1943,7 +1990,7 @@ papers:
     - Charlotte Frenkel
     - Vijay Janapa Reddi
     year: 2025
-    collection: modelling-measurement
+    collection: ["modelling-measurement", "efficiency-and-robustness"]
     tags:
     - benchmarking
     - neuromorphic
@@ -1971,7 +2018,7 @@ papers:
     title: Cortical Gamma Rhythms Modulate NMDAR-Mediated Spike Timing Dependent Plasticity in a Biophysical Model
     authors: [Shane Lee, Kamal Sen, Nancy Kopell]
     year: 2009
-    collection: proposed-functions
+    collection: ["proposed-functions", "synaptic-plasticity-and-spike-timing"]
     tags: [plasticity, stdp, ping, biophysical-model]
     venue: PLOS Computational Biology
     doi: 10.1371/journal.pcbi.1000602
@@ -1981,7 +2028,7 @@ papers:
     title: Self-Organized Synaptic Plasticity Contributes to the Shaping of γ and β Oscillations In Vitro
     authors: [Andrea Bibbig, Howard J. Faulkner, Miles A. Whittington, Roger D. Traub]
     year: 2001
-    collection: proposed-functions
+    collection: ["proposed-functions", "synaptic-plasticity-and-spike-timing"]
     tags: [plasticity, gamma-beta-transition, calcium-based-learning, network-model]
     venue: Journal of Neuroscience
     doi: 10.1523/JNEUROSCI.21-22-09053.2001
@@ -1991,7 +2038,7 @@ papers:
     title: "Gamma oscillation plasticity is mediated via parvalbumin interneurons"
     authors: ["Michael D. Hadler", "Alexandra Tzilivaki", "Dietmar Schmitz", "Henrik Alle", "Jörg R. P. Geiger"]
     year: 2024
-    collection: "experimental-tests"
+    collection: ["experimental-tests", "synaptic-plasticity-and-spike-timing"]
     tags: ["plasticity", "parvalbumin", "ping", "network-model"]
     venue: "Science Advances"
     doi: "10.1126/sciadv.adj7427"
@@ -2001,7 +2048,7 @@ papers:
     title: "Robust Rhythmogenesis via Spike Timing Dependent Plasticity"
     authors: ["Gabi Socolovsky", "Maoz Shamir"]
     year: 2021
-    collection: "generation-dynamics"
+    collection: ["generation-dynamics", "synaptic-plasticity-and-spike-timing"]
     tags: ["plasticity", "stdp", "delayed-rate-model", "rhythmogenesis"]
     venue: "Physical Review E (preprint: bioRxiv v2, 31 March 2021)"
     doi: "10.1103/PhysRevE.104.024413"
@@ -2012,7 +2059,7 @@ papers:
     title: "Gamma Oscillations Facilitate Effective Learning in Excitatory-Inhibitory Balanced Neural Circuits"
     authors: ["Kwan Tung Li", "Junhao Liang", "Changsong Zhou"]
     year: 2021
-    collection: "proposed-functions"
+    collection: ["proposed-functions", "synaptic-plasticity-and-spike-timing"]
     tags: ["plasticity", "stdp", "cell-assemblies", "network-model"]
     venue: "Neural Plasticity"
     doi: "10.1155/2021/6668175"
@@ -2022,7 +2069,7 @@ papers:
     title: "Principles of large-scale neural interactions"
     authors: ["Martin Vinck", "Cem Uran", "Georgios Spyropoulos", "Irene Onorato", "Ana Clara Broggini", "Marius Schneider", "Andres Canales-Johnson"]
     year: 2023
-    collection: "criticism-competing-explanations"
+    collection: ["criticism-competing-explanations", "selective-communication-and-attention", "prediction-error-signalling-and-alternative-predictive-functions"]
     tags: ["review", "communication-through-coherence", "resonance", "nonlinear-integration", "predictive-processing"]
     venue: "Neuron"
     doi: "10.1016/j.neuron.2023.03.015"
@@ -2032,7 +2079,7 @@ papers:
     title: "Predictive coding explains binocular rivalry: An epistemological review"
     authors: ["Jakob Hohwy", "Andreas Roepstorff", "Karl Friston"]
     year: 2008
-    collection: ["proposed-functions", "rivalry"]
+    collection: ["proposed-functions", "rivalry", "perceptual-rivalry", "prediction-error-signalling-and-alternative-predictive-functions"]
     tags: ["rivalry", "review"]
     venue: "Cognition"
     doi: "10.1016/j.cognition.2008.05.010"
@@ -2042,7 +2089,7 @@ papers:
     title: "A Common Oscillator for Perceptual Rivalries?"
     authors: ["Olivia L Carter", "John D Pettigrew"]
     year: 2003
-    collection: ["experimental-tests", "rivalry"]
+    collection: ["experimental-tests", "rivalry", "perceptual-rivalry"]
     tags: ["rivalry", "psychophysics"]
     venue: "Perception"
     doi: "10.1068/p3472"
@@ -2052,7 +2099,7 @@ papers:
     title: "Neural Correlates of Perceptual Rivalry in the Human Brain"
     authors: ["Erik D. Lumer", "Karl J. Friston", "Geraint Rees"]
     year: 1998
-    collection: ["experimental-tests", "rivalry"]
+    collection: ["experimental-tests", "rivalry", "perceptual-rivalry"]
     tags: ["rivalry", "neural-recording"]
     venue: "Science"
     doi: "10.1126/science.280.5371.1930"
@@ -2062,7 +2109,7 @@ papers:
     title: "Binocular rivalry from luminance and contrast"
     authors: ["S.X. Qiu", "C.L. Caldwell", "J.Y. You", "J.D. Mendola"]
     year: 2020
-    collection: ["experimental-tests", "rivalry"]
+    collection: ["experimental-tests", "rivalry", "perceptual-rivalry"]
     tags: ["rivalry", "psychophysics"]
     venue: "Vision Research"
     doi: "10.1016/j.visres.2020.06.006"
@@ -2072,7 +2119,7 @@ papers:
     title: "Dissociable Neural Information Dynamics of Perceptual Integration and Differentiation during Bistable Perception"
     authors: ["Andrés Canales-Johnson", "Alexander J Billig", "Francisco Olivares", "Andrés Gonzalez", "María del Carmen Garcia", "Walter Silva", "Esteban Vaucheret", "Carlos Ciraolo", "Ezequiel Mikulan", "Agustín Ibanez", "David Huepe", "Valdas Noreika", "Srivas Chennu", "Tristan A Bekinschtein"]
     year: 2020
-    collection: ["experimental-tests", "rivalry"]
+    collection: ["experimental-tests", "rivalry", "perceptual-rivalry"]
     tags: ["rivalry", "neural-recording"]
     venue: "Cerebral Cortex"
     doi: "10.1093/cercor/bhaa058"
@@ -2082,7 +2129,7 @@ papers:
     title: "What is rivalling during binocular rivalry?"
     authors: ["Nikos K. Logothetis", "David A. Leopold", "David L. Sheinberg"]
     year: 1996
-    collection: ["experimental-tests", "rivalry"]
+    collection: ["experimental-tests", "rivalry", "perceptual-rivalry"]
     tags: ["rivalry", "psychophysics"]
     venue: "Nature"
     doi: "10.1038/380621a0"
@@ -2092,7 +2139,7 @@ papers:
     title: "Binocular Rivalry Requires Visual Attention"
     authors: ["Peng Zhang", "Keith Jamison", "Stephen Engel", "Bin He", "Sheng He"]
     year: 2011
-    collection: ["experimental-tests", "rivalry"]
+    collection: ["experimental-tests", "rivalry", "selective-communication-and-attention", "perceptual-rivalry"]
     tags: ["rivalry", "neural-recording"]
     venue: "Neuron"
     doi: "10.1016/j.neuron.2011.05.035"
@@ -2102,7 +2149,7 @@ papers:
     title: "Frequency of alpha oscillation predicts individual differences in perceptual stability during binocular rivalry"
     authors: ["Sucharit Katyal", "Sheng He", "Bin He", "Stephen A. Engel"]
     year: 2019
-    collection: ["experimental-tests", "rivalry"]
+    collection: ["experimental-tests", "rivalry", "perceptual-rivalry"]
     tags: ["rivalry", "neural-recording"]
     venue: "Human Brain Mapping"
     doi: "10.1002/hbm.24533"
@@ -2112,7 +2159,7 @@ papers:
     title: "Visual competition"
     authors: ["Randolph Blake", "Nikos K. Logothetis"]
     year: 2002
-    collection: ["criticism-competing-explanations", "rivalry"]
+    collection: ["criticism-competing-explanations", "rivalry", "perceptual-rivalry"]
     tags: ["rivalry", "review"]
     venue: "Nature Reviews Neuroscience"
     doi: "10.1038/nrn701"
@@ -2126,3 +2173,95 @@ papers:
     tags: ["olfaction", "conditioning", "gamma", "spatial-amplitude-patterns"]
     venue: "Behavioral Neuroscience"
     doi: "10.1037/0735-7044.99.5.964"
+
+  harnack-et-al-2015.pdf:
+    id: P144
+    title: A model for attentional information routing through coherence predicts biased competition and multistable perception
+    authors: [Daniel Harnack, Udo Alexander Ernst, Klaus Richard Pawelzik]
+    year: 2015
+    collection: ["proposed-functions", "ping-rivalry", "selective-communication-and-attention", "perceptual-rivalry"]
+    tags: [spiking-networks, gamma, rivalry, communication-through-coherence]
+    venue: Journal of Neurophysiology
+    doi: 10.1152/jn.01038.2014
+
+  fries-et-al-2002.pdf:
+    id: P145
+    title: Oscillatory Neuronal Synchronization in Primary Visual Cortex as a Correlate of Stimulus Selection
+    authors: [Pascal Fries, Jan-Hinrich Schröder, Pieter R. Roelfsema, Wolf Singer, Andreas K. Engel]
+    year: 2002
+    collection: ["experimental-tests", "ping-rivalry", "perceptual-rivalry"]
+    tags: [gamma, rivalry, neural-recording]
+    venue: Journal of Neuroscience
+    doi: 10.1523/JNEUROSCI.22-09-03739.2002
+
+  doesburg-et-al-2005.pdf:
+    id: P146
+    title: Increased gamma-band synchrony precedes switching of conscious perceptual objects in binocular rivalry
+    authors: [Sam M. Doesburg, Keiichi Kitajo, Lawrence M. Ward]
+    year: 2005
+    collection: ["experimental-tests", "ping-rivalry", "perceptual-rivalry"]
+    tags: [gamma, rivalry, eeg]
+    venue: NeuroReport
+    doi: 10.1097/00001756-200508010-00001
+
+  gail-et-al-2004.pdf:
+    id: P147
+    title: Perception-related Modulations of Local Field Potential Power and Coherence in Primary Visual Cortex of Awake Monkey during Binocular Rivalry
+    authors: [Alexander Gail, Hans Joerg Brinksmeyer, Reinhard Eckhorn]
+    year: 2004
+    collection: ["experimental-tests", "ping-rivalry", "perceptual-rivalry"]
+    tags: [gamma, rivalry, neural-recording, criticism]
+    venue: Cerebral Cortex
+    doi: 10.1093/cercor/bhg129
+
+  fries-2005.pdf:
+    id: P148
+    title: "A mechanism for cognitive dynamics: neuronal communication through neuronal coherence"
+    authors: ["Pascal Fries"]
+    year: 2005
+    collection: [proposed-functions, selective-communication-and-attention]
+    venue: "Trends in Cognitive Sciences 9, 474–480"
+    doi: "10.1016/j.tics.2005.08.011"
+
+  lachaux-et-al-1999.pdf:
+    id: P149
+    title: "Measuring phase synchrony in brain signals"
+    authors: ["Jean-Philippe Lachaux", "Eugenio Rodriguez", "Jacques Martinerie", "Francisco J. Varela"]
+    year: 1999
+    collection: [modelling-measurement, selective-communication-and-attention]
+    venue: "Human Brain Mapping 8, 194–208"
+    doi: "10.1002/(SICI)1097-0193(1999)8:4<194::AID-HBM4>3.0.CO;2-C"
+
+  costa-et-al-2024.pdf:
+    id: P150
+    title: "Distinct oscillatory patterns differentiate between segregation and integration processes in perceptual grouping"
+    authors: ["Gabriel Nascimento Costa", "Michael Schaum", "João Valente Duarte", "Ricardo Martins", "Isabel Catarina Duarte", "João Castelhano", "Michael Wibral", "Miguel Castelo-Branco"]
+    year: 2024
+    collection: [experimental-tests, perceptual-binding-and-grouping, criticism-competing-explanations]
+    tags: [perceptual-grouping, gamma, meg, intracranial-recordings]
+    venue: "Human Brain Mapping 45, e26779"
+    doi: "10.1002/hbm.26779"
+    # Gamma power increased during segregation, while alpha/beta power increased during integration;
+    # these power measurements do not directly test binding by spike synchrony.
+
+  pannekoek-et-al-2026.pdf:
+    id: P152
+    title: "Spectral power-laws emerge naturally from realistic tuning curve heterogeneity"
+    authors: ["Jochem Pannekoek", "Sander W. Keemink", "Federico Stella"]
+    year: 2026
+    collection: [modelling-measurement, efficiency-and-robustness]
+    tags: [tuning-curve-heterogeneity, population-coding, representational-geometry, power-laws, pca]
+    venue: "Frontiers in Computational Neuroscience 20, 1925593"
+    doi: "10.3389/fncom.2026.1925593"
+
+  karimian-et-al-2026.pdf:
+    id: P151
+    title: "Principles of gamma synchrony predict figure–ground perception in texture stimuli"
+    authors: ["Maryam Karimian", "Mark Jonathan Roberts", "Peter De Weerd", "Mario Senden"]
+    year: 2026
+    collection: [experimental-tests, perceptual-binding-and-grouping, proposed-functions]
+    tags: [perceptual-grouping, gamma, coupled-oscillators, psychophysics, perceptual-learning]
+    venue: "eLife 14, RP105482 (Version of Record)"
+    doi: "10.7554/eLife.105482.3"
+    # Coupled-oscillator predictions match human texture segregation and learning effects;
+    # the study does not directly record or causally manipulate human gamma synchrony.

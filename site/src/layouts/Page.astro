@@ -2,11 +2,15 @@
 import 'katex/dist/katex.min.css';
 import '../styles/article-list.css';
 import SiteSearch from '../components/SiteSearch.astro';
+import { getPosts } from '../lib/posts';
+import { getPapers } from '../lib/papers';
 import ThemeHead from '../components/ThemeHead.astro';
-import ThemeToggle from '../components/ThemeToggle.astro';
+import { siteTheme } from '../../theme.config';
 import FigureLightbox from '../components/FigureLightbox.astro';
 import '../styles/theme.css';
+import '../styles/links.css';
 import '../styles/deferred-media.css';
+import { articlesHref, welcomeHref } from '../lib/site-routes';
 import base from '../styles/distill/styles-base.css?raw';
 import layout from '../styles/distill/styles-layout.css?raw';
 import titleStyle from '../styles/distill/d-title.css?raw';
@@ -26,14 +30,20 @@ interface Props {
 }
 
 const { title, description, frontMatter, compact = false, noindex = false, distill = false } = Astro.props;
-const canonicalPath = Astro.url.pathname.replace(/\.html$/, '').replace(/\/+$/, '') || '/';
-const canonicalUrl = new URL(canonicalPath, Astro.site);
+const [posts, papers] = await Promise.all([getPosts(), getPapers()]);
+const canonicalPath = Astro.url.pathname.replace(/\.html$/, '').replace(/^\/index$/, '/').replace(/\/+$/, '') || '/';
+const preferredPath = canonicalPath === '/welcome' ? welcomeHref : canonicalPath === '/articles' ? articlesHref : canonicalPath;
+const canonicalUrl = new URL(preferredPath, Astro.site);
+const papersActive = canonicalPath === '/papers' || canonicalPath.startsWith('/papers/');
+const welcomeActive = canonicalPath === '/welcome' || (canonicalPath === '/' && welcomeHref === '/');
+const articlesPage = canonicalPath === '/articles' || (canonicalPath === '/' && articlesHref === '/');
+const articlesActive = articlesPage || canonicalPath.startsWith('/collections/') || canonicalPath === '/notes' || canonicalPath.startsWith('/notes/') || /^\/exp\d{3}$/.test(canonicalPath);
 const distillStyles = base + layout + titleStyle + byline + article + math + appendix + print;
 const frontMatterJson = JSON.stringify(frontMatter ?? null).replaceAll('<', '\\u003c');
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-design={siteTheme.design} data-theme={siteTheme.mode === 'dark' ? 'dark' : 'light'}>
   <head>
     <meta charset="utf-8" />
     <ThemeHead />
@@ -48,23 +58,25 @@ const frontMatterJson = JSON.stringify(frontMatter ?? null).replaceAll('<', '\\u
     {distill && <script is:inline defer src="/vendor/distill/template.v2.js"></script>}
   </head>
   <body distill-prerendered>
+    <a class="skip-link" href="#main-content">Skip to content</a>
     {frontMatter && <d-front-matter><script is:inline type="application/json" set:html={frontMatterJson} /></d-front-matter>}
     <header class:list={['site-header', 'base-grid', { compact }]}>
       <nav class:list={['l-page', { 'listing-width': compact }]} aria-label="Site">
-        <a href="/">Pinglab</a>
+        <div class="nav-left">
+          <a class="site-brand" href="/">Pinglab</a>
+          <div class="nav-links">
+            <a href={welcomeHref} aria-current={welcomeActive ? 'page' : undefined}>Welcome</a>
+            <a href={articlesHref} aria-current={articlesActive ? articlesPage ? 'page' : 'location' : undefined}>Articles <span class="nav-count">({posts.length})</span></a>
+            <a href="/papers" aria-current={papersActive ? canonicalPath === '/papers' ? 'page' : 'location' : undefined}>Papers <span class="nav-count">({papers.length})</span></a>
+          </div>
+        </div>
         <div class="nav-links">
-          <SiteSearch />
-          <a class="github-link" href="https://github.com/eoinmurray/pinglab" aria-label="Pinglab on GitHub">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
-              <path d="M12 .297C5.37.297 0 5.67 0 12.297c0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.043-1.61-4.043-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.09-.745.083-.729.083-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.419-1.305.762-1.605-2.665-.3-5.467-1.334-5.467-5.931 0-1.31.469-2.381 1.236-3.221-.124-.303-.536-1.524.117-3.176 0 0 1.008-.322 3.301 1.23a11.52 11.52 0 0 1 3.003-.404c1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.655 1.652.243 2.873.119 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.628-5.479 5.921.43.372.823 1.102.823 2.222 0 1.606-.015 2.898-.015 3.293 0 .322.216.694.825.576C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
-            </svg>
-            <span>GitHub</span>
-          </a>
-          <ThemeToggle />
+          <a href="/about" aria-current={canonicalPath === '/about' ? 'page' : undefined}>About</a>
         </div>
       </nav>
     </header>
-    <main><slot /></main>
+    <SiteSearch />
+    <main id="main-content" tabindex="-1"><slot /></main>
     <FigureLightbox />
     <script>import '../scripts/citations';</script>
     <script>import '../scripts/deferred-media';</script>
@@ -74,18 +86,25 @@ const frontMatterJson = JSON.stringify(frontMatter ?? null).replaceAll('<', '\\u
 <style is:global>
   .citation-preview { position: fixed; z-index: 10; box-sizing: border-box; width: min(380px, calc(100vw - 24px)); max-height: 50vh; overflow-y: auto; padding: 1rem; border: 1px solid rgb(var(--ink) / .15); background: var(--popup); box-shadow: 0 4px 20px rgb(var(--ink) / .12); font-size: 13px; line-height: 1.6; color: rgb(var(--ink) / .8); }
   .citation-preview[hidden] { display: none; }
-  .citation-preview a { color: inherit; }
-  .site-header { padding: 1rem 0; }
-  d-title { padding-top: 1rem; }
-  @media (min-width: 768px) { d-title { padding-top: 2rem; } }
-  .site-header a { color: inherit; font-weight: 600; text-decoration: none; }
-  .site-header nav { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-  .site-header .nav-links { display: flex; align-items: center; gap: 1rem; }
-  .site-header .nav-links a { font-size: .875rem; font-weight: 400; color: rgb(var(--ink) / .6); }
-  .site-header .nav-links a:hover, .site-header .nav-links a:focus-visible { color: rgb(var(--ink)); }
-  .site-header .github-link { display: inline-flex; align-items: center; gap: .375rem; }
-  .site-header .github-link svg { flex-shrink: 0; }
-  .metadata { font-size: .8rem; color: rgb(var(--ink) / .6); }
+  .site-header { padding: .875rem 0; border-bottom: 1px solid rgb(var(--ink) / .12); }
+  d-title { padding: clamp(1.5rem, 3vw, 2.5rem) 0 1.5rem; }
+  d-title p { margin: .75rem 0 0; }
+  d-article > h2:first-child { margin-top: 0; }
+  .site-header a[href] { color: var(--listing-muted); font-weight: 600; text-decoration: none; }
+  .site-header nav { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; }
+  .site-header .nav-left { display: flex; flex-wrap: wrap; align-items: center; gap: clamp(1rem, 4vw, 2rem); }
+  .site-header a.site-brand { white-space: nowrap; font-size: 16px; letter-spacing: -.02em; color: var(--text-heading); }
+  .site-header .nav-links { display: flex; align-items: center; gap: 1.25rem; }
+  .site-header .nav-links a { font-size: 14px; font-weight: 400; color: var(--listing-muted); }
+  .site-header a[href]:is(:hover, :focus-visible) { color: var(--link-hover); text-decoration: underline; }
+  .site-header .nav-links a[aria-current] { color: var(--text-heading); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: .4em; }
+  .site-header a[href]:active { color: var(--link-active); }
+  .site-header .nav-count { font-weight: 400; }
+  .site-header .nav-links a { white-space: nowrap; }
+  @media (max-width: 380px) {
+    .site-header nav, .site-header .nav-left, .site-header .nav-links { gap: .5rem; }
+  }
+  .metadata { font-size: 13px; color: var(--listing-muted); }
   .katex { font-size: 1.05em; }
   .katex-display { overflow-x: auto; overflow-y: hidden; padding: .5rem 0; }
   d-article { padding-bottom: 3rem; }

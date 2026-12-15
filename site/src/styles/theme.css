@@ -1,6 +1,14 @@
 /* Shared reader colours; scientific figures retain their original palettes. */
 :root {
   color-scheme: light;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-heading: var(--font-body);
+  --font-metadata: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --text-heading: rgb(var(--ink) / .94);
+  --text-body: rgb(var(--ink) / .86);
+  --link-visited: #70477d;
+  --link-hover: color-mix(in srgb, var(--link) 75%, rgb(var(--ink)));
+  --link-active: color-mix(in srgb, var(--link) 55%, rgb(var(--ink)));
   --ink: 0 0 0;
   --listing-muted: #545450;
   --listing-label: #33332f;
@@ -19,6 +27,7 @@
   --command-selected-foreground: #163a32;
 }
 :root[data-theme="dark"] {
+  --link-visited: #cab0df;
   color-scheme: dark;
   --ink: 240 241 235;
   --listing-muted: #b4bab3;
@@ -37,14 +46,164 @@
   --command-selected: #334a3d;
   --command-selected-foreground: #ecf7ef;
 }
-html, body { background: var(--page); color: rgb(var(--ink) / .9); }
+/* Named designs override the shared tokens, independently of colour mode. */
+/* Retro builds on Paper; its tokens and reader styles remain independent. */
+:root[data-design="retro"] {
+  color-scheme: light;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-heading: var(--font-body);
+  --font-metadata: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --ink: 0 0 0;
+  --listing-muted: #626262;
+  --listing-label: #484848;
+  --listing-border: #999999;
+  --page: #fafafa;
+  --surface: #f2f2f2;
+  --popup: white;
+  --link: #28566a;
+  --accent: #28566a;
+  --code-background: #f1f1f1;
+  --code-foreground: #24292e;
+  --command-foreground: #292929;
+  --command-muted: #666666;
+  --command-border: #d8d8d8;
+  --command-selected: #e5edf1;
+  --command-selected-foreground: #28566a;
+}
+:root[data-design="retro"][data-theme="dark"] {
+  color-scheme: dark;
+  --ink: 238 238 238;
+  --listing-muted: #b8b8b8;
+  --listing-label: #d3d3d3;
+  --listing-border: #777777;
+  --page: #191919;
+  --surface: #242424;
+  --popup: #2b2b2b;
+  --link: #9bc3d4;
+  --accent: #9bc3d4;
+  --code-background: #242424;
+  --code-foreground: #e6edf3;
+  --command-foreground: #e8e8e8;
+  --command-muted: #b6b6b6;
+  --command-border: #484848;
+  --command-selected: #293e48;
+  --command-selected-foreground: #edf3f6;
+}
+
+:root[data-design="apple-retro"] {
+  --font-body: Geneva, "Helvetica Neue", Arial, sans-serif;
+  --font-heading: Chicago, Charcoal, Geneva, "Helvetica Neue", sans-serif;
+  --ink: 24 24 24;
+  --page: #f5f4ef;
+  --surface: #e4e3de;
+  --popup: #ffffff;
+  --link: #242424;
+  --accent: #242424;
+  --listing-muted: #565651;
+  --listing-label: #242424;
+  --listing-border: #777772;
+  --code-background: #e8e7e1;
+  --code-foreground: #181818;
+  --command-foreground: #181818;
+  --command-muted: #565651;
+  --command-border: #777772;
+  --command-selected: #242424;
+  --command-selected-foreground: #ffffff;
+}
+:root[data-design="apple-retro"][data-theme="dark"] {
+  --ink: 235 235 227;
+  --page: #20201e;
+  --surface: #30302d;
+  --popup: #292927;
+  --link: #ebebe3;
+  --accent: #ebebe3;
+  --listing-muted: #b7b7af;
+  --listing-label: #e0e0d7;
+  --listing-border: #91918a;
+  --code-background: #30302d;
+  --code-foreground: #ebebe3;
+  --command-foreground: #ebebe3;
+  --command-muted: #b7b7af;
+  --command-border: #91918a;
+  --command-selected: #ebebe3;
+  --command-selected-foreground: #20201e;
+}
+:root[data-design="slate"] {
+  --ink: 25 37 54;
+  --page: #f5f7fb;
+  --surface: #e8edf5;
+  --popup: #ffffff;
+  --link: #234f9b;
+  --accent: #4055a8;
+  --listing-muted: #536176;
+  --listing-label: #34445b;
+  --listing-border: #8c9bb0;
+  --code-background: #e8edf5;
+  --code-foreground: #192536;
+  --command-foreground: #192536;
+  --command-muted: #536176;
+  --command-border: #c3cede;
+  --command-selected: #dae3f5;
+  --command-selected-foreground: #213c72;
+}
+:root[data-design="slate"][data-theme="dark"] {
+  --ink: 227 233 244;
+  --page: #151b27;
+  --surface: #1e2737;
+  --popup: #252f42;
+  --link: #a9c7ff;
+  --accent: #b6baff;
+  --listing-muted: #acb9cf;
+  --listing-label: #cbd6e9;
+  --listing-border: #6a7d9c;
+  --code-background: #1e2737;
+  --code-foreground: #e3e9f4;
+  --command-foreground: #e3e9f4;
+  --command-muted: #acb9cf;
+  --command-border: #435472;
+  --command-selected: #324563;
+  --command-selected-foreground: #eff4ff;
+}
+html { font-family: var(--font-body); }
+/* Typography and framing stop at the reader shell, leaving figure artwork alone. */
+@media screen {
+  :root[data-design="retro"] :is(.experiment-id, .paper-id) {
+    font-family: var(--font-metadata);
+    font-variant-numeric: tabular-nums;
+  }
+  :root[data-design="apple-retro"] :is(d-title h1, d-article h1, d-article h2, d-article h3, .slide h2, .slide h3, .deck-header, .site-header, .article-list-title, .collection-header h1, .collection-heading h1) {
+    font-family: var(--font-heading);
+    font-weight: 700;
+    letter-spacing: -.025em;
+  }
+  :root[data-design="apple-retro"] :is(.site-header, .deck-header) {
+    position: relative;
+    background: var(--popup);
+    border-bottom: 2px solid rgb(var(--ink));
+  }
+  :root[data-design="apple-retro"] :is(.site-header, .deck-header)::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 4px;
+    background: linear-gradient(to right, #61a342 0% 16.666%, #edc649 16.666% 33.333%, #df8b35 33.333% 50%, #c94c4c 50% 66.666%, #955797 66.666% 83.333%, #4f87b9 83.333% 100%);
+    pointer-events: none;
+  }
+  :root[data-design="apple-retro"] :is(.command-dialog, .slide, .browser-search, .browser-collections > summary, .sort-selection) {
+    border: 1px solid rgb(var(--ink));
+    border-radius: 0;
+    box-shadow: 3px 3px 0 rgb(var(--ink));
+  }
+  :root[data-design="apple-retro"] .article-list-row { border-bottom-color: var(--listing-border); }
+}
+html, body { background: var(--page); color: var(--text-body); }
 html[data-theme="dark"] .astro-code,
 html[data-theme="dark"] .astro-code span {
   color: var(--shiki-dark, var(--code-foreground)) !important;
   background-color: var(--shiki-dark-bg, var(--code-background)) !important;
 }
 @media print {
-  :root, :root[data-theme="dark"] {
+  :root, :root[data-design], :root[data-design][data-theme] {
     color-scheme: light;
     --ink: 0 0 0;
     --listing-muted: #545450;
@@ -54,8 +213,14 @@ html[data-theme="dark"] .astro-code span {
     --surface: white;
     --popup: white;
     --link: #004276;
+    --accent: #297761;
     --code-background: #f7f6f0;
     --code-foreground: #24292e;
+    --command-foreground: #172d25;
+    --command-muted: #637168;
+    --command-border: #d9ddd5;
+    --command-selected: #e6efe6;
+    --command-selected-foreground: #163a32;
   }
   html[data-theme="dark"] .astro-code,
   html[data-theme="dark"] .astro-code span {

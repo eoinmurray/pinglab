@@ -57,10 +57,7 @@ export default function CommandPalette({ collections, articles, papers }: Props)
 
   return (
     <CommandDialog open={open} onOpenChange={setOpen} filter={navigationFilter} trigger={
-        <button type="button" className="command-trigger" aria-label={`Search articles, papers and collections (${shortcut})`}>
-          <span className="command-shortcut-icon" aria-hidden="true">⌘K</span>
-          <span>Search</span>
-        </button>
+        <button type="button" className="command-trigger" hidden aria-label={`Search articles, papers and collections (${shortcut})`} />
       }>
       <CommandInput autoFocus placeholder="Search articles, papers and collections…" aria-label="Search articles, papers and collections" />
       <CommandList label="Matching articles, papers and collections">
@@ -68,7 +65,10 @@ export default function CommandPalette({ collections, articles, papers }: Props)
         <CommandGroup heading="Navigation">
           {items([
             { href: '/', title: 'Home', detail: 'Homepage', keywords: ['home', 'homepage', 'Pinglab'] },
+            { href: '/articles', title: 'Articles', detail: 'All articles', keywords: ['articles', 'experiments', 'reports', 'notes'] },
+            { href: '/welcome', title: 'Welcome', detail: 'Research story', keywords: ['welcome', 'overview', 'introduction', 'start', 'research'] },
             { href: '/papers', title: 'Papers', detail: 'PDF library', keywords: ['papers', 'pdf', 'library', 'research'] },
+            { href: '/about', title: 'About', detail: 'About Pinglab', keywords: ['about', 'PhD', 'Eoin Murray'] },
             { href: '/pingstore', title: 'Pingstore', detail: 'Experiment datasets', keywords: ['pingstore', 'datasets', 'runs', 'storage'] },
           ])}
         </CommandGroup>

@@ -15,20 +15,12 @@
  */
 
 html {
-  font-size: 14px;
-	line-height: 1.6em;
-  /* font-family: "Libre Franklin", "Helvetica Neue", sans-serif; */
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Fira Sans", "Droid Sans", "Helvetica Neue", Arial, sans-serif;
-  /*, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";*/
+  font-size: 16px;
+  line-height: 1.65;
+  font-family: var(--font-body, system-ui, sans-serif);
   text-size-adjust: 100%;
   -ms-text-size-adjust: 100%;
   -webkit-text-size-adjust: 100%;
-}
-
-@media(min-width: 768px) {
-  html {
-    font-size: 16px;
-  }
 }
 
 body {
@@ -139,16 +131,9 @@ figure svg tspan {
 
 figcaption,
 .figcaption {
-  color: rgb(var(--ink) / 0.6);
-  font-size: 12px;
-  line-height: 1.5em;
-}
-
-@media(min-width: 1024px) {
-figcaption,
-.figcaption {
-    font-size: 13px;
-  }
+  color: var(--listing-muted);
+  font-size: 14px;
+  line-height: 1.6;
 }
 
 figure.external img {
@@ -160,7 +145,7 @@ figure.external img {
 }
 
 figcaption a {
-  color: rgb(var(--ink) / 0.6);
+  color: inherit;
 }
 
 figcaption b,

@@ -155,8 +155,9 @@ const frontMatter = {
   .report-toc .toc-section { font-weight: 600; color: rgb(var(--ink) / .85); }
   .report-toc .toc-subsections { margin-top: 4px; padding-left: 12px; }
   .report-toc .toc-subsections > li + li { margin-top: 3px; }
-  .report-toc a { display: block; color: rgb(var(--ink) / .6); text-decoration: none; border-bottom: none; }
-  .report-toc a:hover, .report-toc a:focus-visible { color: rgb(var(--ink)); text-decoration: underline; text-underline-offset: 3px; }
+  .report-toc a, .report-toc a:visited { display: block; color: var(--listing-muted); text-decoration: none; border-bottom: none; }
+  .report-toc a:is(:hover, :focus-visible) { color: var(--link-hover); text-decoration: underline; text-underline-offset: 3px; }
+  .report-toc a:active { color: var(--link-active); }
   .report-abstract { grid-column: text; }
   .report-abstract h2 { margin-top: 0; }
   :is(d-article, d-appendix) [id] { scroll-margin-top: 24px; }

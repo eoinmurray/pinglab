@@ -787,3 +787,31 @@ def inference_request(training, job):
     if "ei_strength" in job:
         request["ei_strength"] = job["ei_strength"]
     return request
+
+
+def rhythmicity_sweep_configuration(previous_recipe):
+    """Complete the single-image diagnostic on the saved test-sweep grid."""
+    return dict(
+        schema="exp038.rhythmicity-sweep/v1",
+        strengths=list(previous_recipe["ei_strengths"]),
+        seed=previous_recipe["illustrative_seed"],
+        sample_index=previous_recipe["sample_index"],
+        device="cpu",
+        torch_threads=1,
+        encoding="CPU initialization cursor, paired across all strengths",
+        refractory_timing="legacy_coba",
+    )
+
+
+def rhythmicity_configuration():
+    """Recorded-image E-spike diagnostic; settings are in milliseconds."""
+    return dict(
+        schema="exp038.rhythmicity/v1",
+        population="E",
+        bin_ms=1.0,
+        max_lag_ms=100.0,
+        burn_ms=0.0,
+        statistic="snnlab.analysis.rhythmicity_metrics contrast",
+        scope="one retained test image and encoding, seed 42, full E population",
+        uncertainty="none; no independent image or seed replicates",
+    )

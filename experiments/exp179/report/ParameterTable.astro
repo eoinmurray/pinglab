@@ -1,0 +1,87 @@
+---
+import Table from '../../../site/src/components/Table.astro';
+import { reportData, reportSnapshots } from '../../../site/src/lib/report-data';
+import { runStore } from '../../../site/src/lib/run-store';
+import { formatTableNumber as n } from '../../../site/src/lib/table-number';
+import { weightStatistics } from './native-weights';
+
+const data = await reportData('exp179', { allowUnavailable: true });
+const models = data?.causal?.parameter_models ?? [];
+const loaded = await Promise.all(models.map(async (model, index) => {
+  const evidence = await reportSnapshots('exp179', { computeInput: model.compute_input, snapshots: { model: model.snapshot } });
+  const snapshot = evidence!.snapshots.model!;
+  const record = await runStore.json(evidence!.compute.run_id, `export/${model.configuration}`);
+  const cfg = model.configuration_key ? record[model.configuration_key] : record;
+  const graph = snapshot.network;
+  const nodes = [...graph.populations.map(p => ({id:p.id,size:p.size,kind:p.neuron.kind})),
+    ...graph.inputs.map(p => ({id:p.id,size:p.shape.at(-1),kind:'external input'}))];
+  const files = new Map<string, Uint8Array>();
+  const stats: Record<string, ReturnType<typeof weightStatistics>> = {};
+  for (const [id, parameter] of Object.entries(snapshot.parameters) as [string, any][]) {
+    const file = `${model.snapshot.slice(0, model.snapshot.lastIndexOf('/') + 1)}${parameter.file}`;
+    if (!files.has(file)) files.set(file, await runStore.read(evidence!.compute.run_id, `export/${file}`));
+    stats[id] = weightStatistics(files.get(file)!, parameter.key);
+  }
+  return {model,index,snapshot,cfg,graph,nodes,stats};
+}));
+const math = (id: string) => {
+  const pop=id.match(/^([ABC])_([EI])$/);
+  if(pop) return {math:`${pop[2]}_{${pop[1]}}`};
+  if(id.startsWith('replay_')) return {math:`R_{${id.at(-1)}}`};
+  if(id==='fixed_C_I') return {math:'I_C^{*}'};
+  if(id==='private_C_0') return {math:'J_C'};
+  return {math:id.replaceAll('_','_{')+(id.includes('_')?'}':'')};
+};
+const allNodes = [...new Set(loaded.flatMap(m => m.nodes.map(p => p.id)))];
+const row = (label, read) => [label, ...loaded.map(read)];
+const pair = (m, field) => {
+  const populations = m.graph.populations;
+  const values = ['E','I'].map(kind => [...new Set(populations.filter(p => p.id.endsWith('_'+kind)).map(p => p.neuron[field].value))]);
+  if (values.some(v => v.length !== 1)) throw new Error('Unmatched saved neuron dynamics');
+  return `${n(values[0][0])} / ${n(values[1][0])} ms`;
+};
+const groups = [
+  {label:'Simulation', rows:[
+    row({math:'dt'}, m => `${n(m.cfg.dt_ms)} ms`),
+    row('Simulated duration', m => `${n(m.cfg.duration_ms)} ms`),
+    row('Input draw identifiers', m => m.index < 3 ? m.cfg.seeds.map(String).join(', ') : data.causal.protocol.input_seeds.map(String).join(', ')),
+    row('Retained matrix origin', () => 'Exact source snapshots; no new weight draw'),
+  ]},
+  {label:'Populations and inputs', rows:allNodes.map(id => row(math(id), m => {
+    const node=m.nodes.find(p => p.id===id); return node ? `${n(node.size)} ${node.kind==='coba_lif'?'conductance-LIF neurons':node.kind}` : 'Absent';
+  }))},
+  {label:'Neuron dynamics', rows:[row('Membrane time constant, E / I',m=>pair(m,'tau_mem')),row('Refractory period, E / I',m=>pair(m,'refractory'))]},
+  {label:'Input and manipulation', rows:[
+    row('C background',m=>`${n(m.cfg.background_hz)} Hz/channel`),
+    row('A / B contrast ratio',m=>n(m.cfg.contrast_ratio)),
+    row('Cue input',m=>m.graph.inputs.some(p=>p.id.startsWith('U_'))?`${n(m.cfg.cue_hz)} Hz/channel`:'Absent'),
+    row('Sender timing',m=>m.index<3?'Native recordings or per-neuron scramble':`${n(data.causal.protocol.frequency_hz)} Hz; κ = ${n(data.causal.protocol.selected_kappa)}`),
+    row('Causal inhibitory shift',m=>m.index<3?'Not applied':`${n(data.causal.protocol.inhibitory_shift_ms)} ms; matched window counts`),
+  ]},
+  {label:'Measurement',rows:[
+    row('Scoring window',m=>(m.index<3?[250,2300]:data.causal.protocol.phase_window_ms).map(n).join('–')+' ms'),
+    row('Fixed dominance bins',()=>`${n(data.causal.protocol.dominance_bin_ms)} ms`),
+    row('Minimum fitted pattern sum',()=>`${n(data.causal.protocol.minimum_total_amplitude_hz)} Hz`),
+  ]},
+];
+const matrices=loaded.map(m=>{
+  const targets=m.nodes.filter(p=>m.graph.populations.some(n=>n.id===p.id));
+  return {label:m.model.label,headers:['Source ↓ / target →',...targets.map(p=>math(p.id))],rows:m.nodes.map(source=>[math(source.id),...targets.map(target=>{
+    const links=m.graph.projections.filter(p=>p.source.split('.')[0]===source.id&&p.target.split('.')[0]===target.id);
+    if (!links.length) return 'Absent';
+    if (links.length!==1) throw new Error('Ambiguous native connectivity cell');
+    const projection=links[0],value=m.stats[projection.parameters[0]];
+    const eligible=source.size*target.size-(source.id===target.id&&projection.allow_autapses===false?source.size:0);
+    const weight=value.sd>Math.abs(value.mean)*1e-10?`${n(value.mean)} ± ${n(value.sd)}`:n(value.mean);
+    return `${projection.enabled===false?'Disabled; ':''}${n(100*value.nonzero/eligible)}%; ${weight} µS`;
+  })])};
+});
+---
+{loaded.length ? <>
+<Table headers={['Parameter',...loaded.map(m=>m.model.label)]} groups={groups} number="A1" id="model-summary" label="Recorded models and protocol">
+  E / I pairs denote excitatory / inhibitory neurons. Ranges and identifiers come from the selected evidence. R denotes replayed sender input, I* the replayed inhibitory gate, and J private artificial inhibition. C-only models replay A/B as external inputs; native A/B populations are absent there. Input draws share retained matrices. Values use two significant figures; seed identifiers remain exact.
+</Table>
+{matrices.map((matrix,index)=><Table headers={matrix.headers} rows={matrix.rows} rowHeaders number={`A${index+2}`} id={`connectivity-${index+1}`} label={matrix.label}>
+  Source rows and target columns. Each connected cell shows nonzero eligible-pair density and measured nonzero weight mean ± SD in µS from the native parameter arrays. Self-connections are excluded where declared. Saved initializers describe the pre-transfer template; cells show measured retained matrices rather than an inferred nominal distribution. Disabled is distinct from absent. Cue streams are silent; weights are structural values before their inactive cue gains. Supplementary gain controls explicitly scale I→E by less than one percent.
+</Table>)}
+</> : <p>Parameter evidence unavailable.</p>}

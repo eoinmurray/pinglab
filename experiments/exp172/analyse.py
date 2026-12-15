@@ -2151,8 +2151,245 @@ def main(source, run_id=None):
     return run.run_id
 
 
+def fixed_spatial_bins(values, design, start, stop, width, minimum, target):
+    bins = []
+    for left in range(start, stop - width + 1, width):
+        coefficients, _ = nnls(design, values[left : left + width].mean(0))
+        amplitudes = coefficients[1:]
+        strong = amplitudes.sum() >= minimum
+        bins.append(
+            dict(correct=bool(strong and amplitudes[target] > amplitudes[1 - target]))
+        )
+    return float(np.mean([row["correct"] for row in bins]))
+
+
+def contrast_control_metrics(spikes, cfg, bin_ms=100.0):
+    """Fixed-window spatial decoding that does not require C to oscillate."""
+    dt = cfg["dt_ms"]
+    values = spikes["C_E"]
+    x = np.arange(values.shape[1]) / values.shape[1]
+    sigma = np.sqrt(
+        sum(
+            cfg[key] ** 2
+            for key in ("spatial_sigma", "sensory_kernel_sigma", "cross_kernel_sigma")
+        )
+    )
+    design = np.column_stack(
+        [np.ones(len(x)), *[gaussian(x, c, sigma) for c in cfg["centres"]]]
+    )
+    effective = {c + "_E": spikes.get("effective_" + c, spikes[c + "_E"]) for c in "AB"}
+    effective["C_E"] = values
+    epochs = []
+    for index, (lo, hi) in enumerate(cfg["stability_search"]["windows_ms"]):
+        start, stop = round(lo / dt), round(hi / dt)
+        profile = values[start:stop].mean(0) * 1000 / dt
+        coef, _ = nnls(design, profile)
+        a, b = coef[1:]
+        total = a + b
+        preference = (
+            float((a - b if index == 0 else b - a) / total)
+            if total >= cfg["minimum_total_amplitude_hz"]
+            else 0.0
+        )
+        width = round(bin_ms / dt)
+        bins = []
+        for left in range(start, stop - width + 1, width):
+            c, _ = nnls(design, values[left : left + width].mean(0) * 1000 / dt)
+            amplitude = c[1:]
+            strong = amplitude.sum() >= cfg["minimum_total_amplitude_hz"]
+            bins.append(
+                dict(
+                    start_ms=left * dt,
+                    correct=bool(strong and amplitude[index] > amplitude[1 - index]),
+                    amplitudes_hz=amplitude.tolist(),
+                )
+            )
+        bin_sensitivity = {
+            str(ms): fixed_spatial_bins(
+                values,
+                design,
+                start,
+                stop,
+                round(ms / dt),
+                cfg["minimum_total_amplitude_hz"] * dt / 1000,
+                index,
+            )
+            for ms in (20.0, 40.0, 100.0)
+        }
+        phase = phase_metrics(effective, cfg, lo, hi)
+        modulation = {}
+        for c in "ABC":
+            rate = gaussian_filter1d(effective[c + "_E"].mean(1) * 1000 / dt, 1 / dt)[
+                start:stop
+            ]
+            modulation[c] = float(rate.std() / rate.mean()) if rate.mean() else 0.0
+        epochs.append(
+            dict(
+                attended="AB"[index],
+                window_ms=[lo, hi],
+                preference=preference,
+                amplitudes_hz=[float(a), float(b)],
+                background_hz=float(coef[0]),
+                profile_hz=profile.tolist(),
+                fixed_bin_success=float(np.mean([row["correct"] for row in bins])),
+                bins=bins,
+                bin_success_by_ms=bin_sensitivity,
+                rates_hz={
+                    key: float(value[start:stop].mean() * 1000 / dt)
+                    for key, value in spikes.items()
+                    if key.endswith(("_E", "_I"))
+                },
+                modulation_cv=modulation,
+                phase=phase,
+            )
+        )
+    return dict(
+        epochs=epochs,
+        mean_preference=float(np.mean([e["preference"] for e in epochs])),
+        fixed_bin_success=float(np.mean([e["fixed_bin_success"] for e in epochs])),
+    )
+
+
+def inhibition_match_metrics(source):
+    if not source.file("inhibition-moments.npz").exists():
+        return None
+    result = {}
+    with np.load(source.file("inhibition-moments.npz")) as data:
+        names = sorted(
+            key.removesuffix("_target_mean")
+            for key in data.files
+            if key.endswith("_target_mean")
+        )
+        for name in names:
+            mean, sd = data[name + "_target_mean"], data[name + "_target_sd"]
+            observed_mean, observed_sd = (
+                data[name + "_achieved_mean"],
+                data[name + "_achieved_sd"],
+            )
+            active = (mean > 0) & (sd > 0)
+            result[name] = dict(
+                target_mean_us=float(mean.mean()),
+                achieved_mean_us=float(observed_mean.mean()),
+                target_sd_us=float(sd.mean()),
+                achieved_sd_us=float(observed_sd.mean()),
+                mean_relative_bias=float((observed_mean - mean).mean() / mean.mean()),
+                median_absolute_mean_error=float(
+                    np.median(np.abs(observed_mean[active] / mean[active] - 1))
+                ),
+                median_absolute_sd_error=float(
+                    np.median(np.abs(observed_sd[active] / sd[active] - 1))
+                ),
+            )
+    return result
+
+
+def contrast_mechanism_analysis_run(identity):
+    started = perf_counter()
+    computed = source_run(
+        REPO / ".pingstore",
+        identity,
+        experiment="exp172",
+        stage="compute",
+        phase="contrast-mechanism-suite",
+    )
+    plan = json.loads(computed.file("suite.json").read_text())
+    settings = plan["settings"]
+    expected = {
+        f"seed{seed}-{condition}"
+        for seed in settings["seeds"]
+        for condition in settings["conditions"]
+    }
+    if set(plan["cases"]) != expected:
+        raise ValueError("Incomplete contrast mechanism suite")
+    results = dict(
+        settings=settings,
+        cases={},
+        scope="Five previously used input seeds, fixed 3x mean-matched contrast cue; descriptive paired controls, no held-out test",
+    )
+    for key, run_id in plan["cases"].items():
+        source = source_run(
+            REPO / ".pingstore",
+            run_id,
+            experiment="exp172",
+            stage="compute",
+            phase="contrast-mechanism",
+        )
+        trial = json.loads(source.file("trial.json").read_text())
+        cfg = trial["configuration"]
+        with np.load(source.file("spikes.npz")) as saved:
+            spikes = dict(saved)
+        measured = contrast_control_metrics(spikes, cfg, settings["bin_ms"])
+        measured.update(
+            seed=trial["seed"],
+            condition=trial["condition"],
+            source_run=run_id,
+            exact_control=trial["exact_control"],
+            inhibition_match=inhibition_match_metrics(source),
+        )
+        results["cases"][key] = measured
+        print(
+            key,
+            round(measured["mean_preference"], 4),
+            round(measured["fixed_bin_success"], 4),
+            flush=True,
+        )
+    results["summary"] = {}
+    for condition in settings["conditions"]:
+        rows = [
+            results["cases"][f"seed{seed}-{condition}"] for seed in settings["seeds"]
+        ]
+        results["summary"][condition] = dict(
+            preference_mean=float(np.mean([r["mean_preference"] for r in rows])),
+            preference_sd=float(np.std([r["mean_preference"] for r in rows], ddof=1)),
+            bin_success_mean=float(np.mean([r["fixed_bin_success"] for r in rows])),
+            bin_success_sd=float(
+                np.std([r["fixed_bin_success"] for r in rows], ddof=1)
+            ),
+            bin_success_by_ms={
+                str(ms): float(
+                    np.mean(
+                        [
+                            e["bin_success_by_ms"][str(ms)]
+                            for r in rows
+                            for e in r["epochs"]
+                        ]
+                    )
+                )
+                for ms in (20.0, 40.0, 100.0)
+            },
+            C_rate_hz=float(
+                np.mean([e["rates_hz"]["C_E"] for r in rows for e in r["epochs"]])
+            ),
+            C_modulation_cv=float(
+                np.mean([e["modulation_cv"]["C"] for r in rows for e in r["epochs"]])
+            ),
+        )
+    with stage_run(
+        REPO,
+        "exp172",
+        "analyse",
+        inputs={
+            "contrast_mechanisms": computed,
+            "compute": source_run(REPO / ".pingstore", "exp172-r201-compute"),
+        },
+        phase="contrast-mechanisms",
+    ) as run:
+        dump(run.export / "contrast-mechanisms.json", results)
+        dump(run.export / "timing.json", dict(total_seconds=perf_counter() - started))
+    return run.run_id
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True)
     parser.add_argument("--run-id")
-    main(**vars(parser.parse_args()))
+    parser.add_argument(
+        "--contrast-mechanisms",
+        action="store_true",
+        help="Analyse the count/timing/inhibition controls",
+    )
+    args = vars(parser.parse_args())
+    if args.pop("contrast_mechanisms"):
+        contrast_mechanism_analysis_run(args["source"])
+    else:
+        main(**args)

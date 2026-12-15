@@ -1,0 +1,43 @@
+/* Native link states preserve browser history and standard link interactions. */
+a[href] {
+  color: var(--link);
+  text-decoration-line: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 65%, transparent);
+  text-underline-offset: .18em;
+  text-decoration-skip-ink: auto;
+}
+a[href]:visited { color: var(--link-visited); }
+a[href]:hover { color: var(--link-hover); text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+a[href]:active { color: var(--link-active); }
+a[href]:focus-visible { outline: 2px solid var(--link); outline-offset: 4px; border-radius: 2px; }
+
+/* Title links carry their state through the heading without underlining the row. */
+.article-list :is(.post-link, .paper-link) { color: var(--text-heading); text-decoration: none; }
+.article-list :is(.post-link, .paper-link):visited { color: var(--link-visited); }
+.article-list :is(.post-link, .paper-link) .article-list-title { color: inherit; }
+.article-list :is(.post-link, .paper-link):hover { color: var(--link-hover); }
+.article-list :is(.post-link, .paper-link):is(:hover, :focus-visible) .article-list-title {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .18em;
+}
+.article-list :is(.post-link, .paper-link):active { color: var(--link-active); }
+
+/* Image and chart links retain their artwork; keyboard focus stays visible. */
+a.figure-image[href] { text-decoration: none; border-bottom: 0; }
+:target { scroll-margin-top: 24px; }
+
+.skip-link[href] { position: fixed; top: 8px; left: 16px; z-index: 1100; padding: 8px 16px; background: var(--popup); transform: translateY(calc(-100% - 16px)); }
+.skip-link[href]:focus { transform: none; }
+
+@media (forced-colors: active) {
+  a[href]:focus-visible { outline-color: Highlight; }
+  .site-header .nav-links a[aria-current] { text-decoration: underline; }
+}
+@media print {
+  a[href], a[href]:visited,
+  .article-list :is(.post-link, .paper-link),
+  .article-list :is(.post-link, .paper-link):visited { color: inherit; }
+  .skip-link { display: none; }
+}

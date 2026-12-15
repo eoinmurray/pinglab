@@ -37,6 +37,7 @@ from pingstore.library import (
 )
 
 DEFAULT_FORMATS = ("svg", "pdf")
+MODEL_LABELS = {"coba": "Loop-off", "ping": "Loop-on"}
 
 
 def circuit_diagram(bundle):
@@ -58,11 +59,7 @@ def circuit_diagram(bundle):
         for row in bundle.graph["parameters"]
         if row["id"] in ("E_to_I.weight", "I_to_E.weight")
     )
-    title = (
-        "COBA: reciprocal loop disabled"
-        if zero_feedback
-        else "PING: reciprocal loop active"
-    )
+    title = MODEL_LABELS["coba" if zero_feedback else "ping"]
     diagram = replace(
         native,
         title=title,
@@ -247,12 +244,9 @@ def present(identity: str, *, run_id: str | None = None) -> str:
                 results["raster"][cell],
                 cfg["biophysics"],
                 run.export / f"traces__{cell}",
-                cell.upper(),
+                MODEL_LABELS[cell],
             )
-        titles = {
-            "coba": "COBA — recurrent loop off",
-            "ping": "PING — recurrent loop active",
-        }
+        titles = MODEL_LABELS
         for name, include_arch in (
             ("raster_compound", False),
             ("overview_compound", True),
@@ -383,7 +377,7 @@ def plot_raster_compound(
             arch_axes.append(ax_arch)
             _draw_schematic(ax_arch, cell)
             ax_arch.set_title(
-                "COBA — loop off" if cell == "coba" else "PING — loop on",
+                MODEL_LABELS[cell],
                 loc="left",
                 fontweight="semibold",
                 fontsize=theme.SIZE_LABEL,
@@ -681,9 +675,7 @@ def plot_architecture(out_path):
     figure, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
     for kind, axis in zip(("coba", "ping"), axes, strict=True):
         _draw_schematic(axis, kind)
-        axis.set_title(
-            "COBA: loop off" if kind == "coba" else "PING: loop on", loc="left"
-        )
+        axis.set_title(MODEL_LABELS[kind], loc="left")
     save_figure(figure, out_path)
     plt.close(figure)
 
@@ -708,10 +700,7 @@ def redraw_overview(analysis, compute, export):
             recordings[cell] = {
                 key: np.array(arrays[key]) for key in ("spk_e", "spk_i", "dt")
             }
-    titles = {
-        "coba": "COBA — recurrent loop off",
-        "ping": "PING — recurrent loop active",
-    }
+    titles = MODEL_LABELS
     theme.set_paper_mode(True)
     plot_raster_compound(
         recordings,

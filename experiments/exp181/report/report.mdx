@@ -1,0 +1,30 @@
+---
+id: exp181
+title: "Causal Gamma Entrainment"
+author: "Eoin Murray"
+description: "A sender-timing intervention tests causal entrainment between two native PING networks."
+collection: ["experiments", "ctc-attention"]
+created_at: "2026-12-15T09:01:14Z"
+updated_at: "2026-12-15T09:01:14Z"
+tags: ["data"]
+inputs: ["exp181"]
+thumbnail: causal-entrainment.png
+sidebar: false
+---
+
+import RunFigure from '../../../site/src/components/RunFigure.astro';
+import { reportData } from '../../../site/src/lib/report-data';
+
+export const data = await reportData('exp181');
+export const cfg = data.configuration;
+export const connected = data.responses.filter(row => row.valid && row.coupling_us > 0);
+export const magnitudes = connected.map(row => Math.abs(row.b_response_ms));
+export const shift = Math.max(...cfg.timing_shifts_ms);
+export const intermittent = data.summary.input_seeds_measured.filter(seed => !data.summary.supporting_input_seeds.includes(seed));
+
+<RunFigure experiment="exp181" file="causal-entrainment.svg" number={1} id="fig-causal-entrainment" alt="Two-by-two figure: disconnected and coupled native PING rhythms; receiver phase response to advancing or delaying sender spikes; repeated timing responses with disconnected controls and open markers for extra cycles.">
+  **Moving the sender's timing moves the receiver's clock.**
+  **(A, B)** Native inhibitory population rates, averaged per neuron and smoothed with a {cfg.smoothing_ms}-ms Gaussian, over {data.rate_window_ms[0]}–{data.rate_window_ms[1]} ms, input seed {data.example_seed}. Black is sender A; red is receiver B. The rate scale is identical. Removing A→B lets the rhythms drift; connecting them at {data.summary.selected_coupling_us} µS mean incoming conductance produces a consistent lag. Both networks retain native excitatory–inhibitory feedback. The setup adapts exp179's sender A and receiver C, renamed B; B's background drive is reduced to {cfg.b_background_hz} Hz. Circuit and coupling were chosen exploratorily.
+  **(C)** At {cfg.intervention_ms} ms, advance or delay only A's delivered spikes by {shift} ms, preserving each neuron's spike count in {cfg.intervention_ms}–{cfg.duration_ms} ms. Receiver background input, initial state and connection weights stay fixed within each pair. The horizontal targets are ±{shift} ms; disconnected responses coincide at zero. B's phase displacement relative to unshifted replay is expressed modulo one cycle and converted to milliseconds using the recorded mean A frequency. Values are sampled at actual B inhibitory-rate peaks and held until the next peak; this is not a subcycle response-latency measurement. Shading marks the scoring window, {cfg.response_window_ms[0] - cfg.intervention_ms}–{cfg.response_window_ms[1] - cfg.intervention_ms} ms after intervention.
+  **(D)** All {connected.length} connected interventions shift B by {Math.min(...magnitudes).toFixed(2)}–{Math.max(...magnitudes).toFixed(2)} ms in the imposed direction; disconnected receiver spikes remain bitwise unchanged. The diagonal is perfect tracking. Filled red markers indicate uninterrupted 1:1 capture; open rings identify seed {intermittent.join(', ')}, which tracks timing but has extra cycles. Capture requires phase-locking value ≥{cfg.minimum_plv}, phase range ≤{cfg.maximum_drift_cycles} cycles, frequency difference ≤{cfg.maximum_frequency_difference_hz} Hz, and both clocks in {cfg.minimum_frequency_hz}–{cfg.maximum_frequency_hz} Hz, in the baseline and post-intervention scoring windows. Seeds {data.summary.supporting_input_seeds.join(' and ')} meet these criteria in both directions. All {data.summary.input_seeds_measured.length} input draws share one fixed circuit; this does not establish generality across circuits. Phases are interpolated between inhibitory peaks, adapting the coupled-PING framework of [Lowet et al. (2017)](https://doi.org/10.7554/eLife.26642).
+</RunFigure>

@@ -547,7 +547,41 @@ def shifted_packet(spikes, dt_ms, settings):
     return result
 
 
-def author_network(cfg, *, replay_sender=None, probe=None, replay_both=False):
+def contrast_mechanism_configuration():
+    """Fixed contrast-cue controls, using every previously saved input seed."""
+    return dict(
+        seeds=[185, 186, 187, 188, 189],
+        contrast_ratio=3.0,
+        background_hz=32.0,
+        conditions=[
+            "baseline",
+            "relay_replay",
+            "desynchronised",
+            "shift_B_5ms",
+            "shift_B_10ms",
+            "shift_B_15ms",
+            "shift_both_10ms",
+            "inhibition_replay_C",
+            "private_C",
+            "private_ABC",
+        ],
+        shift_seed=172903,
+        private_seed=172904,
+        prehistory_ms=90.0,
+        bin_ms=100.0,
+        inhibition_method="poisson_moment_matched_v1",
+    )
+
+
+def author_network(
+    cfg,
+    *,
+    replay_sender=None,
+    probe=None,
+    replay_both=False,
+    private_populations=(),
+    inhibition_replay=False,
+):
     n = cfg["network"]
     net = lang.Network("spatial_gaussian_relay", dt=n["dt_ms"] * lang.ms)
     source_weights = cfg["incoming_weights_us"]
@@ -573,6 +607,7 @@ def author_network(cfg, *, replay_sender=None, probe=None, replay_both=False):
             initialization_scaling="direct",
             constraint=lang.NonNegative(),
             delay=delay * lang.ms,
+            enabled=not (name.endswith("_I_to_E") and name[0] in private_populations),
             **(dict(modulation=modulation) if modulation is not None else {}),
         )
         weights[name] = total
@@ -610,8 +645,16 @@ def author_network(cfg, *, replay_sender=None, probe=None, replay_both=False):
         )
         for path, phys in n["local"].items():
             s, t = path.split("_to_")
+            source = cells[c][s].spikes
+            if inhibition_replay and c == "C" and path == "I_to_E":
+                source = net.input(
+                    "replay_C_I",
+                    shape=("time", "batch", n["populations"]["I"]["size"]),
+                    signal_type="spikes",
+                    unit="spike",
+                )
             connect(
-                cells[c][s].spikes,
+                source,
                 getattr(cells[c][t], "inhibitory" if s == "I" else "excitatory"),
                 c + "_" + path,
                 source_weights["PING_B_" + path],
@@ -619,6 +662,25 @@ def author_network(cfg, *, replay_sender=None, probe=None, replay_both=False):
             )
         for p in "EI":
             net.expose(cells[c][p].spikes, name=c + "_" + p + "_spikes")
+        if c in private_populations:
+            for phase in range(2):
+                name = f"private_{c}_{phase}"
+                private = net.input(
+                    name,
+                    shape=("time", "batch", n["populations"]["E"]["size"]),
+                    signal_type="counts",
+                    unit="1",
+                )
+                net.connect(
+                    private,
+                    cells[c]["E"].inhibitory,
+                    name=name + "_to_E",
+                    synapse=lang.GABA(tau=n["local"]["I_to_E"]["tau_ms"] * lang.ms),
+                    weight=lang.Constant(0.0),
+                    constraint=lang.NonNegative(),
+                    initialization_scaling="direct",
+                    delay=cfg["dt_ms"] * lang.ms,
+                )
     if replay_sender is not None and replay_sender not in "AB":
         raise ValueError("Replay sender must be A or B")
     replay = (

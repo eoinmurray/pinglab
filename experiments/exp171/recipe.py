@@ -380,3 +380,31 @@ def test_configuration():
         checkpoint_role="final_epoch",
         precision="highest",
     )
+
+
+def matched_input_configuration(training_run, baseline_analysis):
+    """Frozen selected student on the exact retained TR01 digit-zero input."""
+    return dict(
+        schema="exp171.matched-input/v1",
+        training_run=training_run,
+        baseline_analysis=baseline_analysis,
+        baseline_rate_hz=25.0,
+        device="cpu",
+        threads=2,
+        seed=42,
+        teacher_policy="TR02 teacher calibrated on the same recorded 25-Hz digit-zero sensory drive",
+        inhibition_policy="one private Poisson draw and its 60-ms GABA prehistory, fixed across the sensory-rate sweep",
+        checkpoint_policy="retain original best-validation student; no retraining",
+        scope="one digit-zero image, one trained student, one input/noise draw; descriptive diagnostic",
+    )
+
+
+def spectrum_configuration():
+    """Display spectral shape independently of absolute population power."""
+    return dict(
+        schema="band-normalized-psd/v1",
+        band_hz=[5.0, 150.0],
+        normalization="unit_area",
+        quadrature="trapezoidal",
+        interpretation="fraction of 5–150 Hz power per Hz; absolute density retained separately",
+    )

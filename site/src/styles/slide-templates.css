@@ -2,7 +2,7 @@
 
 .title-slide-body { display: flex; flex-direction: column; gap: .5rem; min-height: 0; height: 100%; }
 .title-slide-subtitle, .title-slide-byline { flex: none; }
-.title-slide-byline { font-size: .85em; color: #52665f; }
+.title-slide-byline { font-size: .85em; color: var(--listing-muted); }
 .title-slide-cover { display: flex; flex: 1; min-height: 0; }
 .title-slide-description:empty { display: none; }
 .slide-layout--section { display: flex; flex-direction: column; }
@@ -19,7 +19,7 @@
   .text-slide-body--sparse li { margin-block: .65em; }
   .text-slide-body--medium li { margin-block: .45em; }
 }
-.slide-source { font-size: .8rem; line-height: 1.4; color: #52665f; }
+.slide-source { font-size: .8rem; line-height: 1.4; color: var(--listing-muted); }
 .text-slide-body + .slide-source { margin-top: 1.5rem; }
 .slide-figure { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; margin: 0; }
 .slide-figure figcaption { flex: none; font-size: clamp(.85rem, 1vw, 1rem); line-height: 1.4; margin-top: .6rem; }
@@ -42,6 +42,20 @@
 .deck-ready .slide-layout--title:not(:has(.title-slide-cover)) > .slide-content { flex: none; }
 .deck-ready .slide-media { aspect-ratio: auto; }
 .deck-ready .figure-text-explanation { overflow-y: auto; }
+@media screen {
+  .deck-ready .slide-layout--figure { padding: .5rem 1rem; overflow: hidden; }
+  .deck-ready .slide-layout--figure > h2 { font-size: clamp(1.15rem, 2vw, 1.65rem); margin-bottom: .35rem; }
+  .deck-ready .slide-layout--figure .slide-figure > figure {
+    display: flex; flex-direction: column; flex: 1; height: 100%; min-height: 0; margin: 0;
+  }
+  .deck-ready .slide-layout--figure .figure-image {
+    display: flex; flex: 1; width: 100%; height: 100%; min-height: 0; align-items: center; justify-content: center;
+  }
+  .deck-ready .slide-layout--figure .figure-image img {
+    width: 100%; height: 100%; max-height: none; object-fit: contain;
+  }
+  .deck-ready .slide-layout--figure .slide-figure figcaption { display: none; }
+}
 @media (max-width: 700px) {
   .deck-ready .slide-layout--figure-text.is-active { height: auto; min-height: 100%; }
   .deck-ready .slide-layout--figure-text > .slide-content { flex: none; }

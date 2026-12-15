@@ -1,0 +1,779 @@
+"""Import validated scientific coordinates and recorded spikes, never figure assets."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "libraries"))
+
+import argparse
+import math
+import time
+
+import numpy as np
+from experiments.exp180 import recipe
+from pingstore.library import (
+    PingstoreError,
+    load_json,
+    source_run,
+    stage_run,
+    write_json_atomic,
+)
+
+SCHEMAS = {
+    "exp023": "exp023.analysis/v1",
+    "exp025": "exp025.analysis/v4",
+    "exp037": "exp037.analysis/v2",
+    "exp038": "exp038.analysis/v2",
+    "exp041": "exp041.analysis/v1",
+    "exp042": "exp042.analysis/v4",
+    "exp044": "exp044.analysis/v1",
+    "exp046": "exp046.analysis/v2",
+    "exp049": "exp049.analysis/v1",
+    "exp054": "exp054.analysis/v2",
+    "exp082": "exp082.analysis/v2",
+    "exp117": "exp117.analysis/v3",
+    "exp123": "exp123.overview.analysis/v1",
+    "exp173": "exp173.analysis/v1",
+}
+
+
+def arrays(path):
+    with np.load(path, allow_pickle=False) as archive:
+        result = {key: archive[key].copy() for key in archive.files}
+    for key, value in result.items():
+        if value.dtype.kind not in "biufUS" or (
+            value.dtype.kind in "f" and np.isinf(value).any()
+        ):
+            raise PingstoreError(f"Invalid array {key} in {path}")
+    return {
+        key: value.item() if value.ndim == 0 else value for key, value in result.items()
+    }
+
+
+def save_coordinates(directory, document):
+    """Keep arrays losslessly, including legitimate undefined autocorrelation values."""
+    retained = {}
+
+    def pack(value):
+        if isinstance(value, np.ndarray):
+            if value.dtype.kind not in "biuf" or np.isinf(value).any():
+                raise PingstoreError(
+                    "Coordinates require finite or NaN numerical arrays"
+                )
+            key = f"array_{len(retained):04d}"
+            retained[key] = value
+            return {"__array__": key}
+        if isinstance(value, np.generic):
+            return pack(value.item())
+        if isinstance(value, float) and not math.isfinite(value):
+            if math.isnan(value):
+                return {"__float__": "nan"}
+            raise PingstoreError("Infinite coordinate")
+        if isinstance(value, dict):
+            return {str(key): pack(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [pack(item) for item in value]
+        return value
+
+    packed = pack(document)
+    write_json_atomic(directory / "coordinates.json", packed)
+    np.savez_compressed(directory / "arrays.npz", **retained)
+
+
+def load_coordinates(directory, *, json_name="coordinates.json"):
+    used = set()
+    with np.load(directory / "arrays.npz", allow_pickle=False) as archive:
+
+        def unpack(value):
+            if isinstance(value, dict) and set(value) == {"__array__"}:
+                key = value["__array__"]
+                if key not in archive:
+                    raise PingstoreError(f"Missing coordinate array: {key}")
+                result = archive[key].copy()
+                if result.dtype.kind not in "biuf" or np.isinf(result).any():
+                    raise PingstoreError(f"Invalid coordinate array: {key}")
+                used.add(key)
+                return result
+            if value == {"__float__": "nan"}:
+                return float("nan")
+            if isinstance(value, dict):
+                return {key: unpack(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [unpack(item) for item in value]
+            if isinstance(value, float) and not math.isfinite(value):
+                raise PingstoreError("Invalid coordinate scalar")
+            return value
+
+        result = unpack(load_json(directory / json_name))
+        if used != set(archive.files):
+            raise PingstoreError("Unreferenced coordinate arrays")
+    return result
+
+
+def source_documents(inputs, read, upstream):
+    documents = {}
+    for exp in recipe.SOURCES:
+        run = inputs[exp]
+        name = {
+            "exp082": "numbers.json",
+            "exp123": "metrics.json",
+            "exp173": "numbers.json",
+            "exp174": "numbers.json",
+            "exp054": "evidence.json",
+        }.get(exp, "results.json")
+        document = read(run, name)
+        if exp == "exp171":
+            if document.get("execution_backend") != "snnlab.sim.train":
+                raise PingstoreError("Expected native exp171 training analysis")
+        elif exp == "exp174":
+            if not isinstance(document.get("configuration"), dict) or not isinstance(
+                document.get("conditions"), list
+            ):
+                raise PingstoreError("Expected decision-budget coordinates")
+        elif document.get("schema") != SCHEMAS[exp]:
+            raise PingstoreError(f"Unsupported {exp} source schema")
+        documents[exp] = document
+        if exp not in {
+            "exp025",
+            "exp041",
+            "exp046",
+            "exp054",
+            "exp117",
+            "exp082",
+            "exp171",
+            "exp173",
+            "exp174",
+            "exp123",
+        }:
+            compute = upstream(run, "compute", exp, "compute")
+            imported = (
+                compute.details["execution"]["configuration"].get("schema")
+                == "pinglab.completed-hpc-import/v1"
+            )
+            if imported:
+                envelope = read(compute, "evidence.json")
+                if (
+                    envelope.get("schema")
+                    != f"{exp}.compute/v{2 if exp == 'exp037' else 1}"
+                    or document.get("recipe") != envelope.get("recipe")
+                    or document.get("measurement", {}).get("schema")
+                    != f"{exp}.measurement/v{2 if exp in {'exp037', 'exp038'} else 1}"
+                ):
+                    raise PingstoreError(
+                        f"{exp} retained scientific configuration differs"
+                    )
+            elif (
+                document.get("measurement") != run.details["execution"]["configuration"]
+            ):
+                raise PingstoreError(f"{exp} measurement configuration differs")
+            recorded = document.get("recipe", document.get("config"))
+            if (
+                not imported
+                and recorded != compute.details["execution"]["configuration"]
+            ):
+                raise PingstoreError(
+                    f"{exp} source recipe differs from its computation"
+                )
+
+    return documents
+
+
+def native_evidence(inputs, documents, read):
+    s25 = inputs["exp025"]
+    parents25 = [
+        source_run(REPO / ".pingstore", identity)
+        for identity in s25.record["depends_on"]
+    ]
+    computes25 = [
+        parent
+        for parent in parents25
+        if parent.record["experiment"] == "exp025"
+        and parent.record.get("stage") == "compute"
+    ]
+    if "frontier_compute" in s25.details["inputs"]:
+        reference = s25.details["inputs"]["frontier_compute"]
+        computes25 = [
+            source_run(
+                REPO / ".pingstore",
+                reference["run_id"],
+                experiment="exp025",
+                stage="compute",
+                reference=reference,
+            )
+        ]
+    if len(computes25) != 1:
+        raise PingstoreError("Expected exactly one recorded exp025 computation")
+    c25 = computes25[0]
+    inputs[c25.run_id] = c25
+    native = {
+        "compute": c25.reference,
+        "configuration": documents["exp025"]["recipe"],
+        "snapshots": {},
+        "unavailable_snapshots": {},
+    }
+    for label, model in (("COBA", "coba"), ("PING", "ping")):
+        path = f"frontier/{model}__off__seed42/inference/start/snapshot.json"
+        if not c25.file(path).is_file():
+            native["unavailable_snapshots"][label] = {
+                "run_id": c25.run_id,
+                "path": path,
+            }
+            continue
+        snapshot = read(c25, path)
+        if (
+            snapshot.get("schema") != "snnlab.run-snapshot/v1"
+            or not snapshot.get("parameters_included")
+            or snapshot.get("network", {}).get("schema") != "snnlang.graph/v1"
+        ):
+            raise PingstoreError("Invalid source native snapshot")
+        native["snapshots"][label] = snapshot
+
+    return native
+
+
+def artificial_evidence(analysis, result, read_arrays, upstream):
+    computed = upstream(analysis, "compute", "exp171", "compute")
+    cfg = computed.details["execution"]["configuration"]
+    if cfg != analysis.details["execution"]["configuration"] or (
+        cfg.get("inhibition_method") != "poisson_moment_matched_v1"
+        or cfg.get("seed") != 42
+        or cfg.get("rate_target_hz") is not None
+    ):
+        raise PingstoreError("Artificial-inhibition source configuration differs")
+    frontier = result.get("test_frontier", [])
+    targets = {None, 1.0, 2.5, 5.0, 10.0, 25.0}
+    if len(frontier) != 6 or {case.get("target_hz") for case in frontier} != targets:
+        raise PingstoreError("Artificial-inhibition test frontier is incomplete")
+    protocol = result.get("test_protocol", {})
+    if (
+        protocol.get("partition") != "official_mnist_test"
+        or protocol.get("samples") != 1000
+        or protocol.get("checkpoint_role") != "final_epoch"
+    ):
+        raise PingstoreError("Expected the common final-checkpoint test protocol")
+    for case in frontier:
+        for model in ("coba", "ping"):
+            control = case["controls"][model]
+            if control.get("seed") != 42 or control.get("samples") != 1000:
+                raise PingstoreError(
+                    "Artificial-inhibition controls must use the same test protocol"
+                )
+        for point in (case["test"], *case["controls"].values()):
+            if not (
+                0 <= point["accuracy_pct"] <= 100
+                and np.isfinite(point["e_rate_hz"])
+                and point["e_rate_hz"] >= 0
+            ):
+                raise PingstoreError(
+                    "Invalid artificial-inhibition frontier coordinates"
+                )
+    history = result.get("history", [])
+    if [row["epoch"] for row in history] != list(range(cfg["epochs"] + 1)):
+        raise PingstoreError("Incomplete artificial-inhibition learning curve")
+    recording = read_arrays(computed, "raster.npz")
+    steps = round(cfg["duration_ms"] / cfg["dt_ms"])
+    selected = {key: recording[key] for key in ("E_spikes", "artificial_events")}
+    if any(value.shape != (steps, cfg["n_e"]) for value in selected.values()):
+        raise PingstoreError("Artificial-inhibition raster dimensions differ")
+    if any(
+        not np.isfinite(value).all() or np.any(value < 0) for value in selected.values()
+    ):
+        raise PingstoreError("Invalid artificial-inhibition events")
+    return dict(
+        history=history,
+        frontier=frontier,
+        raster=selected,
+        raster_selection=result["raster"],
+        configuration=cfg,
+        test_protocol=protocol,
+        train_images=result["train_images"],
+        validation_images=result["validation_images"],
+    )
+
+
+def pool_evidence(analysis, result, upstream):
+    computed = upstream(analysis, "compute", "exp173", "compute")
+    cfg = result["configuration"]
+    recorded = computed.details["execution"]["configuration"]
+    # Retained scientific settings keep the bank's pre-consolidation identity.
+    if {key: value for key, value in cfg.items() if key != "source_run"} != {
+        key: value for key, value in recorded.items() if key != "source_run"
+    }:
+        raise PingstoreError("Inhibitory-pool analysis and compute settings differ")
+    if computed.details["inputs"]["bank"]["run_id"] != recorded["source_run"]:
+        raise PingstoreError("Inhibitory-pool computation lacks its recorded bank")
+    if analysis.details["execution"]["configuration"] != {
+        "aggregation": cfg["rate_aggregation"]
+    }:
+        raise PingstoreError("Inhibitory-pool aggregation differs")
+    rows = result["rates"]
+    if (
+        [row["n_i"] for row in rows] != cfg["pool_sizes"]
+        or cfg["pool_sizes"] != sorted(set(cfg["pool_sizes"]))
+        or cfg["pool_sizes"][-1] != cfg["original_n_i"]
+    ):
+        raise PingstoreError("Inhibitory-pool size grid differs")
+    for row in rows:
+        accuracy = row["test_accuracy"]
+        if (
+            row["n_i"] <= 0
+            or row["ei_multiplier"] != 1
+            or row["ie_multiplier"] != cfg["original_n_i"] / row["n_i"]
+        ):
+            raise PingstoreError("Inhibitory-pool compensation differs")
+        if (
+            accuracy["images"] != cfg["accuracy_images"]
+            or not 0 <= accuracy["correct"] <= accuracy["images"]
+            or accuracy["percent"] != 100 * accuracy["correct"] / accuracy["images"]
+        ):
+            raise PingstoreError("Invalid inhibitory-pool test accuracy")
+        for population in ("E", "I"):
+            rate = row[population]
+            if rate["images"] != 1 or rate["draws"] != 1 or rate["total_spikes"] < 0:
+                raise PingstoreError("Expected single-image inhibitory-pool rates")
+    return result
+
+
+def budget_evidence(analysis, result, read_arrays, upstream):
+    computed = upstream(analysis, "compute", "exp174", "compute")
+    cfg = result["configuration"]
+    recorded = computed.details["execution"]["configuration"]
+    # Scientific settings retain the bank identity from before consolidation.
+    if {key: value for key, value in cfg.items() if key != "bank_run"} != {
+        key: value for key, value in recorded.items() if key != "bank_run"
+    }:
+        raise PingstoreError("Decision-budget analysis and compute settings differ")
+    if computed.details["inputs"]["bank"]["run_id"] != recorded["bank_run"]:
+        raise PingstoreError("Decision-budget computation lacks its recorded bank")
+    threshold = cfg["threshold_accuracy"]
+    if (
+        analysis.details["execution"]["configuration"]
+        != {"threshold_accuracy": threshold}
+        or threshold != 0.8
+    ):
+        raise PingstoreError("Expected the sustained 80% accuracy threshold")
+    if [row["kind"] for row in result["conditions"]] != ["coba", "ping", "artificial"]:
+        raise PingstoreError("Incomplete decision-budget model comparison")
+    raw = read_arrays(analysis, "curves.npz")
+    curves = {
+        key: value
+        for key, value in raw.items()
+        if key == "time_ms" or key.endswith(("_accuracy", "_e_spikes"))
+    }
+    if any(
+        value.shape != (cfg["steps"],) or not np.isfinite(value).all()
+        for value in curves.values()
+    ):
+        raise PingstoreError("Invalid decision-budget time series")
+    if not np.allclose(curves["time_ms"], (np.arange(cfg["steps"]) + 1) * cfg["dt_ms"]):
+        raise PingstoreError("Decision-budget time grid differs")
+    for row in result["conditions"]:
+        accuracy, spikes = (
+            curves[row["kind"] + "_accuracy"],
+            curves[row["kind"] + "_e_spikes"],
+        )
+        if (
+            np.any((accuracy < 0) | (accuracy > 1))
+            or np.any(spikes < 0)
+            or np.any(np.diff(spikes) < 0)
+        ):
+            raise PingstoreError("Invalid decision accuracy or cumulative spike count")
+        if row["latency_ms"] is None:
+            if accuracy[-1] >= threshold:
+                raise PingstoreError("Decision threshold was reached but not recorded")
+            continue
+        index = int(round(row["latency_ms"] / cfg["dt_ms"])) - 1
+        if not 0 <= index < cfg["steps"] or not np.isclose(
+            curves["time_ms"][index], row["latency_ms"]
+        ):
+            raise PingstoreError("Decision latency is outside the saved time grid")
+        if (
+            not np.all(accuracy[index:] >= threshold)
+            or (index > 0 and accuracy[index - 1] >= threshold)
+            or not np.isclose(spikes[index], row["e_spikes_at_threshold"])
+        ):
+            raise PingstoreError("Saved sustained-threshold coordinates differ")
+    return dict(numbers=result, curves=curves)
+
+
+def decay_evidence(analysis, dynamics, read, upstream):
+    computed = upstream(analysis, "compute", "exp123", "compute")
+    cfg = analysis.details["execution"]["configuration"]
+    sweep = {
+        **computed.details["execution"]["configuration"]["sweep"],
+        "shared_sweep": True,
+    }
+    if (
+        cfg.get("schema") != "exp123.shared.measurement/v1"
+        or cfg["sweep"] != sweep
+        or any(dynamics["design"].get(key) != value for key, value in sweep.items())
+    ):
+        raise PingstoreError("Inhibitory-decay sweep configurations differ")
+    conditions = dynamics["design"]["conditions"]
+    rows = dynamics["summaries"]
+    taus = sweep["tau_gaba_ms"]
+    if (
+        [row["axis_value"] for row in rows] != taus
+        or [row["axis_value"] for row in conditions] != taus
+        or any(row["sweep"] != "tau" for row in rows)
+    ):
+        raise PingstoreError("Incomplete inhibitory-decay overview coordinates")
+    fields = (
+        "psd_frequency_hz",
+        "participation_e_pct",
+        "e_spikes_per_second",
+        "rhythmicity_contrast",
+    )
+    if any(not np.isfinite(row[key]) for row in rows for key in fields):
+        raise PingstoreError("Invalid inhibitory-decay overview coordinate")
+    target = read(analysis, "target_accuracy.json")
+    if (
+        target.get("schema") != "exp123.target.accuracy/v1"
+        or target.get("target_accuracy_pct") != 80
+        or cfg["target_accuracy_pct"] != 80
+    ):
+        raise PingstoreError("Expected the first-crossing 80% frontier")
+    points = target["points"]
+    frequencies = target["frequency_by_setting"]
+    if (
+        [row["tau_gaba_ms"] for row in points] != taus
+        or [row["tau_gaba_ms"] for row in frequencies] != taus
+        or not np.all(np.diff([row["mean_frequency_hz"] for row in frequencies]) < 0)
+    ):
+        raise PingstoreError(
+            "Inhibitory-decay frontier grid or frequency scale differs"
+        )
+    if target["frontier"] != sorted(
+        [row for row in points if row["on_frontier"]],
+        key=lambda row: row["mean_network_spikes"],
+    ):
+        raise PingstoreError("Frontier differs from the saved selected coordinates")
+    return dict(dynamics=dict(design=dynamics["design"], summaries=rows), target=target)
+
+
+def loop_rhythmicity(source, document):
+    rhythmicity = document["rhythmicity"]
+    strengths = document["recipe"]["ei_rasters"]
+    if "source_run_id" in rhythmicity:
+        pin = source.details["inputs"].get("rhythmicity_compute")
+        if pin != {"run_id": rhythmicity["source_run_id"]}:
+            raise PingstoreError("Rhythmicity compute dependency differs")
+        computed = source_run(
+            REPO / ".pingstore",
+            pin["run_id"],
+            reference=pin,
+            experiment="exp038",
+            stage="compute",
+        )
+        envelope = load_json(computed.file("evidence.json"))
+        strengths = document["recipe"]["ei_strengths"]
+        if (
+            envelope.get("schema") != "exp038.rhythmicity-compute/v1"
+            or rhythmicity["strengths"] != strengths
+            or rhythmicity["execution"] != envelope["configuration"]
+            or [job["ei_strength"] for job in envelope["jobs"]] != strengths
+            or any(
+                row.get("source_run_id") != computed.run_id
+                for row in rhythmicity["rows"]
+            )
+        ):
+            raise PingstoreError("Complete rhythmicity sweep differs")
+    if (
+        rhythmicity["configuration"] != document["measurement"]["rhythmicity"]
+        or [row["ei_strength"] for row in rhythmicity["rows"]] != strengths
+    ):
+        raise PingstoreError("Rhythmicity configuration or strength grid differs")
+    if source.details["execution"]["configuration"] != document["measurement"]:
+        raise PingstoreError("Rhythmicity analysis measurement differs")
+    return rhythmicity
+
+
+def imported_dynamics(inputs, documents, read_arrays):
+    """Consume parent-owned raster spectra and response measurements; never derive them."""
+    baseline, artificial = (
+        documents["exp025"]["dynamics"],
+        documents["exp171"]["matched_dynamics"],
+    )
+    match = artificial["configuration"]
+    if match["anchor_input_sha256"] != baseline["anchor_input_sha256"]:
+        raise PingstoreError("A/B/C do not use the same sensory input")
+    if (
+        match["digit"] != 0
+        or match["image_index"] != baseline["configuration"]["image_index"]
+    ):
+        raise PingstoreError("A/B/C image identities differ")
+    if match["input_rates_hz"] != baseline["configuration"]["input_rates_hz"]:
+        raise PingstoreError("Parent input-rate grids differ")
+    raw = read_arrays(inputs["exp025"], "dynamics_spectra.npz")
+    if baseline["spectrum_normalization"] != artificial["spectrum_normalization"]:
+        raise PingstoreError("Parent PSD normalization policies differ")
+    normalization = baseline["spectrum_normalization"]
+    if normalization.get("normalization") != "unit_area" or normalization.get(
+        "band_hz"
+    ) != [5.0, 150.0]:
+        raise PingstoreError("Expected unit-area spectra over 5–150 Hz")
+    spectra = {
+        kind: {
+            key: raw[kind + "__" + key]
+            for key in ("frequency_hz", "density", "band_normalized_density")
+        }
+        for kind in ("coba", "ping")
+    }
+    spectra["artificial"] = read_arrays(inputs["exp171"], "raster_spectrum.npz")
+    for values in spectra.values():
+        if (
+            values["frequency_hz"].shape != values["density"].shape
+            or not np.isfinite(values["density"]).all()
+            or np.any(values["density"] < 0)
+        ):
+            raise PingstoreError("Invalid parent spectrum")
+        if not np.array_equal(values["frequency_hz"], spectra["coba"]["frequency_hz"]):
+            raise PingstoreError("Parent PSD frequency grids differ")
+        band = (values["frequency_hz"] >= 5) & (values["frequency_hz"] <= 150)
+        relative = values["band_normalized_density"]
+        if (
+            relative.shape != values["density"].shape
+            or not np.isfinite(relative).all()
+            or np.any(relative < 0)
+        ):
+            raise PingstoreError("Invalid normalized parent PSD")
+        if not np.isclose(
+            np.trapezoid(relative[band], values["frequency_hz"][band]), 1.0, rtol=1e-12
+        ):
+            raise PingstoreError("Parent PSD band area differs from one")
+    if len(artificial["e_rate_hz"]) != len(match["input_rates_hz"]):
+        raise PingstoreError("Incomplete artificial-I response")
+    return dict(
+        configuration={
+            **baseline["configuration"],
+            "models": ["coba", "ping", "artificial"],
+        },
+        spectra=spectra,
+        rates={
+            **baseline["rates"],
+            "artificial": dict(e=artificial["e_rate_hz"], i=artificial["i_rate_hz"]),
+        },
+        source_checkpoints=baseline["source_checkpoints"],
+        anchor_validation=baseline["anchor_validation"],
+        matched_input=match,
+        spectrum_normalization=normalization,
+        parents={key: inputs[key].reference for key in ("exp025", "exp171")},
+    )
+
+
+def import_data(cfg):
+    inputs = {
+        exp: source_run(REPO / ".pingstore", identity, experiment=exp, stage="analyse")
+        for exp, identity in cfg["sources"].items()
+    }
+    files = {}
+
+    def read(run, name):
+        files.setdefault(run.run_id, set()).add(name)
+        return load_json(run.file(name))
+
+    def read_arrays(run, name):
+        files.setdefault(run.run_id, set()).add(name)
+        return arrays(run.file(name))
+
+    def upstream(run, role, experiment, stage):
+        ref = run.details.get("inputs", {}).get(role)
+        if not isinstance(ref, dict) or set(ref) != {"run_id"}:
+            raise PingstoreError(f"Missing explicit {role} input in {run.run_id}")
+        if ref["run_id"] not in run.record["depends_on"]:
+            raise PingstoreError("Scientific input is absent from depends_on")
+        parent = source_run(
+            REPO / ".pingstore",
+            ref["run_id"],
+            experiment=experiment,
+            stage=stage,
+            reference=ref,
+        )
+        inputs[parent.run_id] = parent
+        return parent
+
+    documents = source_documents(inputs, read, upstream)
+
+    s23 = inputs["exp023"]
+    c23 = upstream(s23, "compute", "exp023", "compute")
+    d23 = documents["exp023"]
+    spectra = read_arrays(s23, "spectra.npz")
+    f1 = dict(
+        recordings={
+            cell: read_arrays(c23, f"scope/{cell}/recording.npz")
+            for cell in ("coba", "ping")
+        },
+        spectra={
+            cell: {
+                key: spectra[f"{cell}__{key}"] for key in ("frequency_hz", "density")
+            }
+            for cell in ("coba", "ping")
+        },
+        results=d23,
+    )
+
+    s54 = inputs["exp054"]
+    c54 = upstream(s54, "compute", "exp054", "compute")
+    d54 = load_coordinates(s54.export, json_name="evidence.json")
+    files.setdefault(s54.run_id, set()).add("arrays.npz")
+    if (
+        d54["recipe"] != s54.details["execution"]["configuration"]
+        or d54["recipe"] != c54.details["execution"]["configuration"]
+    ):
+        raise PingstoreError("Coupling analysis and computation configurations differ")
+    if (len(d54["grid"]), {len(row) for row in d54["grid"]}) != (11, {11}):
+        raise PingstoreError("Manuscript coupling grid must contain 11 × 11 cells")
+    s117 = inputs["exp117"]
+    c117 = upstream(s117, "compute", "exp117", "compute")
+    if (
+        documents["exp117"]["configuration"]
+        != s117.details["execution"]["configuration"]
+        or documents["exp117"]["configuration"]
+        != c117.details["execution"]["configuration"]
+    ):
+        raise PingstoreError(
+            "Mean-field analysis and computation configurations differ"
+        )
+    theory = read(s117, "plot_coordinates.json")
+    if theory.get("schema") != "exp117.plot-coordinates/v4":
+        raise PingstoreError("Unsupported mean-field coordinates")
+
+    s25 = inputs["exp025"]
+    native = native_evidence(inputs, documents, read)
+
+    d38 = documents["exp038"]
+    rhythmicity = loop_rhythmicity(inputs["exp038"], d38)
+
+    s42 = inputs["exp042"]
+    r42 = read_arrays(s42, "rasters.npz")
+    d42 = documents["exp042"]
+    samples42 = {
+        name: {**d42["rasters"][name], "e": r42[name + "__e"], "i": r42[name + "__i"]}
+        for name in ("cycle", "cell")
+    }
+
+    s82 = inputs["exp082"]
+    c82 = upstream(s82, "compute", "exp082", "compute")
+    d82 = documents["exp082"]
+    showcase = (
+        upstream(s82, "showcase", "exp082", "compute")
+        if "showcase" in s82.details["inputs"]
+        else c82
+    )
+    stream_meta = read(showcase, "streams/hero/stream.json")
+    stream = {
+        **read_arrays(showcase, "streams/hero/recording.npz"),
+        **d82["hero_stream"],
+    }
+    for key in ("conditions", "boundaries", "labels"):
+        if stream_meta[key] != stream[key]:
+            raise PingstoreError("Stream recording and analysis selection differ")
+    display = read_arrays(s82, "display.npz")
+    stream["probabilities"] = display["hero_probabilities"]
+    stream["dt_ms"] = c82.details["execution"]["configuration"]["dt_ms"]
+    if (
+        stream["probabilities"].shape != (stream["boundaries"][-1], 10)
+        or not np.isfinite(stream["probabilities"]).all()
+    ):
+        raise PingstoreError("Invalid saved stream display coordinates")
+    if stream["correct"] != [1] * 5:
+        raise PingstoreError("Selected manuscript stream must classify all five digits")
+
+    coordinates = dict(
+        schema="exp180.coordinates/v1",
+        figure01=f1,
+        figure02=dict(
+            grid=d54["grid"],
+            configuration=d54["recipe"],
+            theory=theory,
+            frequencies=documents["exp041"],
+        ),
+        figure03=dict(
+            results=documents["exp025"],
+            rasters={
+                model: read_arrays(s25, f"raster__{model}.npz")
+                for model in ("coba", "ping")
+            },
+            artificial=artificial_evidence(
+                inputs["exp171"], documents["exp171"], read_arrays, upstream
+            ),
+        ),
+        figure04=dict(points=d38["ei_sweep_summary"], rhythmicity=rhythmicity),
+        figure05=documents["exp049"]["plot_data"],
+        figure06=dict(rates=documents["exp041"], cycles=documents["exp046"]),
+        figure07=documents["exp037"]["plot_data"],
+        figure08=dict(results=d42, rasters=samples42),
+        figure09=documents["exp044"]["aggregate"],
+        figure10=dict(stream=stream, summary=d82["plot_data"]),
+        pool_reduction=pool_evidence(inputs["exp173"], documents["exp173"], upstream),
+        decision_budget=budget_evidence(
+            inputs["exp174"], documents["exp174"], read_arrays, upstream
+        ),
+        decay_tradeoff=decay_evidence(
+            inputs["exp123"], documents["exp123"], read, upstream
+        ),
+    )
+    diagnostics = imported_dynamics(inputs, documents, read_arrays)
+    coordinates["figure03"]["dynamics"] = diagnostics
+    numbers = dict(
+        schema="exp180.presentation/v1",
+        trained_dynamics=dict(
+            parents=diagnostics["parents"],
+            configuration=diagnostics["configuration"],
+            source_checkpoints=diagnostics["source_checkpoints"],
+            anchor_validation=diagnostics["anchor_validation"],
+        ),
+        sources={exp: inputs[exp].reference for exp in recipe.SOURCES},
+        native_evidence=native,
+        grid_per_seed=d82["grid_per_seed"],
+        artificial_inhibition={
+            key: value
+            for key, value in coordinates["figure03"]["artificial"].items()
+            if key != "raster"
+        },
+        pool_reduction=coordinates["pool_reduction"],
+        decision_budget=documents["exp174"],
+        decay_tradeoff=coordinates["decay_tradeoff"],
+        source_configurations={
+            exp: inputs[exp].details["execution"]["configuration"]
+            for exp in recipe.SOURCES
+        },
+        source_files={identity: sorted(names) for identity, names in files.items()},
+        figures=list(recipe.FIGURES),
+    )
+    return inputs, coordinates, numbers
+
+
+def analyse(*, sources=None, run_id=None):
+    started = time.monotonic()
+    cfg = recipe.configuration(sources=sources)
+    inputs, coordinates, numbers = import_data(cfg)
+    with stage_run(
+        REPO, recipe.SLUG, "analyse", inputs=inputs, configuration=cfg, run_id=run_id
+    ) as run:
+        save_coordinates(run.export, coordinates)
+        write_json_atomic(run.export / "numbers.json", numbers)
+        run.details["execution"]["elapsed_seconds"] = time.monotonic() - started
+    return run.run_id
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--sources",
+        type=Path,
+        help="JSON mapping of experiment IDs to explicit analysis run IDs",
+    )
+    parser.add_argument("--run-id")
+    args = parser.parse_args()
+    analyse(
+        sources=load_json(args.sources) if args.sources else None, run_id=args.run_id
+    )
+
+
+if __name__ == "__main__":
+    main()

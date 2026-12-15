@@ -260,7 +260,7 @@ def test_independent_stages_preserve_roles_and_never_publish(lab, monkeypatch):
         "numbers.json",
         *recipe.FIGURES,
     }
-    assert p.details["inputs"] == {"analysis": a.reference}
+    assert p.details["inputs"] == {"analysis": a.reference, "compute": c.reference}
     assert not (root / ".artifacts").exists()
     assert not (root / ".pingstore/runs" / f".{pid}.tmp").exists()
     bank.check_unchanged()
@@ -481,3 +481,69 @@ def test_hpc_commands_use_gpu_then_dependent_cpu(tmp_path):
     assert "--partition=icelake" in present_cmd
     assert "--dependency=afterok:456" in present_cmd
     assert "--gres=gpu:1" not in present_cmd
+
+
+def test_complete_rhythmicity_sweep_preserves_original_test_results(lab):
+    root, bank_id, calls = lab
+    computed_id = compute.compute(bank_id)
+    previous_id = analyse.analyse(computed_id)
+    previous = inputs.source(root, previous_id, "analyse")
+    before = load_json(previous.file("results.json"))
+    calls.clear()
+    diagnostic_id = compute.compute_rhythmicity(previous_id)
+    assert [request["ei_strength"] for request in calls] == before["recipe"][
+        "ei_strengths"
+    ]
+    assert all(
+        request["input"] == "snapshot"
+        and request["batch_size"] == 1
+        and request["device"] == "cpu"
+        for request in calls
+    )
+    completed_id = analyse.extend_analysis(
+        previous_id, rhythmicity_source=diagnostic_id
+    )
+    completed = inputs.source(root, completed_id, "analyse")
+    after = load_json(completed.file("results.json"))
+    assert {key: value for key, value in before.items() if key != "rhythmicity"} == {
+        key: value for key, value in after.items() if key != "rhythmicity"
+    }
+    assert [row["ei_strength"] for row in after["rhythmicity"]["rows"]] == before[
+        "recipe"
+    ]["ei_strengths"]
+    assert all(
+        row["source_run_id"] == diagnostic_id for row in after["rhythmicity"]["rows"]
+    )
+
+
+def test_retained_rhythmicity_uses_full_population_and_native_metric(tmp_path):
+    from snnlab.analysis import rhythmicity_metrics
+
+    spikes = np.zeros((2000, 8), dtype=np.float32)
+    spikes[::200, :] = 1
+    path = tmp_path / "recording.npz"
+    np.savez(path, spk_e=spikes, dt=0.1, n_e=8, label=7)
+    train = dict(dt=0.1, t_ms=200, n_hidden=8)
+    job = dict(ei_strength=1, seed=42, sample_index=0, path="probe")
+    row, curves = analyse.rhythmicity_recording(path, train, job)
+    expected = rhythmicity_metrics(spikes, 0.1, bin_ms=1, max_lag_ms=100)
+    assert row["n_e"] == 8
+    assert row["n_events"] == int(spikes.sum())
+    assert row["contrast"] == expected["contrast"]
+    np.testing.assert_array_equal(curves["ac"], expected["ac"])
+    # Reject a subsampled population even when its own metadata is consistent.
+    train["n_hidden"] = 16
+    with pytest.raises(PingstoreError, match="complete binary E"):
+        analyse.rhythmicity_recording(path, train, job)
+
+
+def test_retained_rhythmicity_preserves_undefined_measurement(tmp_path):
+    path = tmp_path / "silent.npz"
+    np.savez(path, spk_e=np.zeros((2000, 8)), dt=0.1, n_e=8, label=7)
+    row, _ = analyse.rhythmicity_recording(
+        path,
+        dict(dt=0.1, t_ms=200, n_hidden=8),
+        dict(ei_strength=0, seed=42, sample_index=0, path="silent"),
+    )
+    assert row["contrast"] is None
+    assert row["n_events"] == 0

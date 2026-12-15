@@ -19,6 +19,28 @@ from the preceding stages.
 
 `TRAINING_RUN` is a completed exp022 training-bank compute run.
 
+To add rhythmicity to retained v1 analysis without simulation:
+
+```sh
+uv run python experiments/exp038/analyse.py --extend-analysis ANALYSE_ID
+```
+
+This measures the full E population in six saved seed-42 single-image recordings,
+not the three-seed test sweep.
+
+To regenerate that single-image diagnostic at all eleven test-sweep strengths:
+
+```sh
+uv run python experiments/exp038/compute.py --rhythmicity-from-analysis ANALYSE_ID
+uv run python experiments/exp038/analyse.py --extend-analysis ANALYSE_ID --rhythmicity-source COMPUTE_ID
+```
+
+This explicitly runs eleven CPU inference trials with one paired encoding,
+retaining native start snapshots and the best-validation checkpoint. It replaces
+the entire rhythmicity diagnostic; the existing three-seed rates and accuracy
+remain bound to their original computation. The local encoding differs from the
+historical HPC encoding, so the two rhythmicity sweeps must not be mixed.
+
 To run automated checks:
 
 ```sh

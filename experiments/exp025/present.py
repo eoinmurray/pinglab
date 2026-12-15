@@ -25,6 +25,7 @@ from pingstore.library import PingstoreError, write_json_atomic
 from snnlab import viz
 
 DEFAULT_FORMATS = ("svg", "pdf")
+MODEL_LABELS = {"coba": "Loop-off", "ping": "Loop-on"}
 
 
 def schematic_diagrams():
@@ -32,7 +33,7 @@ def schematic_diagrams():
     specifications = [
         {
             "name": "coba",
-            "title": "COBA classifier",
+            "title": "Loop-off classifier",
             "nodes": [
                 ("X", "Poisson spikes", "input", (-360, 0)),
                 ("E", "Excitatory neurons", "population", (0, 0)),
@@ -42,7 +43,7 @@ def schematic_diagrams():
         },
         {
             "name": "ping",
-            "title": "PING classifier",
+            "title": "Loop-on classifier",
             "nodes": [
                 ("X", "Poisson spikes", "input", (-360, 0)),
                 ("E", "Excitatory neurons", "population", (0, 0)),
@@ -219,8 +220,8 @@ def main():
 MODEL_COLORS = {"coba": theme.DEEP_RED, "ping": theme.INK_BLACK}
 MODEL_MARKERS = {"coba": "s", "ping": "D"}
 SCALE_STYLES = {
-    "coba@rt1hz": ("COBA (1 Hz target)", theme.DEEP_RED, "s", "-"),
-    "ping@rt1hz": ("PING (1 Hz target)", theme.INK_BLACK, "o", "-"),
+    "coba@rt1hz": ("Loop-off (1 Hz target)", theme.DEEP_RED, "s", "-"),
+    "ping@rt1hz": ("Loop-on (1 Hz target)", theme.INK_BLACK, "o", "-"),
 }
 
 
@@ -270,7 +271,7 @@ def plot_rate_target_p_fgamma(
             marker="o",
             color=theme.INK_BLACK,
             lw=1.5,
-            label="PING E (measured)",
+            label="Loop-on E (measured)",
         )
         # Predicted overlay stays greyscale-safe: near-black ink is reserved for the
         # measured trace, red is the single accent (COBA), so the prediction is grey
@@ -290,7 +291,7 @@ def plot_rate_target_p_fgamma(
             marker="o",
             color=theme.INK_BLACK,
             lw=1.5,
-            label="PING",
+            label="Loop-on",
         )
 
     if coba:
@@ -301,7 +302,7 @@ def plot_rate_target_p_fgamma(
             marker="s",
             color=theme.DEEP_RED,
             lw=1.5,
-            label="COBA E",
+            label="Loop-off E",
         )
         ax_a.plot(
             xs,
@@ -309,7 +310,7 @@ def plot_rate_target_p_fgamma(
             marker="s",
             color=theme.DEEP_RED,
             lw=1.5,
-            label="COBA",
+            label="Loop-off",
         )
 
     for ax in (ax_p, ax_fg, ax_r, ax_a):
@@ -317,11 +318,13 @@ def plot_rate_target_p_fgamma(
         ax.invert_xaxis()  # tightest penalty on the right read left → right
     ax_p.set_ylabel("p (per-cycle participation)", fontsize=theme.SIZE_LABEL)
     ax_p.set_title(
-        "Participation gate vs rate target (PING)", fontsize=theme.SIZE_TITLE
+        "Participation gate vs rate target (loop-on)", fontsize=theme.SIZE_TITLE
     )
     ax_p.set_ylim(bottom=0)
     ax_fg.set_ylabel("f_γ (Hz)", fontsize=theme.SIZE_LABEL)
-    ax_fg.set_title("Gamma frequency vs rate target (PING)", fontsize=theme.SIZE_TITLE)
+    ax_fg.set_title(
+        "Gamma frequency vs rate target (loop-on)", fontsize=theme.SIZE_TITLE
+    )
     ax_fg.set_ylim(bottom=0)
     ax_r.set_ylabel("E firing rate (Hz)", fontsize=theme.SIZE_LABEL)
     ax_r.set_title(
@@ -594,8 +597,8 @@ def fig_results_compound(frontier_stats, curves, npz_coba, npz_ping, out_path):
     raster_axes = []
     for col, (npz_path, title) in enumerate(
         [
-            (npz_coba, "COBA — loop off"),
-            (npz_ping, "PING — loop on"),
+            (npz_coba, "Loop-off"),
+            (npz_ping, "Loop-on"),
         ]
     ):
         ax = fig.add_subplot(gs[0, col])
@@ -650,7 +653,7 @@ def fig_results_compound(frontier_stats, curves, npz_coba, npz_ping, out_path):
             markevery=10,
             lw=1.4,
             color=MODEL_COLORS[m],
-            label=m.upper(),
+            label=MODEL_LABELS[m],
         )
     ax_acc.set_xlabel("epoch")
     ax_acc.set_ylabel("validation accuracy (%)")
@@ -711,7 +714,7 @@ def fig_results_compound(frontier_stats, curves, npz_coba, npz_ping, out_path):
                 lw=1.4,
                 capsize=2,
                 color=MODEL_COLORS[m],
-                label=m.upper(),
+                label=MODEL_LABELS[m],
             )
             for point in pts:
                 target = point["rate_target_hz"]
@@ -751,7 +754,7 @@ def fig_results_compound(frontier_stats, curves, npz_coba, npz_ping, out_path):
         else:
             dxdy, ha, va = (-6, -8), "right", "top"
         ax_fr.annotate(
-            f"{m.upper()}\n{base[1]:.0f}% @ {base[0]:.0f} Hz",
+            f"{MODEL_LABELS[m]}\n{base[1]:.0f}% @ {base[0]:.0f} Hz",
             (base[0], base[1]),
             xytext=dxdy,
             textcoords="offset points",

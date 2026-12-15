@@ -61,14 +61,19 @@ CYCLE = [INK_BLACK, DEEP_RED, ELECTRIC_CYAN, AMBER, GREY_DARK, GREY_MID]
 # Typography sizes (pt). Tokens, not magic numbers — every figure picks
 # from this ladder so cross-figure comparisons line up visually. Stay
 # disciplined: prefer reusing one of these over inventing a new size.
-SIZE_BASE = 10.5  # default text
+SIZE_BASE = 9  # default text
 SIZE_TITLE = 11  # plot title (bold)
-SIZE_PANEL = 13  # panel letters (bold; must survive final figure scaling)
-SIZE_LABEL = 10  # axis labels
-SIZE_TICK = 9  # tick labels
+SIZE_PANEL = 14  # panel letters (bold; must survive final figure scaling)
+SIZE_LABEL = 11  # axis labels
+SIZE_TICK = 9.5  # tick labels
 SIZE_LEGEND = 9  # legend body
-SIZE_ANNOTATION = 8  # in-plot annotations, secondary text
-SIZE_CAPTION = 8  # figure captions / footers
+SIZE_ANNOTATION = 9  # in-plot annotations, secondary text
+SIZE_CAPTION = 9  # figure captions / footers
+
+# Common export geometry and panel-heading weight, established by exp180.
+FIGURE_WIDTH_IN = 240 / 25.4
+SLIDE_HEIGHT_IN = FIGURE_WIDTH_IN * 9 / 16
+PANEL_TITLE_WEIGHT = "bold"
 
 # Paper / print profile. When PAPER_MODE is on, figures are rendered for
 # a LaTeX manuscript (eLife class): smaller absolute fonts so type lands
@@ -78,7 +83,7 @@ SIZE_CAPTION = 8  # figure captions / footers
 # notebook plot functions read directly) and flips apply() into print rc.
 PAPER_MODE = False
 _SCREEN_SIZES = dict(
-    BASE=10.5, TITLE=11, PANEL=13, LABEL=10, TICK=9, LEGEND=9, ANNOTATION=8, CAPTION=8
+    BASE=9, TITLE=11, PANEL=14, LABEL=11, TICK=9.5, LEGEND=9, ANNOTATION=9, CAPTION=9
 )
 _PAPER_SIZES = dict(
     BASE=8.0,
@@ -113,7 +118,7 @@ def set_paper_mode(on: bool = True) -> None:
 def apply() -> None:
     """Register the pinglab brutalist-cyberpunk matplotlib style.
 
-    Black primary, deep-red accent, monospace typography, heavy spines.
+    Black primary, deep-red accent, monospace typography, light spines.
     Stark contrast, limited palette, no soft visual assists. Idempotent
     — call once at the top of any plotting script.
     """
@@ -153,9 +158,9 @@ def apply() -> None:
             "axes.labelcolor": INK_BLACK,
             "axes.labelweight": "normal",
             "axes.edgecolor": INK_BLACK,
-            "axes.linewidth": 1.4,
-            "axes.spines.top": True,
-            "axes.spines.right": True,
+            "axes.linewidth": 0.8,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
             "axes.spines.bottom": True,
             "axes.spines.left": True,
             "axes.facecolor": PAPER,
@@ -167,10 +172,10 @@ def apply() -> None:
             "ytick.labelcolor": INK_BLACK,
             "xtick.labelsize": SIZE_TICK,
             "ytick.labelsize": SIZE_TICK,
-            "xtick.major.size": 4,
-            "ytick.major.size": 4,
-            "xtick.major.width": 1.0,
-            "ytick.major.width": 1.0,
+            "xtick.major.size": 3,
+            "ytick.major.size": 3,
+            "xtick.major.width": 0.8,
+            "ytick.major.width": 0.8,
             "xtick.direction": "in",
             "ytick.direction": "in",
             "grid.color": INK_BLACK,
@@ -186,7 +191,8 @@ def apply() -> None:
             "legend.borderpad": 0.5,
             "legend.fontsize": SIZE_LEGEND,
             "legend.labelcolor": INK_BLACK,
-            "lines.linewidth": 2.0,
+            "lines.linewidth": 1.4,
+            "lines.markersize": 4,
             "lines.solid_capstyle": "butt",
             "lines.solid_joinstyle": "miter",
             "patch.edgecolor": INK_BLACK,
@@ -194,7 +200,8 @@ def apply() -> None:
             "patch.force_edgecolor": True,
             "image.cmap": "pinglab_brand",
             "savefig.facecolor": PAPER,
-            "savefig.dpi": 240,  # H11: ≥200 floor for crisp retina + print
+            "savefig.dpi": 300,
+            "savefig.pad_inches": 0.12,
             "savefig.bbox": "tight",
         }
     )
@@ -227,6 +234,73 @@ def apply() -> None:
                 "ps.fonttype": 42,
             }
         )
+
+
+def standardize_figure(fig):
+    """Normalize existing artists to the exp180 screen/export style.
+
+    Use before saving to override per-panel typography and stroke sizes, and
+    scale the canvas to 240 mm wide while preserving its aspect ratio. This
+    deliberately uses screen sizes even if the panels were built in paper mode.
+    Experiment-specific inset and annotation layout belongs in the caller.
+    """
+    from matplotlib.axes import Axes
+    from matplotlib.text import Text
+
+    width, height = fig.get_size_inches()
+    target_width = FIGURE_WIDTH_IN
+    fig.set_size_inches(target_width, height * target_width / width)
+    for text in fig.findobj(Text):
+        text.set_fontsize(_SCREEN_SIZES["ANNOTATION"])
+    for text in fig.texts:
+        if len(text.get_text()) == 1 and text.get_text().isupper():
+            text.set_fontsize(_SCREEN_SIZES["PANEL"])
+    for axis in fig.findobj(Axes):
+        for label in (axis.xaxis.label, axis.yaxis.label):
+            label.set_fontsize(_SCREEN_SIZES["LABEL"])
+        for title in (axis.title, axis._left_title, axis._right_title):
+            title.set_fontsize(_SCREEN_SIZES["LABEL"])
+            title.set_fontweight("semibold")
+            if title.get_gid() == "panel-title":
+                title.set_fontsize(_SCREEN_SIZES["TITLE"])
+                title.set_fontweight(PANEL_TITLE_WEIGHT)
+        axis.tick_params(
+            axis="both",
+            which="major",
+            labelsize=_SCREEN_SIZES["TICK"],
+            width=0.8,
+            length=3,
+        )
+        for spine in axis.spines.values():
+            spine.set_linewidth(0.8)
+        for text in axis.texts:
+            if text.get_zorder() == 100 and text.get_text().isalpha():
+                text.set_fontsize(_SCREEN_SIZES["PANEL"])
+                text.set_fontweight("bold")
+        _standardize_strokes(axis)
+
+
+def _standardize_strokes(axis):
+    """Match data and legend strokes after per-panel overrides."""
+    for line in axis.lines:
+        if line.get_gid() == "decision-threshold":
+            line.set_linewidth(0.5)
+        elif line.get_linestyle() not in ("None", "none", "", " "):
+            line.set_linewidth(1.4 if line.get_linestyle() == "-" else 1.0)
+        if line.get_marker() not in ("None", "none", "", " ", "_", "|"):
+            line.set_markersize(4)
+    legend = axis.get_legend()
+    if legend is not None:
+        for handle in legend.legend_handles:
+            if hasattr(handle, "set_markersize"):
+                handle.set_markersize(4)
+            if hasattr(handle, "set_linewidth"):
+                handle.set_linewidth(1.4)
+
+
+def despine(ax):
+    """Hide the top and right spines, as in exp180."""
+    ax.spines[["top", "right"]].set_visible(False)
 
 
 def label_panel(ax, label: str, *, x: float = -0.08, y: float = 1.04):

@@ -28,21 +28,19 @@ d-title {
 
 d-title h1 {
   grid-column: text;
-  font-size: 40px;
-  font-weight: 700;
-  line-height: 1.1em;
+  font-family: var(--font-heading);
+  font-size: clamp(32px, 4vw, 44px);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -.025em;
+  color: var(--text-heading);
   margin: 0 0 0.5rem;
 }
 
-@media(min-width: 768px) {
-  d-title h1 {
-    font-size: 50px;
-  }
-}
-
 d-title p {
-  font-weight: 300;
-  font-size: 1.2rem;
+  font-weight: 400;
+  font-size: 18px;
+  color: var(--listing-muted);
   line-height: 1.55em;
   grid-column: text;
 }

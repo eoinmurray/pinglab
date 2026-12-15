@@ -167,3 +167,40 @@ uv run python experiments/exp172/present.py --source PRESENT_ID --add-contrast-r
 ```
 
 A full presentation with `--contrast-source` also generates this raster.
+
+## Contrast-cue mechanism controls
+
+Run the fixed 3× mean-matched contrast condition at C background 32 Hz/channel,
+uniform cue zero, for the five existing input seeds 185–189:
+
+```sh
+uv run python experiments/exp172/compute.py --contrast-mechanism-source CONTRAST_COMPUTE_ID
+uv run python experiments/exp172/analyse.py --source SUITE_COMPUTE_ID --contrast-mechanisms
+uv run python experiments/exp172/present.py --source ANALYSE_ID --contrast-mechanisms
+```
+
+The ten conditions per seed include exact baseline, sender-replay and C inhibitory
+replay controls; independent per-neuron sender retiming; coherent B shifts of
+5/10/15 ms; a common A/B shift of 10 ms; and private Poisson inhibition in C or
+all three populations. Timing interventions preserve every sender neuron's count
+within blocks whose boundaries include the cue switch and all scoring-window
+edges. Coherent shifts wrap at block edges; they are imposed timing offsets,
+not a clamp on the resulting sender–receiver phase. Only effective E→C_E paths
+are replayed; saved E→C_I weights are zero.
+
+Private inhibition disables the corresponding native I→E feedback projection
+while retaining its weights. Independent external GABA events match each E
+neuron's baseline conductance mean and variance in expectation, separately in
+each cue period. The saved moments report finite-trial matching errors; no
+events are rejected or rescaled to improve matching. This intervention also
+removes shared fluctuations and feedback, so it does not isolate rhythmicity
+alone. Private inhibition uses a 90-ms prehistory before the first period.
+
+Analysis fits a uniform component and two fixed spatial templates in the settled
+250–1100 and 1450–2300 ms windows. Preference is attended minus distractor
+amplitude divided by their sum. Fixed 20/40/100-ms bins score weak responses and
+ties as failures; they do not depend on detected oscillatory cycles. The 20/40-ms
+sensitivity checks were added after inspecting the first seed's 100-ms result.
+These are descriptive paired controls on previously used seeds, without retraining
+or a held-out test. Presentation retains the existing report figures and adds
+summary, timing-shift and inhibition-calibration plots plus full JSON results.

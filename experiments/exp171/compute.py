@@ -1981,6 +1981,274 @@ def replay_correct(identity, run_id=None):
     return run.run_id
 
 
+def encode_matched_input(
+    arrays, selected, *, dt_ms, channels, config, seed, context, device="cpu"
+):
+    """Replay retained sensory inputs and fixed private-GABA initial conditions."""
+    selected = np.asarray(selected)
+    return sim.PreparedBatch(
+        {
+            "drive": torch.from_numpy(
+                arrays["drive"][selected].transpose(1, 0, 2).copy()
+            ).to(device),
+            "artificial": torch.from_numpy(
+                arrays["artificial"][selected].transpose(1, 0, 2).copy()
+            ).to(device),
+        },
+        sim.PresentationState(
+            signature=config["signature"],
+            conductances={
+                "artificial_to_E": torch.from_numpy(
+                    arrays["conductance"][selected].copy()
+                ).to(device)
+            },
+            input_histories={
+                "artificial": torch.from_numpy(
+                    arrays["pending"][selected][None].copy()
+                ).to(device)
+            },
+            provenance=dict(
+                policy="private_gaba_only", history_steps=config["history_steps"]
+            ),
+        ),
+    )
+
+
+def compute_matched_input(training_id, baseline_id, run_id=None):
+    """Correct the illustrative parent raster and response curves on one shared image."""
+    started = time.perf_counter()
+    training = source_run(
+        ROOT / ".pingstore", training_id, experiment="exp171", stage="compute"
+    )
+    baseline = source_run(
+        ROOT / ".pingstore", baseline_id, experiment="exp025", stage="analyse"
+    )
+    matched = recipe.matched_input_configuration(training_id, baseline_id)
+    torch.set_num_threads(matched["threads"])
+    cfg = {
+        **training.details["execution"]["configuration"],
+        "device": "cpu",
+        "threads": matched["threads"],
+        "compile_mode": None,
+        "precision": "highest",
+        "matched_input": matched,
+    }
+    if (
+        cfg["inhibition_method"] != recipe.POISSON_METHOD
+        or cfg["rate_target_hz"] is not None
+    ):
+        raise ValueError("Matched raster requires the unpenalised Poisson student")
+    doc = json.loads(baseline.file("results.json").read_text())
+    dynamics = doc["dynamics"]
+    with np.load(baseline.file("stimulus.npz")) as z:
+        drive = torch.from_numpy(z["drive"].astype(np.float32))
+        image = z["image"].copy()
+        image_id = int(z["image_index"])
+        rates = z["input_rates_hz"].copy()
+    anchor = int(np.flatnonzero(rates == matched["baseline_rate_hz"])[0])
+    sensory_hash = digest(drive[:, anchor].numpy().astype(bool))
+    if sensory_hash != dynamics["anchor_input_sha256"]:
+        raise ValueError("Shared sensory anchor differs")
+    cfg["matched_input"] = {
+        **matched,
+        "image_index": image_id,
+        "digit": 0,
+        "input_rates_hz": rates.tolist(),
+        "anchor_input_sha256": sensory_hash,
+    }
+    with stage_run(
+        ROOT,
+        "exp171",
+        "compute",
+        inputs=dict(training=training, baseline_analysis=baseline),
+        configuration=cfg,
+        operation="matched-image-dynamics",
+        run_id=run_id,
+    ) as run:
+        selected = sim.load_training_checkpoint(
+            training.restore_bundle(
+                "best.checkpoint", run.scratch / "selected.checkpoint"
+            )
+        )
+        teacher_parameters = sim.NetworkSnapshot.read(
+            training.restore_bundle("teacher/start", run.scratch / "teacher-start"),
+            parameters=True,
+        ).load_parameters()
+        teacher = recipe.author_network(cfg, teacher=True)
+        teacher.write(run.export / "teacher.bundle", visualise=False)
+        teacher.visualise(run.export / "teacher-circuit.svg", view="circuit")
+        teacher_checkpoint = run.scratch / "teacher.pt"
+        parameter_file(teacher, teacher_parameters, cfg, teacher_checkpoint)
+        tick = time.perf_counter()
+        with torch.inference_mode():
+            observed = sim.simulate(
+                bundle=teacher,
+                checkpoint=teacher_checkpoint,
+                input_bindings=[
+                    sim.DenseArrayBinding("drive", drive[:, anchor : anchor + 1])
+                ],
+                seed=cfg["seed"],
+                device="cpu",
+                diagnostics=False,
+                performance=performance(cfg),
+                snapshot=sim.SnapshotSpec(
+                    run.export / "teacher" / "start", stage="start", parameters=True
+                ),
+                retain_parameters=False,
+                retain_final_state=False,
+                retain_runtime_state=False,
+            )
+        target = observed.outputs["g_ping"][:, 0].cpu().numpy()
+        poisson_rate, amplitude = poisson_parameters(target.astype(np.float64), cfg)
+        events, conductance, pending = poisson_device(
+            poisson_rate[None],
+            amplitude[None],
+            np.array([image_id]),
+            cfg,
+            "cpu",
+            draw=0,
+            retain_history=True,
+        )
+        history = cfg["inhibition_prehistory_steps"]
+        event_counts = np.rint(
+            events[:, 0].numpy() / np.where(amplitude > 0, amplitude, 1)[None]
+        ).astype(np.uint32)
+        private = events[history:, 0].numpy()
+        cfg["matched_input"]["selected_epoch"] = int(selected.data_state["epoch"])
+        checkpoint_meta = json.loads(
+            (run.scratch / "selected.checkpoint" / "manifest.json").read_text()
+        )
+        write_json(
+            run.export / "selected-checkpoint-source.json",
+            dict(
+                source_run=training.run_id,
+                manifest=checkpoint_meta,
+                tensors_sha256=file_sha256(
+                    run.scratch / "selected.checkpoint" / "tensors.npz"
+                ),
+            ),
+        )
+        student = recipe.author_network(cfg, record_spikes=True)
+        student.write(run.export / "network.bundle", visualise=False)
+        student.visualise(run.export / "network-circuit.svg", view="circuit")
+        checkpoint = run.scratch / "student.pt"
+        parameter_file(student, selected.parameters, cfg, checkpoint)
+        n = len(rates)
+        arrays_path = run.export / "matched-input.npz"
+        np.savez_compressed(
+            arrays_path,
+            features=np.tile(image, (n, 1)),
+            labels=np.zeros(n, np.int64),
+            ids=np.arange(n),
+            drive=drive.numpy().transpose(1, 0, 2).astype(bool),
+            artificial=np.repeat(private[None], n, axis=0),
+            conductance=np.repeat(conductance.numpy(), n, axis=0),
+            pending=np.repeat(pending[0].numpy(), n, axis=0),
+        )
+        extensions.register_encoder(
+            "pinglab.exp171.matched-input/v1", encode_matched_input
+        )
+        encoder = sim.DatasetEncoder(
+            "custom",
+            definition="pinglab.exp171.matched-input/v1",
+            duration_ms=cfg["duration_ms"],
+            rng_policy="sample_v1",
+            config=dict(
+                signature=sim.runtime_state_signature(sim.plan_graph(student.graph)),
+                history_steps=history,
+            ),
+        )
+        with torch.inference_mode():
+            replay = sim.simulate(
+                bundle=student,
+                checkpoint=checkpoint,
+                input_bindings=[
+                    sim.DatasetSnapshotBinding(
+                        path=arrays_path,
+                        input_id="drive",
+                        dataset_id="matched-digit-zero",
+                        split="test",
+                        encoder=encoder,
+                        sample_ids_key="ids",
+                        sample_indices=tuple(range(n)),
+                    )
+                ],
+                batch_size=n,
+                seed=cfg["seed"],
+                device="cpu",
+                diagnostics=False,
+                performance=performance(cfg),
+                snapshot=sim.SnapshotSpec(
+                    run.export / "student" / "start", stage="start", parameters=True
+                ),
+                retain_parameters=False,
+                retain_final_state=False,
+                retain_runtime_state=False,
+            )
+        output = {
+            key: value.detach().cpu().numpy() for key, value in replay.outputs.items()
+        }
+        if output["I_spikes"].any():
+            raise ValueError("Artificial-I biological population must remain silent")
+        if not np.array_equal(
+            output["E_spikes"][:, anchor].sum(0), output["e_count"][anchor]
+        ):
+            raise ValueError("Recorded raster and response count disagree")
+        rates_e = output["e_count"].mean(1) / (cfg["duration_ms"] / 1000)
+        prediction = int(output["scores"][anchor].argmax())
+        raster = dict(
+            epoch=int(selected.data_state["epoch"]),
+            batch_position=anchor,
+            selection_policy="fixed_shared_digit_zero_image",
+            original_index=image_id,
+            label=0,
+            predicted=prediction,
+            validation_draw=0,
+            checkpoint_selection="original best-validation checkpoint; fixed before matched-image evaluation",
+            e_rate_hz=float(rates_e[anchor]),
+            input_partition="official_mnist_test",
+            input_rate_hz=25.0,
+            shared_sensory_sha256=sensory_hash,
+        )
+        np.savez_compressed(
+            run.export / "raster.npz",
+            E_spikes=output["E_spikes"][:, anchor].astype(bool),
+            I_spikes=output["I_spikes"][:, anchor].astype(bool),
+            artificial_events=event_counts[history:],
+            prehistory_events=event_counts[:history],
+            sensory_packed=np.packbits(drive[:, anchor].numpy().astype(bool), axis=0),
+            g_artificial=output["g_artificial"][:, anchor],
+        )
+        np.savez_compressed(
+            run.export / "matched-counts.npz", e=output["e_count"], input_rates_hz=rates
+        )
+        np.savez_compressed(
+            run.export / "matched-calibration.npz",
+            poisson_rate_hz=poisson_rate,
+            amplitude=amplitude,
+            teacher_conductance=target,
+        )
+        write_json(run.export / "raster.json", raster)
+        write_json(
+            run.export / "matched-dynamics.json",
+            dict(
+                schema="exp171.matched-dynamics/v1",
+                configuration=cfg["matched_input"],
+                raster=raster,
+                e_rate_hz=rates_e.tolist(),
+                simulation_seconds=time.perf_counter() - tick,
+            ),
+        )
+        run.details["scientific_artifacts"] = {
+            "snapshot_stages": {"teacher": ["start"], "student": ["start"]}
+        }
+        run.details["execution"].update(
+            no_training=True, elapsed_seconds=time.perf_counter() - started
+        )
+    print(run.run_id, flush=True)
+    return run.run_id
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1991,6 +2259,13 @@ if __name__ == "__main__":
         help="evaluate final checkpoints from an explicit compact test-input run",
     )
     parser.add_argument("--run-id")
+    parser.add_argument(
+        "--matched-baseline",
+        help="exp025 analysis supplying the exact matched digit-zero sensory input",
+    )
+    parser.add_argument(
+        "--matched-training", help="frozen exp171 training compute source"
+    )
     parser.add_argument("--source", help="explicit compact exp022 input run")
     parser.add_argument("--source-digest", help="pinned payload digest of --source")
     parser.add_argument("--seed", type=int, choices=recipe.SOURCE_SEEDS)
@@ -2023,6 +2298,11 @@ if __name__ == "__main__":
         help="Optional physical batch cap; default uses full batches",
     )
     args = parser.parse_args()
+    if args.matched_baseline:
+        if not args.matched_training:
+            parser.error("--matched-baseline requires --matched-training")
+        compute_matched_input(args.matched_training, args.matched_baseline, args.run_id)
+        sys.exit(0)
     if args.test_inputs:
         if (
             any(

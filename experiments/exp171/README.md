@@ -90,3 +90,9 @@ highest precision, with no test-driven checkpoint selection or tuning.
 Reanalyse the six training runs with `--test-source TEST_COMPUTE_ID`, then present
 that analysis. The accuracy–rate figure switches both series data and its axis to
 the official test evaluation. Existing validation learning curves remain distinct.
+
+For the matched opening-figure input, run `compute.py --matched-training TRAINING_RUN --matched-baseline EXP025_ANALYSIS`, then `analyse.py --source COMPUTE_RUN --matched-retained PRIOR_ANALYSIS`. The fixed best-validation student receives exactly exp025’s digit-zero image and sensory spikes. The frozen TR02 teacher calibrates private Poisson inhibition on that image at 25 Hz. Its draw and prehistory then stay fixed while sensory rate varies; the anchor produces the corrected raster. No training occurs. The parent analysis derives its PSD and retains earlier task/frontier results as separate evidence.
+
+The parent analysis retains absolute PSD density and a separate unit-area
+5–150 Hz density (trapezoidal band integral), rejecting zero-power spectra.
+This normalization compares frequency structure independently of absolute power.

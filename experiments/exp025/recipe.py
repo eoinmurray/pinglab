@@ -914,3 +914,40 @@ def inference_request(training, job):
     if job["kind"] == "scale":
         request["products"] = ["rates"]
     return request
+
+
+def dynamics_configuration(baseline_analysis="exp025-r016-analyse"):
+    """Small frozen TR01 diagnostic, using the Figure 3 digit-zero image."""
+    return dict(
+        schema="exp025.tr01-dynamics/v1",
+        baseline_analysis=baseline_analysis,
+        bank_run="exp022-r038-compute",
+        models=["coba", "ping"],
+        seed=42,
+        checkpoint_role="final_epoch",
+        input_rates_hz=[2, 5, 10, 20, 25, 40, 70, 100],
+        duration_ms=200.0,
+        dt_ms=0.1,
+        digit=0,
+        sample=0,
+        encoder_seed=18002542,
+        device="cpu",
+        threads=2,
+        input_policy="one shared Poisson uniform draw across rates/models; 25 Hz uses the retained Figure 3 drive",
+        state_policy="fresh state per rate; no burn-in or retraining",
+        refractory_timing="legacy_coba",
+        spectrum_policy="Welch density of the retained Figure 3 E population fraction; full 200-ms window; mean subtraction; Hann window; nperseg=2000",
+        frequency_band_hz=[5.0, 150.0],
+        scope="one digit-zero image and one seed-42 trained network per model; descriptive diagnostics only",
+    )
+
+
+def spectrum_configuration():
+    """Display spectral shape independently of absolute population power."""
+    return dict(
+        schema="band-normalized-psd/v1",
+        band_hz=[5.0, 150.0],
+        normalization="unit_area",
+        quadrature="trapezoidal",
+        interpretation="fraction of 5–150 Hz power per Hz; absolute density retained separately",
+    )

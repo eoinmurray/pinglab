@@ -242,8 +242,8 @@ def _contrast_heatmap(vals, title, cbar_label, out_path):
     ax.set_xticklabels([f"{v:.1f}" for v in WEI_MEAN_GRID])
     ax.set_yticks(range(len(WIE_MEAN_GRID)))
     ax.set_yticklabels([f"{v:.1f}" for v in WIE_MEAN_GRID])
-    ax.set_xlabel("W_EI mean (μS)", fontsize=theme.SIZE_LABEL)
-    ax.set_ylabel("W_IE mean (μS)", fontsize=theme.SIZE_LABEL)
+    ax.set_xlabel(r"$W_{I,E}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
+    ax.set_ylabel(r"$W_{E,I}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
     for iy in range(vals.shape[0]):
         for ix in range(vals.shape[1]):
             v = vals[iy, ix]
@@ -273,8 +273,8 @@ def _rate_heatmap(vals, title, cbar_label, out_path):
     ax.set_xticklabels([f"{v:.1f}" for v in WEI_MEAN_GRID])
     ax.set_yticks(range(len(WIE_MEAN_GRID)))
     ax.set_yticklabels([f"{v:.1f}" for v in WIE_MEAN_GRID])
-    ax.set_xlabel("W_EI mean (μS)", fontsize=theme.SIZE_LABEL)
-    ax.set_ylabel("W_IE mean (μS)", fontsize=theme.SIZE_LABEL)
+    ax.set_xlabel(r"$W_{I,E}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
+    ax.set_ylabel(r"$W_{E,I}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
     vmax = np.nanmax(vals) if np.isfinite(vals).any() else 1.0
     for iy in range(vals.shape[0]):
         for ix in range(vals.shape[1]):
@@ -348,8 +348,8 @@ def fig_grid_rasters(grid, out_path):
                 )
             if r == nr - 1:
                 ax.set_xlabel(f"{WEI_MEAN_GRID[wei_idx]:.1f}", fontsize=theme.SIZE_TICK)
-    fig.supxlabel("W_EI mean (μS)", fontsize=theme.SIZE_LABEL)
-    fig.supylabel("W_IE mean (μS)", fontsize=theme.SIZE_LABEL)
+    fig.supxlabel(r"$W_{I,E}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
+    fig.supylabel(r"$W_{E,I}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
     theme.label_panels(axes.flat)
     fig.tight_layout(rect=(0.02, 0.02, 1, 0.97))
     fig.savefig(out_path, dpi=150)
@@ -412,8 +412,8 @@ def fig_grid_autocorr(grid, out_path):
                 )
             if r == nr - 1:
                 ax.set_xlabel(f"{WEI_MEAN_GRID[wei_idx]:.1f}", fontsize=theme.SIZE_TICK)
-    fig.supxlabel("W_EI mean (μS)", fontsize=theme.SIZE_LABEL)
-    fig.supylabel("W_IE mean (μS)", fontsize=theme.SIZE_LABEL)
+    fig.supxlabel(r"$W_{I,E}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
+    fig.supylabel(r"$W_{E,I}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
     theme.label_panels(axes.flat)
     fig.tight_layout(rect=(0.02, 0.02, 1, 0.97))
     fig.savefig(out_path, dpi=150)
@@ -456,8 +456,8 @@ def fig_turnon_compound(grid, out_path):
     ax_hm.set_xticklabels([f"{v:.1f}" for v in WEI_MEAN_GRID], fontsize=theme.SIZE_TICK)
     ax_hm.set_yticks(range(len(WIE_MEAN_GRID)))
     ax_hm.set_yticklabels([f"{v:.1f}" for v in WIE_MEAN_GRID], fontsize=theme.SIZE_TICK)
-    ax_hm.set_xlabel("W_EI mean (μS)", fontsize=theme.SIZE_LABEL)
-    ax_hm.set_ylabel("W_IE mean (μS)", fontsize=theme.SIZE_LABEL)
+    ax_hm.set_xlabel(r"$W_{I,E}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
+    ax_hm.set_ylabel(r"$W_{E,I}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
     cb = fig.colorbar(im, ax=ax_hm, pad=0.015)
     cb.set_label("lobe–trough contrast", fontsize=theme.SIZE_LABEL)
     for iy in range(ct.shape[0]):
@@ -528,7 +528,7 @@ def fig_turnon_compound(grid, out_path):
         ax.set_xlim(0, GRID_WIN_MS)
         ax.set_yticks([])
         ax.set_title(
-            f"{label}   W_EI={WEI_MEAN_GRID[wei_i]:.1f}, W_IE={WIE_MEAN_GRID[wie_i]:.1f}"
+            f"{label}   E→I={WEI_MEAN_GRID[wei_i]:.1f}, I→E={WIE_MEAN_GRID[wie_i]:.1f}"
             f"   contrast={cell['contrast']:.2f}",
             loc="left",
             fontsize=theme.SIZE_TICK,
@@ -584,10 +584,10 @@ def fig_grid_maps_compound(grid, out_path):
             ax.set_yticklabels(
                 [f"{WIE_MEAN_GRID[t]:.1f}" for t in yt], fontsize=theme.SIZE_TICK - 1
             )
-            ax.set_ylabel("W_IE mean (μS)", fontsize=theme.SIZE_LABEL)
+            ax.set_ylabel(r"$W_{E,I}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
         else:
             ax.set_yticks([])
-        ax.set_xlabel("W_EI mean (μS)", fontsize=theme.SIZE_LABEL)
+        ax.set_xlabel(r"$W_{I,E}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
         ax.set_title(
             title, loc="center", fontsize=theme.SIZE_LABEL - 1, fontweight="semibold"
         )
@@ -660,10 +660,10 @@ def draw_turnon_map(
         ax.set_yticklabels(
             [f"{WIE_MEAN_GRID[t]:.1f}" for t in yt], fontsize=theme.SIZE_TICK - 1
         )
-        ax.set_ylabel("W_IE mean (μS)", fontsize=theme.SIZE_LABEL)
+        ax.set_ylabel(r"$W_{E,I}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
     else:
         ax.set_yticks([])
-    ax.set_xlabel("W_EI mean (μS)", fontsize=theme.SIZE_LABEL)
+    ax.set_xlabel(r"$W_{I,E}$ mean ($\mu$S)", fontsize=theme.SIZE_LABEL)
     ax.set_title(
         title, loc="center", fontsize=theme.SIZE_LABEL - 1, fontweight="semibold"
     )
@@ -732,7 +732,7 @@ def draw_turnon_raster(ax, cell, *, label, wei_i, wie_i, show_label=True):
     ax.set_yticks([])
     prefix = f"{label}   " if show_label else ""
     ax.set_title(
-        f"{prefix}W_EI={WEI_MEAN_GRID[wei_i]:.1f}, W_IE={WIE_MEAN_GRID[wie_i]:.1f}"
+        f"{prefix}E→I={WEI_MEAN_GRID[wei_i]:.1f}, I→E={WIE_MEAN_GRID[wie_i]:.1f}"
         f"   contrast={cell['contrast']:.2f}",
         loc="left",
         fontsize=theme.SIZE_TICK - 1,

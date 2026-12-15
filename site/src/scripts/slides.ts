@@ -23,6 +23,9 @@ if (deck) {
   const next = controls.querySelector<HTMLButtonElement>('[data-next]')!;
   const fullscreen = controls.querySelector<HTMLButtonElement>('[data-fullscreen]')!;
   const counter = controls.querySelector<HTMLOutputElement>('[data-counter]')!;
+  const detailsButton = controls.querySelector<HTMLButtonElement>('[data-figure-details]')!;
+  const detailsDialog = document.querySelector<HTMLDialogElement>('[data-figure-details-dialog]')!;
+  const detailsContent = detailsDialog.querySelector<HTMLElement>('[data-figure-details-content]')!;
   let current = 0;
 
   slides.forEach((slide, index) => {
@@ -34,6 +37,7 @@ if (deck) {
   });
 
   function show(index: number, updateHash = true, focus = false) {
+    if (detailsDialog.open) detailsDialog.close();
     current = Math.max(0, Math.min(slides.length - 1, index));
     slides.forEach((slide, i) => {
       slide.classList.toggle('is-active', i === current);
@@ -43,6 +47,8 @@ if (deck) {
     previous.disabled = current === 0;
     next.disabled = current === slides.length - 1;
     counter.value = `${current + 1} / ${slides.length}`;
+    detailsButton.hidden = !slides[current].matches('.slide-layout--figure')
+      || !slides[current].querySelector('figcaption')?.textContent?.trim();
     if (updateHash && location.hash !== `#${slides[current].id}`) history.pushState(null, '', `#${slides[current].id}`);
     deck!.scrollTop = 0;
     if (focus) slides[current].focus({ preventScroll: true });
@@ -76,6 +82,15 @@ if (deck) {
     previous.addEventListener('click', () => show(current - 1));
     next.addEventListener('click', () => show(current + 1));
     fullscreen.addEventListener('click', toggleFullscreen);
+    detailsButton.addEventListener('click', () => {
+      const caption = slides[current].querySelector('figcaption');
+      if (!caption) return;
+      const copy = caption.cloneNode(true) as HTMLElement;
+      copy.removeAttribute('id');
+      copy.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+      detailsContent.replaceChildren(copy);
+      detailsDialog.showModal();
+    });
     window.addEventListener('hashchange', fromHash);
     window.addEventListener('popstate', fromHash);
     document.addEventListener('fullscreenchange', () => {
@@ -87,6 +102,7 @@ if (deck) {
     });
 
     document.addEventListener('keydown', event => {
+      if (detailsDialog.open) return;
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
       const key = event.key.toLowerCase();
       if (event.target instanceof Element && event.target.closest('a, input, textarea, select, [contenteditable], video, audio')) return;

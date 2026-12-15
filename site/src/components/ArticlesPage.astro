@@ -1,0 +1,11 @@
+---
+import Page from '../layouts/Page.astro';
+import ArticleBrowser from './ArticleBrowser.astro';
+import { getPosts } from '../lib/posts';
+
+const posts = await getPosts();
+---
+
+<Page title="Articles" description="Scientific reports, notes, and slide decks from Pinglab." compact>
+  <ArticleBrowser posts={posts} sortable />
+</Page>

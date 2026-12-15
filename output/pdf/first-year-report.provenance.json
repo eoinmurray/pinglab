@@ -1,0 +1,92 @@
+{
+  "exported_at": "2026-12-11T14:43:48.456Z",
+  "source": "notes/fyp.mdx",
+  "source_sha256": "cfce004401e0cf6a6c5bd2f02b5fcde98d40fdd47f42894532478bd4a6a59cb0",
+  "renderer": "http://127.0.0.1:3000/notes/fyp",
+  "figures": [
+    {
+      "path": "assets/figure-09-relative-phase.svg",
+      "ratio": 1.3291428571428572,
+      "source": "http://127.0.0.1:3000/run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/relative-phase.svg"
+    },
+    {
+      "path": "assets/figure-07-circuit.svg",
+      "ratio": 1.2230710466004584,
+      "source": "http://127.0.0.1:3000/run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/circuit.svg"
+    },
+    {
+      "path": "assets/figure-10-contrast-examples.svg",
+      "ratio": 2.1576994434137293,
+      "source": "http://127.0.0.1:3000/run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/contrast-examples.svg"
+    },
+    {
+      "path": "assets/figure-05-firing-rates.svg",
+      "ratio": 3.714723926380368,
+      "source": "http://127.0.0.1:3000/run-images/exp173-r027-present/firing-rates.svg"
+    },
+    {
+      "path": "assets/figure-12-contrast-sweep.svg",
+      "ratio": 1.3291428571428572,
+      "source": "http://127.0.0.1:3000/run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/contrast-sweep.svg"
+    },
+    {
+      "path": "assets/figure-11-contrast-rasters.svg",
+      "ratio": 2.8091787439613527,
+      "source": "http://127.0.0.1:3000/run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/contrast-rasters.svg"
+    },
+    {
+      "path": "assets/figure-06-continuous_stream_compound.png",
+      "ratio": 1.5,
+      "source": "http://127.0.0.1:3000/run-images/exp082-r033-present/continuous_stream_compound.png"
+    },
+    {
+      "path": "assets/figure-08-rasters.svg",
+      "ratio": 2.8091787439613527,
+      "source": "http://127.0.0.1:3000/run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/rasters.svg"
+    },
+    {
+      "path": "assets/figure-03-turnon_maps_compound.svg",
+      "ratio": 1.7777777777777777,
+      "source": "http://127.0.0.1:3000/run-images/exp054-r20261209121146792895766469-present/turnon_maps_compound.svg"
+    },
+    {
+      "path": "assets/figure-01-classifier-circuit.svg",
+      "ratio": 1.7210084033613446,
+      "source": "http://127.0.0.1:3000/_image?href=%2F%40fs%2FUsers%2Feoin%2Fpinglab%2Fnotes%2Ffirst-year-report%2Ffigures%2Fclassifier-circuit.svg%3ForigWidth%3D1024%26origHeight%3D595%26origFormat%3Dsvg&w=1024&h=595&f=svg"
+    },
+    {
+      "path": "assets/figure-02-overview_compound.svg",
+      "ratio": 1.507760532150776,
+      "source": "http://127.0.0.1:3000/run-images/exp023-r20261209120940356277422541-present/overview_compound.svg"
+    },
+    {
+      "path": "assets/figure-13-binding-task-inputs.svg",
+      "ratio": 2.526315789473684,
+      "source": "http://127.0.0.1:3000/_image?href=%2F%40fs%2FUsers%2Feoin%2Fpinglab%2Fnotes%2Ffirst-year-report%2Ffigures%2Fbinding-task-inputs.svg%3ForigWidth%3D960%26origHeight%3D380%26origFormat%3Dsvg&w=960&h=380&f=svg"
+    },
+    {
+      "path": "assets/figure-14-prediction-patches.svg",
+      "ratio": 2.0425531914893615,
+      "source": "http://127.0.0.1:3000/_image?href=%2F%40fs%2FUsers%2Feoin%2Fpinglab%2Fnotes%2Ffirst-year-report%2Ffigures%2Fprediction-patches.svg%3ForigWidth%3D960%26origHeight%3D470%26origFormat%3Dsvg&w=960&h=470&f=svg"
+    },
+    {
+      "path": "assets/figure-04-results_compound.svg",
+      "ratio": 1.6873449131513647,
+      "source": "http://127.0.0.1:3000/run-images/exp025-r20261209121146747762119759-present/results_compound.svg"
+    }
+  ],
+  "equation_numbers": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+  ]
+}

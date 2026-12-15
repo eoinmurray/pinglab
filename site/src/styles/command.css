@@ -1,11 +1,5 @@
-.command-trigger {
-  display: inline-flex; align-items: center; gap: .375rem; border: 0;
-  border-radius: 0; padding: 0; background: transparent;
-  color: rgb(var(--ink, 0 0 0) / .6); font: inherit; font-size: .875rem; font-weight: 400; cursor: pointer;
-}
-.command-shortcut-icon { flex-shrink: 0; font-size: 15px; line-height: 18px; }
-.command-trigger:hover, .command-trigger:focus-visible { background: transparent; color: rgb(var(--ink, 0 0 0)); }
-.command-trigger:focus-visible, .command-close:focus-visible { outline: 2px solid var(--accent, #297761); outline-offset: 3px; }
+.command-trigger { display: none; }
+.command-close:focus-visible { outline: 2px solid var(--accent, #297761); outline-offset: 3px; }
 .command-overlay { position: fixed; inset: 0; z-index: 1000; background: rgb(15 25 20 / 45%); }
 .command-dialog {
   position: fixed; z-index: 1001; top: min(18vh, 120px); left: 50%; transform: translateX(-50%);

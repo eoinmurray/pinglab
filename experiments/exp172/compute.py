@@ -1279,10 +1279,381 @@ def compute(
     return run.run_id
 
 
+def mechanism_blocks(cfg):
+    """Preserve counts in cue periods and both sets of declared score windows."""
+    boundaries = {0.0, cfg["switch_ms"], cfg["duration_ms"]}
+    for window in cfg["windows_ms"] + cfg["stability_search"]["windows_ms"]:
+        boundaries.update(window)
+    return np.rint(np.array(sorted(boundaries)) / cfg["dt_ms"]).astype(int)
+
+
+def retime_sources(original, cfg, condition, seed, settings):
+    streams = {c: original[c + "_E"].copy() for c in "AB"}
+    boundaries = mechanism_blocks(cfg)
+    for c in "AB":
+        rng = np.random.default_rng([settings["shift_seed"], seed, ord(c)])
+        for lo, hi in zip(boundaries[:-1], boundaries[1:], strict=True):
+            if condition == "desynchronised":
+                for neuron in range(streams[c].shape[1]):
+                    streams[c][lo:hi, neuron] = np.roll(
+                        streams[c][lo:hi, neuron], int(rng.integers(hi - lo))
+                    )
+            elif condition.startswith("shift_") and (
+                c == "B" or condition.startswith("shift_both")
+            ):
+                delay = float(condition.rsplit("_", 1)[1].removesuffix("ms"))
+                streams[c][lo:hi] = np.roll(
+                    streams[c][lo:hi], round(delay / cfg["dt_ms"]), axis=0
+                )
+            np.testing.assert_array_equal(
+                streams[c][lo:hi].sum(0), original[c + "_E"][lo:hi].sum(0)
+            )
+    return streams
+
+
+def private_inhibition_events(target, cfg, seed, population, settings):
+    """Stationary moment matching separately per cue period; unconditioned Poisson draws."""
+    decay = np.exp(-cfg["dt_ms"] / cfg["network"]["local"]["I_to_E"]["tau_ms"])
+    dt = cfg["dt_ms"] / 1000
+    steps = round(cfg["duration_ms"] / cfg["dt_ms"])
+    switch = round(cfg["switch_ms"] / cfg["dt_ms"])
+    history_steps = round(settings["prehistory_ms"] / cfg["dt_ms"])
+    events, history, amplitudes, calibration = {}, {}, {}, {}
+    for phase, (lo, hi) in enumerate(cfg["stability_search"]["windows_ms"]):
+        samples = target[round(lo / cfg["dt_ms"]) : round(hi / cfg["dt_ms"])]
+        mean = samples.mean(0, dtype=np.float64)
+        variance = samples.var(0, dtype=np.float64)
+        if np.any((mean > 0) & (variance <= 0)):
+            raise ValueError(
+                "Positive constant conductance cannot be matched with finite-rate Poisson input"
+            )
+        active = mean > 0
+        q = np.zeros_like(mean)
+        rate = np.zeros_like(mean)
+        q[active] = (1 + decay) * variance[active] / mean[active]
+        rate[active] = (
+            mean[active] ** 2 * (1 - decay) / (dt * (1 + decay) * variance[active])
+        )
+        np.testing.assert_allclose(
+            q * rate * dt / (1 - decay), mean, rtol=1e-6, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            q * q * rate * dt / (1 - decay * decay), variance, rtol=1e-6, atol=1e-12
+        )
+        name = f"private_{population}_{phase}"
+        start, stop = (0, switch) if phase == 0 else (switch, steps)
+        rng = np.random.default_rng(
+            [settings["private_seed"], seed, ord(population), phase]
+        )
+        values = np.zeros((steps, len(q)), dtype=np.int16)
+        values[start:stop] = rng.poisson(rate * dt, size=(stop - start, len(q))).astype(
+            np.int16
+        )
+        events[name] = values
+        history[name] = (
+            rng.poisson(rate * dt, size=(history_steps, len(q))).astype(np.int16)
+            if phase == 0
+            else np.zeros((history_steps, len(q)), dtype=np.int16)
+        )
+        amplitudes[name] = q.astype(np.float32)
+        calibration[name] = dict(
+            target_mean=mean,
+            target_sd=np.sqrt(variance),
+            event_rate_hz=rate,
+            amplitude_us=q,
+        )
+    return events, history, amplitudes, calibration
+
+
+def save_private_moments(result, private, cfg, calibration, run):
+    fitted = {}
+    for c in private:
+        achieved = sum(
+            result.recorded_signals[f"private_{c}_{phase}_to_E.conductance"]
+            .detach()
+            .cpu()
+            .numpy()[:, 0]
+            for phase in range(2)
+        )
+        for phase, (lo, hi) in enumerate(cfg["stability_search"]["windows_ms"]):
+            name = f"private_{c}_{phase}"
+            window = achieved[round(lo / cfg["dt_ms"]) : round(hi / cfg["dt_ms"])]
+            fit = calibration[name]
+            fitted.update({name + "_" + key: value for key, value in fit.items()})
+            fitted[name + "_achieved_mean"] = window.mean(0, dtype=np.float64)
+            fitted[name + "_achieved_sd"] = window.std(0, dtype=np.float64)
+    np.savez_compressed(run.export / "inhibition-moments.npz", **fitted)
+
+
+def verify_mechanism_control(spikes, original, condition, effective):
+    if condition in ("baseline", "relay_replay", "inhibition_replay_C"):
+        for name, values in original.items():
+            np.testing.assert_array_equal(
+                spikes[name],
+                values,
+                err_msg=f"Exact control failed: {condition}/{name}",
+            )
+    if effective is not None:
+        for c in "AB":
+            np.testing.assert_array_equal(spikes[c + "_E"], original[c + "_E"])
+            spikes["effective_" + c] = effective[c]
+
+
+def mechanism_trial(source, seed, condition, baseline, settings):
+    from experiments.exp172.custom.private_history import initial_private_state
+
+    trial_id = f"contrast-seed{seed}-ratio{settings['contrast_ratio']:g}"
+    cfg = json.loads(source.file(trial_id, "configuration.json").read_text())
+    if cfg["contrast_ratio"] != 3 or cfg["background_hz"] != 32 or cfg["cue_hz"] != 0:
+        raise ValueError(
+            "Require the saved 3x mean-matched contrast cue and 32-Hz background"
+        )
+    original_parameters = NetworkSnapshot.read(
+        source.file(trial_id, "start/snapshot.json")
+    ).load_parameters()
+    with np.load(source.file(trial_id, "spikes.npz")) as saved:
+        original = dict(saved)
+    private = (
+        () if not condition.startswith("private_") else tuple(condition.split("_")[1])
+    )
+    replay = (
+        condition == "relay_replay"
+        or condition == "desynchronised"
+        or condition.startswith("shift_")
+    )
+    inhibitory_replay = condition == "inhibition_replay_C"
+    bundle, _ = author_network(
+        cfg,
+        replay_both=replay,
+        private_populations=private,
+        inhibition_replay=inhibitory_replay,
+    )
+    built = build(
+        graph=bundle.graph,
+        seed=seed,
+        device="cpu",
+        performance=Performance(compile_mode=None),
+    )
+    parameters = dict(original_parameters)
+    drives, _ = inputs(cfg, seed, 0.0, False, "AB")
+    bindings = {
+        key: torch.from_numpy(drives["U" if key.startswith("U_") else key]).float()
+        for key in ["X_A", "X_B", "X_C", "U_A", "U_B"]
+    }
+    if replay:
+        effective = retime_sources(original, cfg, condition, seed, settings)
+        bindings.update(
+            {
+                "replay_" + c: torch.from_numpy(effective[c][:, None]).float()
+                for c in "AB"
+            }
+        )
+    if inhibitory_replay:
+        bindings["replay_C_I"] = torch.from_numpy(original["C_I"][:, None]).float()
+    histories, amplitudes, calibration = {}, {}, {}
+    if private:
+        with np.load(baseline.file("conductances.npz")) as target:
+            for c in private:
+                events, history, amps, fit = private_inhibition_events(
+                    target[c], cfg, seed, c, settings
+                )
+                bindings.update(
+                    {
+                        name: torch.from_numpy(values[:, None]).float()
+                        for name, values in events.items()
+                    }
+                )
+                histories.update(history)
+                amplitudes.update(amps)
+                calibration.update(fit)
+        parameters.update(
+            {
+                name + "_to_E.weight": torch.diag(torch.from_numpy(q))
+                for name, q in amplitudes.items()
+            }
+        )
+    if set(parameters) != set(built.model.parameter_map()):
+        raise ValueError("Native parameter membership mismatch")
+    with torch.no_grad():
+        for name, value in built.model.parameter_map().items():
+            value.copy_(parameters[name])
+            value.requires_grad_(False)
+    runtime = (
+        initial_private_state(
+            built.model,
+            histories,
+            amplitudes,
+            cfg["dt_ms"],
+            cfg["network"]["local"]["I_to_E"]["tau_ms"],
+            cfg["network"]["resting_mv"],
+        )
+        if private
+        else None
+    )
+    recording = (
+        [SignalRecording(c + "_I_to_E.conductance") for c in "ABC"]
+        if condition == "baseline"
+        else []
+    )
+    recording += [SignalRecording(name + "_to_E.conductance") for name in amplitudes]
+    links = {"contrast_source": source}
+    if baseline is not None:
+        links["baseline"] = baseline
+    with stage_run(
+        REPO,
+        "exp172",
+        "compute",
+        inputs=links,
+        phase="contrast-mechanism",
+        configuration=dict(
+            condition=condition, seed=seed, configuration=cfg, settings=settings
+        ),
+    ) as run:
+        bundle.write(run.export / "network.bundle", visualise=False)
+        bundle.visualise(run.export / "circuit.svg", view="circuit")
+        checkpoint = run.scratch / "weights.pt"
+        torch.save(built.model.state_dict(), checkpoint)
+        if private:
+            save_runtime_state(run.export / "private-initial-state", runtime)
+            np.savez_compressed(
+                run.export / "private-events.npz",
+                **{k: bindings[k].numpy()[:, 0].astype(np.int16) for k in amplitudes},
+            )
+        print(f"Starting seed {seed}: {condition}", flush=True)
+        started = perf_counter()
+        result = simulate(
+            graph=bundle.graph,
+            seed=seed,
+            device="cpu",
+            checkpoint=checkpoint,
+            runtime_state=runtime,
+            input_bindings=tuple(
+                DenseArrayBinding(name, values) for name, values in bindings.items()
+            ),
+            snapshot=SnapshotSpec(run.export / "start", stage="start", parameters=True),
+            recording=RecordingSpec(tuple(recording)) if recording else None,
+            performance=Performance(compile_mode=None),
+            retain_parameters=False,
+            retain_runtime_state=False,
+            retain_final_state=False,
+        )
+        spikes = {
+            name.removesuffix("_spikes"): value.detach()
+            .cpu()
+            .numpy()[:, 0]
+            .astype(np.uint8)
+            for name, value in result.diagnostics.items()
+        }
+        verify_mechanism_control(
+            spikes, original, condition, effective if replay else None
+        )
+        if condition == "baseline":
+            np.savez_compressed(
+                run.export / "conductances.npz",
+                **{
+                    c: result.recorded_signals[c + "_I_to_E.conductance"]
+                    .detach()
+                    .cpu()
+                    .numpy()[:, 0]
+                    for c in "ABC"
+                },
+            )
+        if private:
+            save_private_moments(result, private, cfg, calibration, run)
+        np.savez_compressed(run.export / "spikes.npz", **spikes)
+        dump(
+            run.export / "trial.json",
+            dict(
+                condition=condition,
+                seed=seed,
+                configuration=cfg,
+                seconds=perf_counter() - started,
+                exact_control=condition
+                in ("baseline", "relay_replay", "inhibition_replay_C"),
+            ),
+        )
+        print(
+            f"Completed seed {seed}: {condition} in {perf_counter() - started:.2f} s",
+            flush=True,
+        )
+    return source_run(REPO / ".pingstore", run.run_id)
+
+
+def compute_contrast_mechanisms(source_id, first_baseline=None, resume_file=None):
+    started = perf_counter()
+    torch.set_num_threads(1)
+    source = source_run(
+        REPO / ".pingstore", source_id, experiment="exp172", stage="compute"
+    )
+    settings = recipe.contrast_mechanism_configuration()
+    resumed = json.loads(Path(resume_file).read_text()) if resume_file else {}
+    cases = {}
+    for seed in settings["seeds"]:
+        baseline = None
+        for condition in settings["conditions"]:
+            key = f"seed{seed}-{condition}"
+            if key in resumed:
+                measured = source_run(
+                    REPO / ".pingstore",
+                    resumed[key],
+                    experiment="exp172",
+                    stage="compute",
+                    phase="contrast-mechanism",
+                )
+                descriptor = json.loads(measured.file("trial.json").read_text())
+                if (
+                    descriptor["seed"] != seed
+                    or descriptor["condition"] != condition
+                    or measured.details["inputs"]["contrast_source"] != source.reference
+                ):
+                    raise ValueError(
+                        "Resumed mechanism source does not match the declared trial"
+                    )
+            elif (
+                first_baseline
+                and seed == settings["seeds"][0]
+                and condition == "baseline"
+            ):
+                measured = source_run(
+                    REPO / ".pingstore",
+                    first_baseline,
+                    experiment="exp172",
+                    stage="compute",
+                    phase="contrast-mechanism",
+                )
+                if measured.details["inputs"]["contrast_source"] != source.reference:
+                    raise ValueError(
+                        "Preflight baseline uses a different contrast source"
+                    )
+            else:
+                measured = mechanism_trial(source, seed, condition, baseline, settings)
+            cases[f"seed{seed}-{condition}"] = measured
+            if condition == "baseline":
+                baseline = measured
+    with stage_run(
+        REPO,
+        "exp172",
+        "compute",
+        inputs=cases,
+        phase="contrast-mechanism-suite",
+        configuration=settings,
+    ) as run:
+        dump(
+            run.export / "suite.json",
+            dict(
+                settings=settings,
+                cases={k: v.run_id for k, v in cases.items()},
+                total_seconds=perf_counter() - started,
+            ),
+        )
+        print("Contrast mechanism suite", run.run_id, flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--contrast-mechanism-source")
     modes.add_argument("--mechanism-source")
     modes.add_argument("--candidate-source")
     modes.add_argument("--background-source")
@@ -1294,5 +1665,18 @@ if __name__ == "__main__":
     modes.add_argument("--used-window-source")
     parser.add_argument("--arrival-candidate-source")
     parser.add_argument("--contrast-extend-source")
+    parser.add_argument(
+        "--mechanism-baseline", help="Reuse an exact first-seed preflight baseline"
+    )
+    parser.add_argument(
+        "--mechanism-resume", help="Explicit JSON mapping of completed control run IDs"
+    )
     parser.add_argument("--parallel", action="store_true")
-    compute(**vars(parser.parse_args()))
+    args = vars(parser.parse_args())
+    contrast_mechanism = args.pop("contrast_mechanism_source")
+    first_baseline = args.pop("mechanism_baseline")
+    resume_file = args.pop("mechanism_resume")
+    if contrast_mechanism:
+        compute_contrast_mechanisms(contrast_mechanism, first_baseline, resume_file)
+    else:
+        compute(**args)

@@ -109,6 +109,8 @@ def analysis_evidence(repo, run):
 
     result = load_json(run.export / "results.json")
     refs = run.details["inputs"]
+    if result.get("schema") == "exp025.analysis/v4":
+        return _matched_dynamics_evidence(repo, refs, result)
     if result.get("schema") == "exp025.analysis/v3":
         from experiments.exp025.custom.full_mnist_baseline import (
             MEASUREMENT as BASELINE_MEASUREMENT,
@@ -164,4 +166,55 @@ def analysis_evidence(repo, run):
         or (schema == "exp025.analysis/v1" and result.get("measurement") != measurement)
     ):
         raise PingstoreError("analysis evidence or bank pin differs")
+    return result
+
+
+def _matched_dynamics_evidence(repo, refs, result):
+    if set(refs) != {
+        "dynamics_compute",
+        "baseline_analysis",
+        "baseline_bank",
+        "frontier_compute",
+    }:
+        raise PingstoreError("Matched dynamics require explicit parent evidence")
+    previous = source_run(
+        repo / ".pingstore",
+        refs["baseline_analysis"]["run_id"],
+        experiment="exp025",
+        stage="analyse",
+        reference=refs["baseline_analysis"],
+    )
+    retained = load_json(previous.file("results.json"))
+    if retained.get("schema") != "exp025.analysis/v3":
+        raise PingstoreError("Expected the retained full-MNIST baseline")
+    from experiments.exp025.custom.full_mnist_baseline import canonical_evidence
+
+    bank = source_run(
+        repo / ".pingstore",
+        refs["baseline_bank"]["run_id"],
+        experiment="exp022",
+        stage="compute",
+        reference=refs["baseline_bank"],
+    )
+    if retained["baseline"] != canonical_evidence(bank)[0]:
+        raise PingstoreError("Canonical baseline differs from its retained bank")
+    for key, value in retained.items():
+        if key != "schema" and result.get(key) != value:
+            raise PingstoreError(f"Retained task evidence changed: {key}")
+    computed = source_run(
+        repo / ".pingstore",
+        refs["dynamics_compute"]["run_id"],
+        experiment="exp025",
+        stage="compute",
+        reference=refs["dynamics_compute"],
+    )
+    measured = load_json(computed.file("results.json"))
+    if (
+        result["dynamics"]["configuration"]
+        != computed.details["execution"]["configuration"]
+    ):
+        raise PingstoreError("Matched dynamics configuration differs")
+    for key, value in measured.items():
+        if result["dynamics"].get(key) != value:
+            raise PingstoreError(f"Matched dynamics payload differs: {key}")
     return result

@@ -1,0 +1,32 @@
+import RunFigure from '../../../site/src/components/RunFigure.astro';
+import ParameterTable from './ParameterTable.astro';
+
+## Recorded architectures
+
+<RunFigure experiment="exp179" file="circuit-1.svg" number="A1" id="circuit-1" alt="Original PING ABC; native recorded architecture with retained weight ranges in µS." allowUnavailable={true}>
+  Original PING ABC. Weight labels use retained native matrices; arrowheads denote excitation and bars inhibition.
+</RunFigure>
+
+<RunFigure experiment="exp179" file="circuit-2.svg" number="A2" id="circuit-2" alt="Original artificial C inhibition; native recorded architecture with retained weight ranges in µS." allowUnavailable={true}>
+  Original artificial C inhibition. Weight labels use retained native matrices; arrowheads denote excitation and bars inhibition.
+</RunFigure>
+
+<RunFigure experiment="exp179" file="circuit-3.svg" number="A3" id="circuit-3" alt="Original sender replay; native recorded architecture with retained weight ranges in µS." allowUnavailable={true}>
+  Original sender replay. Weight labels use retained native matrices; arrowheads denote excitation and bars inhibition.
+</RunFigure>
+
+<RunFigure experiment="exp179" file="circuit-4.svg" number="A4" id="circuit-4" alt="Closed C-only endogenous receiver; native recorded architecture with retained weight ranges in µS." allowUnavailable={true}>
+  Closed C-only endogenous receiver. Weight labels use retained native matrices; arrowheads denote excitation and bars inhibition.
+</RunFigure>
+
+<RunFigure experiment="exp179" file="circuit-5.svg" number="A5" id="circuit-5" alt="Closed C-only inhibitory replay; native recorded architecture with retained weight ranges in µS." allowUnavailable={true}>
+  Closed C-only inhibitory replay. Weight labels use retained native matrices; arrowheads denote excitation and bars inhibition.
+</RunFigure>
+
+<RunFigure experiment="exp179" file="circuit-6.svg" number="A6" id="circuit-6" alt="Closed C-only artificial inhibition; native recorded architecture with retained weight ranges in µS." allowUnavailable={true}>
+  Closed C-only artificial inhibition. Weight labels use retained native matrices; arrowheads denote excitation and bars inhibition.
+</RunFigure>
+
+## Recorded parameters
+
+<ParameterTable />

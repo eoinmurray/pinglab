@@ -1,5 +1,34 @@
 # Pinglab Astro publishing
 
+## Welcome and articles
+
+Development opens the dense article browser at `/`; production builds open the
+reader welcome page there. Both views are always available at `/articles` and
+`/welcome`, using shared page components. `/overview` redirects to `/welcome`. The header links to each environment's
+preferred URL and marks the current view. Search includes both views as well as
+Home. To preview the public homepage locally, use the production preview.
+
+## Themes
+
+Set the single site-wide design and colour mode in `theme.config.ts`:
+
+```ts
+export const siteTheme = {
+  design: "retro", // "paper", "retro", "apple-retro", or "slate"
+  mode: "system",       // "light", "dark", or "system"
+};
+```
+
+Paper preserves the original appearance. Retro adds a neutral off-white background,
+monospaced metadata and a muted petrol-blue accent, with matching dark-mode accents.
+Switch `design` between `paper` and `retro` to compare. Apple Retro uses Macintosh-inspired
+monochrome, crisp borders and a narrow rainbow accent. Listings, articles and
+slides use the same configuration. There are no visitor theme controls or saved
+browser overrides. Scientific figure palettes remain unchanged.
+
+Design tokens live in `src/styles/theme.css`, under `:root[data-design="name"]`
+and `:root[data-design="name"][data-theme="dark"]`. Print uses a light palette.
+
 Astro reads simple Pingstore metadata directly in TypeScript. Local rendering
 needs no Python interpreter, R2 access, or storage validation process.
 

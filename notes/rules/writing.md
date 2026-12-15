@@ -22,7 +22,11 @@ or scope justify it. Simulation-backed checks require execution authorization.
 
 ## Reports
 
-1. Keep findings in `report/report.mdx`: a short Abstract and Results, with Methods when useful. Abstract: question, comparison,
+1. Keep findings in `report/report.mdx`. Reports default to articles; set
+   `format: slides` in frontmatter to use the slide deck layout at the same
+   experiment URL. Import `Slide` from
+   `../../../site/src/components/slides/Slide.astro` and wrap each slide's content
+   in `<Slide title="…">…</Slide>`. For articles, use a short Abstract and Results, with Methods when useful. Abstract: question, comparison,
    essential conditions, main numerical finding and scope. Explain each result
    before its figure; captions define panels, symbols, units and measurement windows.
 2. Every report needs `appendix.mdx` with each distinct network diagram and the
@@ -30,7 +34,10 @@ or scope justify it. Simulation-backed checks require execution authorization.
    and derivations before diagrams and parameters. Number method steps, letter
    substantial appendices and give referenced equations stable numbered anchors.
    Include enough procedure to reproduce results; distinguish exact algebra,
-   approximations and closure assumptions. Adapt structure when science needs it.
+   approximations and closure assumptions. Slide reports must explicitly include
+   supporting methods, diagrams, parameter tables and references in slides as
+   needed; the deck does not automatically append companion MDX files. Adapt
+   structure when science needs it.
 3. <a id="report-first-drafts"></a>First drafts include Abstract, Results and
    appendix diagrams/tables. Omit Discussion and
    supporting methods text. Results contain

@@ -2,7 +2,7 @@
 id: "exp038"
 title: "Switching On the Inhibitory Loop"
 created_at: "2026-05-30"
-updated_at: "2026-10-28T20:37:05Z"
+updated_at: "2026-12-15T08:03:14Z"
 description: "Enabling an inhibitory loop after feedforward training reduced excitatory firing but lowered classification accuracy; the experiment does not isolate a benefit of gamma timing."
 collection: ["gamma-gated-sparsity", "experiments"]
 author: "Eoin Murray"
@@ -40,7 +40,7 @@ We asked what happens when reciprocal inhibition is enabled after feedforward tr
 At full loop strength, E rate fell from approximately {rateOff} to {rateOn} Hz, I rate reached {inhibitionOn} Hz, and accuracy fell by {accCost} percentage points. Because both coupling directions varied, lower activity alone does not identify a causal benefit of rhythm ([Fig. 1](#loc-4)).
 
 <PublishedFigure experiment="exp038" file="loop_transfer_compound.png" id="loc-4" alt="Rasters with the loop off and enabled after training, followed by population firing rates and test accuracy across bidirectional loop strengths." >
-  Figure 1: Reanalysed inference observations; no retraining. **(A)** Seed-42 raster with the loop off and **(B)** with the loop fully enabled, for {imageDescription} each shows 200 E neurons (black) and 64 I neurons (red). **(C)** Population rates and **(D)** accuracy on {evalN} test images per seed; curves show means ± sample SD across seeds 42–44.
+  Figure 1: Reanalysed inference observations; no retraining. **(A)** Seed-42 raster with the loop off and **(B)** with the loop fully enabled, for {imageDescription} each shows 200 E neurons (black) and 64 I neurons (red). **(C)** E/I population rates (black/red, left axis) and E-population rhythmicity contrast (cyan triangles, right axis). Rates and **(D)** accuracy use {evalN} test images per seed, showing means ± sample SD across seeds 42–44. Rhythmicity uses the full 1,024 E neurons from a single seed-42 digit-7 image with a paired CPU encoding at all eleven strengths; it has no image or seed replication and no uncertainty bands. This complete diagnostic was regenerated locally; its encoding differs from the historical HPC rasters. The complete 200-ms window includes onset, with no burn-in.
 </PublishedFigure>
 
 <span id="loc-5" />
@@ -72,4 +72,6 @@ We reused networks from the [exp022](/exp022) — [*MNIST*](/exp022) and reanaly
 
    Here $P$ denotes E or I, $N_{P}$ its neuron count, $N_{\text{eval}}$ the number of presentations, $T_{\text{present}}$ their duration in seconds, and $n_{\text{spike} ( b , n )}$ neuron $n$’s spike count during presentation $b$; $r_{P}$ is in hertz. Curves show means and sample standard deviations across the three networks; single-image rasters are illustrative.
 
-4. **Probe input drive.** Auxiliary probes reused seed-42 classifiers trained with and without the loop. Uniform independent Poisson inputs covered 26 rates between 0 and 100 Hz, with 32 trials per rate; a separate trained-loop probe used one test image at ten maximum pixel rates from 0 to approximately 23.08 Hz. These recorded firing curves complement the [exp023](/exp023) — [*Turning the PING Loop On*](/exp023) they are not additional loop-transfer accuracy evaluations.
+4. **Measure retained rhythmicity.** Native SNNLab `rhythmicity_metrics` measures the normalized E-population count autocorrelation using 1-ms bins and lags up to 100 ms. Its lobe–trough contrast is the lobe height minus the first trough depth, divided by their sum, after native three-point smoothing with weights 0.25, 0.5 and 0.25. Undefined extrema remain unavailable. This analysis uses all 1,024 E neurons in one paired CPU seed-42 digit-7 encoding at all eleven strengths, over all 200 ms without burn-in. It is a single-image diagnostic, including onset transients, and does not estimate full-test-set rhythmicity or a gamma-specific frequency.
+
+5. **Probe input drive.** Auxiliary probes reused seed-42 classifiers trained with and without the loop. Uniform independent Poisson inputs covered 26 rates between 0 and 100 Hz, with 32 trials per rate; a separate trained-loop probe used one test image at ten maximum pixel rates from 0 to approximately 23.08 Hz. These recorded firing curves complement the [exp023](/exp023) — [*Turning the PING Loop On*](/exp023) they are not additional loop-transfer accuracy evaluations.
