@@ -98,7 +98,7 @@ SLIDE_PANEL_TITLES = {
         "Loop off raster",
         "Loop on raster",
         "Artificial I raster",
-        "Spectra from F1–F3 (E)",
+        "Spectra from A–C (E)",
         "Input response (E)",
         "Input response (I)",
         "Validation learning",
@@ -264,7 +264,7 @@ def save_figure(fig, stem, formats=None):
     """Every manuscript figure has a vector, print and slide export."""
     stem = Path(stem).with_suffix("")
     slide = stem.name in SLIDE_PANEL_TITLES or stem.name in TWO_BY_TWO_FIGURES
-    if stem.name in TWO_BY_TWO_FIGURES or slide:
+    if slide and not getattr(fig, "_grid_prepared", False):
         fig.set_size_inches(FIGURE_WIDTH_IN, SLIDE_HEIGHT_IN)
     if not getattr(fig, "_grid_prepared", False):
         align_panel_titles(fig, stem.name)
@@ -1106,7 +1106,7 @@ def fig_unified_opening(data, timestep, out_path, *, axes=None, diagram_axes=Non
         ylim=(0, None),
         xlabel="Frequency (Hz)",
         ylabel="Normalised PSD\n(Hz⁻¹)",
-        title="Spectra from F1–F3 (E)",
+        title="Spectra from A–C (E)",
     )
     for inset in insets:
         inset.set_ylim(spectrum.get_ylim())
@@ -1758,7 +1758,7 @@ def _jitter_comparison(rate, accuracy, sweeps):
     handles = []
     for key, label, colour, marker in (
         ("cell_jitter_sweep", "Independent", theme.INK_BLACK, "o"),
-        ("jitter_sweep", "Group", theme.DEEP_RED, "s"),
+        ("jitter_sweep", "Grouped", theme.DEEP_RED, "s"),
     ):
         rows = [row for row in sweeps[key] if row["sigma_ms"] <= 14]
         sigma = [row["sigma_ms"] for row in rows]
@@ -1767,15 +1767,16 @@ def _jitter_comparison(rate, accuracy, sweeps):
             [row["e_rate_hz"]["mean"] for row in rows],
             color=colour,
             marker=marker,
-            ls="-",
+            ls="--",
+            markerfacecolor=colour,
         )
         accuracy.plot(
             sigma,
             [row["acc"]["mean"] for row in rows],
             color=colour,
             marker=marker,
-            ls="--",
-            markerfacecolor="white",
+            ls="-",
+            markerfacecolor=colour,
         )
         handles.append(Line2D([], [], color=colour, marker=marker, ls="", label=label))
     rate.set(
@@ -1789,10 +1790,11 @@ def _jitter_comparison(rate, accuracy, sweeps):
     accuracy.set(ylabel="Test accuracy (%)", ylim=(0, 100), yticks=range(0, 101, 25))
     rate.spines[["top", "right"]].set_visible(False)
     accuracy.spines[["top", "left", "bottom"]].set_visible(False)
-    accuracy.spines["right"].set(visible=True, linestyle="--")
+    rate.spines["left"].set_linestyle("--")
+    accuracy.spines["right"].set(visible=True, linestyle="-")
     handles.extend(
         Line2D([], [], color=theme.INK_BLACK, ls=style, label=label)
-        for style, label in (("-", "E rate"), ("--", "Accuracy"))
+        for style, label in (("-", "Accuracy"), ("--", "E rate"))
     )
     box = rate.get_position()
     rate.set_position((box.x0, box.y0, box.width, box.height * 0.78))
@@ -2108,7 +2110,11 @@ def _draw_stream_example(stream, axes, *, compact=False):
         box = thumbnail_axis.get_position()
         side = min(
             box.height * fig.get_figheight() * (0.9 if compact else 0.5),
-            (stop - start) / total_ms * box.width * fig.get_figwidth() * 0.82,
+            (np.diff(boundaries).min() if compact else stop - start)
+            / total_ms
+            * box.width
+            * fig.get_figwidth()
+            * 0.82,
         )
         (width, height) = (side / fig.get_figwidth(), side / fig.get_figheight())
         center = box.x0 + (start + stop) / 2 / total_ms * box.width
@@ -3669,35 +3675,13 @@ TWO_BY_TWO_FIGURES = tuple(
     name for name in recipe.FIGURES if name.startswith("figure_grid_")
 )
 
-PANEL_DESCRIPTIONS = {
-    "F1": "Excitatory spiking without reciprocal inhibition; inset: spectrum.",
-    "F2": "Excitatory and inhibitory spiking with the reciprocal loop active.",
-    "F3": "Excitatory spikes and private artificial-inhibition events.",
-    "F4": "Per-neuron firing rates under matched sensory input sweeps.",
-    "F13": "Validation accuracy during training; inset: dt during training.",
-    "F7": "Test accuracy and realised E rates across training rate ceilings.",
-    "F8": "E/I firing rates and rhythmicity across reciprocal coupling strengths.",
-    "F11": "Mean-field eigenvalues; insets: amplitude and onset frequency.",
-    "F5": "Cycle participation and rhythmicity across inhibitory decay times.",
-    "F15": "Time–spike costs for first reaching 80% accuracy.",
-    "F16": "Accuracy versus elapsed time; inset: cumulative excitatory spikes.",
-    "F17": "Population spike rates and accuracy with a compensated smaller I pool.",
-    "F18": "Accuracy, rhythmicity and firing rates as frozen loop strength varies.",
-    "F19": "Rhythmicity and E/I rates after training four recurrent conditions.",
-    "F20": "Test accuracy after deleting or inserting transmitted E/I spikes.",
-    "F21": "E rates and accuracy after independent or grouped inhibitory jitter.",
-    "F22": "Readout activity and E/I spikes during an illustrative digit stream.",
-    "F23": "Mean stream-classification accuracy across input rates and durations.",
-}
-
-
-# Width / height of the complete plotting cells before descriptions were added.
+# Width / height of each complete plotting cell.
 # The shorter axes reserve space for circuit diagrams, legends or colour scales.
 GRID_ASPECTS = (2.1502, 1.9947, 2.0529, 1.9881, 1.9944)
-KEY_ABOVE = {"F13", "F7", "F17", "F18", "F19", "F21"}
+KEY_ABOVE = {"F8", "F12", "F14", "F15", "F18", "F19", "F21"}
 
 
-def slide_grid(fig, aspect):
+def slide_grid(fig, aspect, rows=2):
     """Keep the original proportions while reserving physical space for text."""
     width, height = fig.get_size_inches() * 72
     plot_height = 103
@@ -3707,12 +3691,12 @@ def slide_grid(fig, aspect):
     gutter = 96
     margin = (width - 2 * plot_width - gutter) / 2
     return fig.add_gridspec(
-        2,
+        rows,
         2,
         left=margin / width,
         right=1 - margin / width,
         top=1 - top / height,
-        bottom=1 - (top + pitch + plot_height) / height,
+        bottom=1 - (top + (rows - 1) * pitch + plot_height) / height,
         wspace=gutter / plot_width,
         hspace=(pitch - plot_height) / plot_height,
     )
@@ -3808,61 +3792,705 @@ def grid_typography(fig):
             note.set_fontsize(INSET_TEXT_PT if detail else 7.5)
 
 
-def grid_headings(fig, panels, headings):
-    """Use a two-line description and fixed gaps above each plotting cell."""
-    import textwrap
-
-    renderer = fig.canvas.get_renderer()
-    pt = renderer.points_to_pixels(1)
-    for axis, heading in zip(panels, headings, strict=True):
+def grid_panel_labels(fig, panels, number):
+    """Label the figure and its panels in reading order."""
+    offset = 8 / (fig.get_figheight() * 72)
+    first = panels[0].get_subplotspec().get_topmost_subplotspec().get_position(fig)
+    fig.text(
+        first.x0,
+        1 - 8 / (fig.get_figheight() * 72),
+        f"Figure {number}",
+        family="IBM Plex Sans",
+        fontsize=12,
+        weight="bold",
+        color=theme.INK_BLACK,
+        ha="left",
+        va="top",
+        gid="figure-number",
+    )
+    for index, axis in enumerate(panels):
         cell = axis.get_subplotspec().get_topmost_subplotspec().get_position(fig)
-        key = axis.get_gid()
-        desc = fig.text(
+        if axis.get_gid() == "F23":
+            fig.canvas.draw()
+            cell = axis.get_position()
+            key_top = max(
+                key.get_tightbbox(fig.canvas.get_renderer()).y1
+                for key in axis.child_axes
+            )
+            cell = cell.frozen()
+            cell.y1 = max(
+                cell.y1, fig.transFigure.inverted().transform((0, key_top))[1]
+            )
+        fig.text(
             cell.x0,
-            cell.y1 + 8 * pt / fig.bbox.height,
-            textwrap.fill(PANEL_DESCRIPTIONS[key], 42, break_on_hyphens=False),
-            va="bottom",
-            family="IBM Plex Sans",
-            fontsize=8,
-            linespacing=1.1,
-            color=theme.GREY_DARK,
-            gid="panel-description",
-        )
-        y = (desc.get_window_extent(renderer).y1 + 3 * pt) / fig.bbox.height
-        style = dict(
+            cell.y1 + offset,
+            chr(ord("A") + index),
             family="IBM Plex Sans",
             fontsize=PANEL_TITLE_PT,
             weight=PANEL_TITLE_WEIGHT,
+            color=theme.INK_BLACK,
+            ha="left",
             va="bottom",
+            gid="panel-id",
         )
-        tag = fig.text(cell.x0, y, key, color="#526D80", gid="panel-id", **style)
-        left = (
-            cell.x0 + (tag.get_window_extent(renderer).width + 6 * pt) / fig.bbox.width
+
+
+def stack_ceiling_outcomes(axis):
+    """Give accuracy and rate separate left axes over the same ceiling settings."""
+    rate = next(
+        other
+        for other in axis.figure.axes
+        if other is not axis
+        and other.get_shared_x_axes().joined(axis, other)
+        and other.get_ylabel() == "Mean E rate (Hz)"
+    )
+    traces = (list(axis.lines), list(rate.lines))
+    limits = (axis.get_ylim(), rate.get_ylim())
+    ticks = axis.get_xticks()
+    tick_labels = [tick.get_text() for tick in axis.get_xticklabels()]
+    xlim = axis.get_xlim()
+    rate.remove()
+    axis.clear()
+    axis.set_axis_off()
+    outcomes = []
+    for index, (bottom, ylabel, ylim, curves) in enumerate(
+        (
+            (0.60, "Test accuracy (%)", limits[0], traces[0]),
+            (0, "Mean E rate (Hz)", limits[1], traces[1]),
         )
-        fig.text(left, y, heading, gid="panel-heading", **style)
+    ):
+        outcome = axis.inset_axes(
+            [0, bottom, 1, 0.40],
+            gid="ceiling-accuracy" if index == 0 else "ceiling-rate",
+        )
+        if outcomes:
+            outcome.sharex(outcomes[0])
+        for trace in curves:
+            outcome.plot(
+                *trace.get_data(),
+                color=trace.get_color(),
+                marker=trace.get_marker(),
+                linestyle="-",
+                markerfacecolor=trace.get_color(),
+                linewidth=1.2,
+                markersize=3.5,
+            )
+        outcome.set(xlim=xlim, ylim=ylim, ylabel=ylabel, xticks=ticks)
+        outcome.set_xticklabels(tick_labels)
+        outcome.set_yticks([60, 75, 90] if index == 0 else [0, 40, 80])
+        outcome.tick_params(labelsize=8, direction="out", pad=3)
+        if index == 0:
+            outcome.tick_params(axis="x", labelbottom=False)
+        else:
+            outcome.set_xlabel("E-rate ceiling (Hz)", fontsize=8.5, labelpad=4)
+        outcome.yaxis.label.set(fontfamily="IBM Plex Sans", fontsize=8.5)
+        for tick in outcome.get_xticklabels() + outcome.get_yticklabels():
+            tick.set_family("JetBrains Mono")
+        theme.despine(outcome)
+        outcomes.append(outcome)
+    return outcomes
+
+
+def clean_training_figure(fig, axes, decision_numbers):
+    """Share model keys and simplify the narrow efficiency and decision panels."""
+    training, ceiling, pool, frontier, temporal = axes
+    legend = training.get_legend()
+    handles, labels = legend.legend_handles, [t.get_text() for t in legend.get_texts()]
+    training.get_legend().remove()
+    ceiling.get_legend().remove()
+    temporal.get_legend().remove()
+    for axis in (training, ceiling):
+        axis.set_position(axis.get_subplotspec().get_position(fig))
+    stack_ceiling_outcomes(ceiling)
+    pool_legend = pool.get_legend()
+    population_styles = {
+        "E": (theme.INK_BLACK, "o"),
+        "I": (theme.GREY_MID, "^"),
+        "E+I": (theme.GREY_LIGHT, "s"),
+    }
+    for line in [*pool.lines, *pool_legend.legend_handles]:
+        if line.get_label() in population_styles:
+            colour, marker = population_styles[line.get_label()]
+            line.set(
+                color=colour,
+                marker=marker,
+                markerfacecolor=colour,
+                markeredgecolor=colour,
+            )
+    pool.legend(
+        pool_legend.legend_handles,
+        [t.get_text() for t in pool_legend.get_texts()],
+        loc="upper left",
+        bbox_to_anchor=(0, 1.28),
+        ncol=2,
+        frameon=False,
+        fontsize=7.5,
+        borderaxespad=0,
+        handlelength=1,
+        columnspacing=0.8,
+        handletextpad=0.35,
+    )
+    fig.legend(
+        handles,
+        labels,
+        loc="upper center",
+        bbox_to_anchor=(0.52, 1 - 23 / (fig.get_figheight() * 72)),
+        ncol=3,
+        frameon=False,
+        fontsize=7.5,
+        borderaxespad=0,
+    ).set_gid("shared-model-legend")
+    old_keys = [
+        key for key in frontier.child_axes if key.get_gid() == "frontier-colorbar"
+    ]
+    decay_ticks = old_keys[1]._colorbar.get_ticks()
+    decay_labels = [tick.get_text() for tick in old_keys[1].get_yticklabels()]
+    for key in old_keys:
+        key.remove()
+    key = frontier.inset_axes([0.49, 0.87, 0.47, 0.035], gid="frontier-frequency-key")
+    bar = fig.colorbar(
+        frontier.collections[0], cax=key, orientation="horizontal", ticks=[20, 60, 100]
+    )
+    key.set_title("Frequency (Hz)", fontsize=6, pad=3)
+    bar.ax.tick_params(labelsize=5.5, length=1.5, pad=1)
+    decay_key = frontier.inset_axes([0.49, 0.66, 0.47, 0.035], gid="frontier-decay-key")
+    decay_bar = fig.colorbar(
+        frontier.collections[0], cax=decay_key, orientation="horizontal"
+    )
+    decay_bar.set_ticks(decay_ticks, labels=decay_labels)
+    decay_key.set_title("I decay (ms)", fontsize=6, pad=3)
+    decay_bar.ax.tick_params(labelsize=5.5, length=1.5, pad=1)
+    frontier.set_xlabel("Time to 80% (ms)")
+    frontier.set_ylabel("Spikes (×10³)", labelpad=5)
+    frontier.yaxis.set_label_position("left")
+    frontier.tick_params(labelsize=7)
+    pool.set_xticks([1, 16, 256], ["1", "16", "256"])
+    pool.tick_params(axis="x", labelrotation=0)
+    pool.set_ylabel("Spikes/s")
+    gains = next(child for child in pool.child_axes if child.get_gid() == "pool-inset")
+    gains.set_position([0.16, 0.59, 0.238, 0.212])
+    gains.set(xlabel="", ylabel="", xticks=[], yticks=[])
+    gains.minorticks_off()
+    gains.spines[:].set_visible(False)
+    gains.patch.set_alpha(0)
+    for note in list(gains.texts):
+        note.remove()
+    for index, line in enumerate(gains.lines):
+        colour = theme.INK_BLACK if index == 0 else theme.GREY_MID
+        line.set(
+            linewidth=0.6,
+            markersize=1.8,
+            color=colour,
+            markerfacecolor=colour,
+            markeredgecolor=colour,
+        )
+    for x, y, label, colour, ha in (
+        (0.61, 0.58, "I→E", theme.GREY_MID, "left"),
+        (0.05, -0.22, "E→I", theme.INK_BLACK, "left"),
+        (0.035, 0.82, "256×", theme.GREY_MID, "right"),
+        (1.05, 0.05, "1×", theme.INK_BLACK, "left"),
+    ):
+        gains.text(
+            x,
+            y,
+            label,
+            transform=gains.transAxes,
+            ha=ha,
+            va="bottom",
+            color=colour,
+            fontsize=5.5,
+            family="IBM Plex Sans",
+        )
+    cost = next(
+        child for child in temporal.child_axes if child.get_gid() == "decision-inset"
+    )
+    cost.clear()
+    cost.set_axes_locator(None)
+    box = temporal.get_position()
+    cost.set_position(
+        [
+            box.x0 + 0.54 * box.width,
+            box.y0 + 0.18 * box.height,
+            0.44 * box.width,
+            0.48 * box.height,
+        ]
+    )
+    cost.set(
+        xlim=(20, 80),
+        ylim=(900, 2700),
+        xticks=[30, 60],
+        yticks=[1000, 2000],
+        xlabel="Latency (ms)",
+        ylabel="E spikes",
+    )
+    cost.set_yticks([1000, 2000], ["1k", "2k"])
+    for row in decision_numbers["conditions"]:
+        kind = row["kind"]
+        if row["latency_ms"] is None:
+            continue
+        label = {"coba": "Loop off", "ping": "Loop on", "artificial": "Artificial I"}[
+            kind
+        ]
+        colour = MODEL_COLORS[kind]
+        x, y = row["latency_ms"], row["e_spikes_at_threshold"]
+        cost.scatter(x, y, color=colour, marker=MODEL_MARKERS[kind], s=12, zorder=3)
+        dx, dy, ha = (4, -10, "left") if kind == "coba" else (-4, 5, "right")
+        cost.annotate(
+            label,
+            (x, y),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            color=colour,
+            fontsize=5.5,
+            ha=ha,
+            va="bottom",
+            family="IBM Plex Sans",
+        )
+    cost.tick_params(labelsize=5.5, direction="out", length=2, pad=2)
+    for label in (cost.xaxis.label, cost.yaxis.label):
+        label.set(fontsize=6, fontfamily="IBM Plex Sans")
+    cost.xaxis.labelpad = cost.yaxis.labelpad = 2
+    for tick in cost.get_xticklabels() + cost.get_yticklabels():
+        tick.set_family("JetBrains Mono")
+    theme.despine(cost)
+
+
+def clean_stream_figure(fig, panels):
+    """Emphasise the continuous stream and keep the accuracy grid secondary."""
+    from matplotlib.lines import Line2D
+
+    stream, heatmap = panels
+    for axis in fig.axes:
+        if axis.get_gid() != "stream-detail":
+            continue
+        for line in axis.lines:
+            if line.get_gid() == "stream-grid":
+                line.set(color=theme.GREY_LIGHT, linewidth=0.35, alpha=0.45)
+            elif line.get_gid() == "stream-count-other":
+                line.set(color="#888888", linewidth=0.65)
+            elif line.get_gid() == "stream-count-true":
+                line.set(color=theme.DEEP_RED, linewidth=1.2)
+        axis.spines[:].set_visible(False)
+        axis.spines["left"].set(visible=True, linewidth=0.8, edgecolor=theme.INK_BLACK)
+        axis.tick_params(axis="both", which="both", width=0.8)
+        if axis.get_ylabel() == "Softmax":
+            axis.set_ylabel("Count share")
+            axis.spines["left"].set(visible=True, linewidth=0.8)
+            box = axis.get_position()
+            gap = 10 / (fig.get_figheight() * 72)
+            axis.set_position([box.x0, box.y0 + gap, box.width, box.height - gap])
+            for line in axis.lines:
+                if line.get_gid() == "stream-grid":
+                    line.set_ydata([-gap / (box.height - gap), 1])
+                    line.set_clip_on(False)
+            axis.add_line(
+                Line2D(
+                    [0, 0],
+                    [-gap / (box.height - gap), 0],
+                    transform=axis.transAxes,
+                    clip_on=False,
+                    color=theme.INK_BLACK,
+                    linewidth=0.8,
+                    gid="stream-gap-border",
+                )
+            )
+        elif axis.get_xlabel() == "Time (ms)":
+            axis.spines["bottom"].set(visible=True, linewidth=0.8)
+        elif axis.collections:
+            for points in axis.collections:
+                points.set_sizes([0.55])
+                points.set_linewidths([0])
+            axis.yaxis.tick_left()
+            axis.tick_params(axis="y", left=False, pad=4)
+    fig.legend(
+        handles=[
+            Line2D([], [], color=theme.DEEP_RED, lw=1.2, label="True class"),
+            Line2D([], [], color="#888888", lw=0.65, label="Runner-up"),
+        ],
+        loc="upper center",
+        bbox_to_anchor=(0.34, 0.94),
+        ncol=2,
+        frameon=False,
+        prop={"family": "IBM Plex Sans", "size": 7.5},
+    )
+    heatmap.set_box_aspect(1)
+    heatmap.set_anchor("C")
+    heatmap.set_ylabel("Input rate (Hz)")
+    heatmap.tick_params(labelsize=7, length=2, pad=3)
+    heatmap.spines[:].set_visible(False)
+    for note in heatmap.texts:
+        note.set(fontsize=6.5, family="JetBrains Mono")
+    for key in list(heatmap.child_axes):
+        key.remove()
+    key = heatmap.inset_axes([0.10, 1.10, 0.80, 0.045], gid="stream-accuracy-key")
+    bar = fig.colorbar(
+        heatmap.images[0], cax=key, orientation="horizontal", ticks=[0, 50, 100]
+    )
+    bar.set_label("Accuracy (%)", fontsize=7, labelpad=3, family="IBM Plex Sans")
+    bar.ax.xaxis.set_label_position("top")
+    bar.ax.tick_params(labelsize=6.5, length=2, pad=2)
+    bar.outline.set_linewidth(0.5)
+
+
+def neutral_grid_axes(fig):
+    """Use neutral axes; legends identify the measurements and trace styles."""
+    from matplotlib.lines import Line2D
+
+    for axis in fig.findobj(Axes):
+        for spine in axis.spines.values():
+            spine.set(edgecolor=theme.INK_BLACK, linestyle="-")
+        axis.tick_params(axis="both", which="both", colors=theme.INK_BLACK)
+        axis.xaxis.label.set_color(theme.INK_BLACK)
+        axis.yaxis.label.set_color(theme.INK_BLACK)
+        axis.xaxis.get_offset_text().set_color(theme.INK_BLACK)
+        axis.yaxis.get_offset_text().set_color(theme.INK_BLACK)
+        if axis.get_gid() == "amplitude-inset":
+            axis.legend(
+                axis.lines[:2],
+                ["Increasing", "Decreasing"],
+                loc="lower left",
+                bbox_to_anchor=(0, 1.10),
+                ncol=2,
+                frameon=False,
+                handlelength=1.2,
+                borderaxespad=0,
+                borderpad=0,
+                handletextpad=0.3,
+                prop={"family": "IBM Plex Sans", "size": 5},
+            )
+        if axis.get_gid() == "timestep-inset":
+            axis.legend(
+                handles=[
+                    Line2D(
+                        [],
+                        [],
+                        color=theme.INK_BLACK,
+                        ls="--",
+                        marker="s",
+                        markerfacecolor="white",
+                        label="Accuracy",
+                    ),
+                    Line2D(
+                        [],
+                        [],
+                        color=theme.INK_BLACK,
+                        ls="-",
+                        marker="D",
+                        label="E rate",
+                    ),
+                ],
+                loc="lower left",
+                bbox_to_anchor=(0, 1.04),
+                ncol=2,
+                frameon=False,
+                borderpad=0,
+                borderaxespad=0,
+                columnspacing=0.5,
+                handlelength=1,
+                handletextpad=0.3,
+                prop={"family": "IBM Plex Sans", "size": 5.5},
+            )
+
+
+def polish_training_bars(axis):
+    """Align accuracy summaries and strengthen rate-bar outlines and errors."""
+    from matplotlib.colors import to_rgba
+
+    rates = next(
+        other
+        for other in axis.figure.axes
+        if other is not axis and other.get_shared_x_axes().joined(axis, other)
+    )
+    for note in axis.texts:
+        if note.get_gid() == "training-accuracy":
+            note.xy = (note.xy[0], 0.92)
+            note.set_position((0, 0))
+    axis.text(
+        0.5,
+        1.03,
+        "Accuracy (%)",
+        transform=axis.transAxes,
+        ha="center",
+        va="bottom",
+        fontsize=6.5,
+        family="IBM Plex Sans",
+        gid="accuracy-heading",
+    )
+    for index, bar in enumerate(rates.patches):
+        colour = theme.INK_BLACK if index < 4 else theme.DEEP_RED
+        bar.set(edgecolor=to_rgba(colour, 0.85), linewidth=0.9)
+    for container in rates.containers:
+        if not hasattr(container, "errorbar") or container.errorbar is None:
+            continue
+        for caps in container.errorbar.lines[1:]:
+            for item in caps:
+                item.set_alpha(1)
+                item.set_linewidth(0.8)
+
+
+def polish_hopf_pair(axis):
+    """Identify the highlighted eigenvalue pair without a separate accent colour."""
+    from matplotlib.colors import to_rgba
+
+    for points in axis.collections:
+        colours = points.get_edgecolors()
+        if len(colours) and np.allclose(colours[0], to_rgba(theme.ELECTRIC_CYAN)):
+            points.set_edgecolor(theme.INK_BLACK)
+            points.set_sizes([28])
+            points.set_linewidths([0.8])
+            x, y = max(points.get_offsets(), key=lambda point: point[1])
+            axis.annotate(
+                "Hopf pair",
+                (x, y),
+                xytext=(-10, 0),
+                textcoords="offset points",
+                fontsize=6.5,
+                family="IBM Plex Sans",
+                ha="right",
+                va="center",
+            )
+
+
+def polish_axis_typography(axis):
+    for label in (
+        axis.xaxis.label,
+        axis.yaxis.label,
+        axis.title,
+        axis._left_title,
+        axis._right_title,
+    ):
+        label.set_family("IBM Plex Sans")
+    for note in axis.texts:
+        note.set_family("IBM Plex Sans")
+    legend = axis.get_legend()
+    if legend is not None:
+        for note in legend.get_texts():
+            note.set_family("IBM Plex Sans")
+
+
+def polish_grid_style(fig):
+    """Use sans-serif labels and consistent main/inset visual weights."""
+    for axis in fig.findobj(Axes):
+        polish_axis_typography(axis)
+        name = axis.get_gid() or ""
+        if name.startswith("F") and name[1:].isdigit() and name != "F20":
+            for line in axis.lines:
+                line.set(linewidth=1.1, markersize=3)
+        if name in ("F1", "F2", "F3"):
+            for points in axis.collections:
+                points.set_sizes([0.55])
+            for note in axis.texts:
+                if note.get_text() == "I silent":
+                    note.set(
+                        position=(0.98, 1.03),
+                        va="bottom",
+                        fontsize=7,
+                        color=theme.INK_BLACK,
+                    )
+        if name == "F16":
+            axis.collections[0].set_sizes([12])
+            axis.collections[0].set_linewidths([0.6])
+        if name == "F10":
+            polish_hopf_pair(axis)
+        if name == "F19":
+            polish_training_bars(axis)
+    for legend in fig.legends:
+        for note in legend.get_texts():
+            note.set_family("IBM Plex Sans")
+
+
+def center_stream_panels(fig, panels):
+    """Balance complete panel bounds, including the key, labels and colour scale."""
+    from matplotlib.transforms import Bbox
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    pt = renderer.points_to_pixels(1)
+    heading = next(text for text in fig.texts if text.get_gid() == "figure-number")
+    target = (18 * pt + heading.get_window_extent(renderer).y0 - 12 * pt) / 2
+    tags = [text for text in fig.texts if text.get_gid() == "panel-id"]
+    stream_axes = [
+        panels[0],
+        *[axis for axis in fig.axes if axis.get_gid() == "stream-detail"],
+    ]
+    for index, group in enumerate((stream_axes, [panels[1]])):
+        boxes = [axis.get_tightbbox(renderer) for axis in group]
+        boxes.append(tags[index].get_window_extent(renderer))
+        if index == 0:
+            boxes.append(fig.legends[0].get_window_extent(renderer))
+        bounds = Bbox.union([box for box in boxes if box is not None])
+        delta = (target - (bounds.y0 + bounds.y1) / 2) / fig.bbox.height
+        for axis in group:
+            box = axis.get_position()
+            axis.set_position([box.x0, box.y0 + delta, box.width, box.height])
+        x, y = tags[index].get_position()
+        tags[index].set_position((x, y + delta))
+        if index == 0:
+            anchor = (
+                fig.legends[0]
+                .get_bbox_to_anchor()
+                .transformed(fig.transFigure.inverted())
+            )
+            fig.legends[0].set_bbox_to_anchor(
+                anchor.translated(0, delta), transform=fig.transFigure
+            )
+    fig.canvas.draw()
+
+
+def split_input_response(axis):
+    """Separate the three matched conditions on one shared firing-rate scale."""
+    traces = list(axis.lines)
+    limits = axis.get_ylim()
+    axis.clear()
+    axis.set_axis_off()
+    response_axes = []
+    for index, (label, selected) in enumerate(
+        (
+            ("Loop off", traces[:1]),
+            ("Loop on", traces[1:3]),
+            ("Artificial I", traces[3:]),
+        )
+    ):
+        response = axis.inset_axes(
+            [index * 0.365, 0, 0.27, 0.78], gid="input-response-condition"
+        )
+        if response_axes:
+            response.sharey(response_axes[0])
+        for trace in selected:
+            response.plot(
+                *trace.get_data(),
+                color=trace.get_color(),
+                marker="o",
+                linestyle="-",
+                markerfacecolor=trace.get_color(),
+                label="I" if trace.get_linestyle() == "--" else "E",
+            )
+        response.set(
+            xlim=(0, 105), ylim=limits, xticks=[0, 50, 100], yticks=[0, 300, 600, 900]
+        )
+        response.text(
+            0.5,
+            1.17,
+            label,
+            transform=response.transAxes,
+            ha="center",
+            va="bottom",
+            fontsize=7.5,
+        )
+        if index == 0:
+            from matplotlib.lines import Line2D
+
+            response.legend(
+                handles=[
+                    Line2D(
+                        [],
+                        [],
+                        color=colour,
+                        marker="o",
+                        linestyle="-",
+                        label=population,
+                    )
+                    for population, colour in (
+                        ("E", theme.INK_BLACK),
+                        ("I", theme.DEEP_RED),
+                    )
+                ],
+                loc="upper left",
+                frameon=False,
+                fontsize=7.5,
+                handlelength=1,
+                handletextpad=0.3,
+                borderaxespad=0,
+            )
+        theme.despine(response)
+        if index:
+            response.tick_params(axis="y", left=False, labelleft=False)
+            response.spines["left"].set_visible(False)
+        else:
+            response.set_ylabel("Rate (Hz)")
+        if index == 1:
+            response.set_xlabel("Poisson input rate (Hz)")
+        response_axes.append(response)
+    return response_axes
 
 
 def plot_two_by_two(data, output_dir):
-    """Fill each 2×2 grid in row-major order before starting the next."""
+    """Compose grouped figures, numbering plots and insets in reading order."""
     theme.apply()
     figures, panels = [], []
     omitted_slots = (3, 12, 13, 14, 22, 30, 32, 33, 34)
-    overlays = (5, 8, 10, 11, 16, 17, 19, 20, 24, 26, 27, 36)
-    retained = [i for i in range(39) if i not in omitted_slots + overlays]
-    # Swap the training and participation cells, carrying their insets.
-    training_slot, participation_slot = retained.index(6), retained.index(18)
-    retained[training_slot], retained[participation_slot] = (
-        retained[participation_slot],
-        retained[training_slot],
+    numbered_insets = {6: (8,), 9: (10, 11), 15: (17,), 18: (20,)}
+    groups = (
+        (0, 1, 2, 4),
+        (9, None, 18, 15),
+        (6, 7, 25, 21, 23),
+        (28, 29, 31, 35),
+        (37, 38),
     )
-    for start in range(0, len(retained), 4):
-        count = min(4, len(retained) - start)
-        fig = plt.figure(figsize=(FIGURE_WIDTH_IN, SLIDE_HEIGHT_IN))
+    retained = [slot for group in groups for slot in group if slot is not None]
+    numbered_slots = [
+        slot
+        for source_index in retained
+        for slot in (source_index, *numbered_insets.get(source_index, ()))
+    ]
+    for number, group in enumerate(groups):
+        rows = 2
+        height = (
+            160 / 25.4
+            if number == 2
+            else (120 / 25.4 if number == 4 else SLIDE_HEIGHT_IN)
+        )
+        fig = plt.figure(figsize=(FIGURE_WIDTH_IN, height))
         fig.set_gid("two-grid")
-        grid = slide_grid(fig, GRID_ASPECTS[len(figures)])
+        grid = slide_grid(fig, GRID_ASPECTS[number], rows)
+        if number == 2:
+            height_pt = height * 72
+            grid = fig.add_gridspec(
+                2,
+                1000,
+                left=0.10,
+                right=0.94,
+                top=1 - 58 / height_pt,
+                bottom=1 - 380.5 / height_pt,
+                height_ratios=(125, 112.5),
+                hspace=85 / 118.75,
+                wspace=0,
+            )
+        if number == 4:
+            height_pt = height * 72
+            grid = fig.add_gridspec(
+                1,
+                1000,
+                left=0.09,
+                right=0.93,
+                top=1 - 49 / height_pt,
+                bottom=1 - 244 / height_pt,
+                wspace=0,
+            )
         figures.append(fig)
-        cells = [grid[i // 2, i % 2] for i in range(count)]
-        panels.append([fig.add_subplot(cell) for cell in cells])
+        if number == 4:
+            panels.append(
+                [fig.add_subplot(grid[0, :600]), fig.add_subplot(grid[0, 740:])]
+            )
+        elif number == 2:
+            cells = (
+                grid[0, :450],
+                grid[0, 550:],
+                grid[1, :216],
+                grid[1, 380:560],
+                grid[1, 676:],
+            )
+            panels.append([fig.add_subplot(cell) for cell in cells])
+        else:
+            panels.append(
+                [
+                    fig.add_subplot(
+                        grid[0, :] if number == 1 and i == 0 else grid[i // 2, i % 2]
+                    )
+                    for i, slot in enumerate(group)
+                    if slot is not None
+                ]
+            )
     visible_axes = [axis for group in panels for axis in group]
     # The source compositor still draws omitted plots on a disposable canvas.
     omitted = plt.figure()
@@ -3939,42 +4567,33 @@ def plot_two_by_two(data, output_dir):
     all_axes[31].clear()
     plot_perturbation_overlay(data["figure07"], all_axes[31])
     _show_grid_labels(all_axes)
-    titles = [title for group in SLIDE_PANEL_TITLES.values() for title in group]
-    titles[4] = "Input response"
-    titles[6] = "Training"
-    titles[9] = "Coupling maps"
-    titles[18] = "Participation and rhythmicity"
-    titles[23] = "Decision time and spike cost"
-    titles[24] = "Decision spike cost"
-    titles[25] = "Pool size and accuracy"
-    titles[35] = "Inhibitory jitter"
-    titles[31] = "Spike deletion and insertion"
     _style_grid_insets(all_axes)
-    numbered_insets = {6: (8,), 9: (10, 11), 15: (17,), 18: (20,)}
-    original_slots = [
-        slot
-        for source_index in retained
-        for slot in (source_index, *numbered_insets.get(source_index, ()))
-    ]
+    split_input_response(all_axes[4])
     panel_number = 0
     for fig, axes in zip(figures, panels, strict=True):
-        headings = []
         for axis in axes:
             for location in ("left", "center", "right"):
                 axis.set_title("", loc=location)
             source_index = retained[panel_number]
             panel_number += 1
-            title = titles[source_index]
-            label = f"F{original_slots.index(source_index) + 1}"
+            label = f"F{numbered_slots.index(source_index) + 1}"
             axis.set_gid(label)
-            if source_index == 29:
-                title = "Recurrent training"
-            headings.append(title)
         match_grid_geometry(axes)
         standardize_grid_panels(fig, axes)
         standardize_figure(fig)
         grid_typography(fig)
-        grid_headings(fig, axes, headings)
+        cleanup = {
+            figures[2]: lambda fig, axes: clean_training_figure(
+                fig, axes, data["decision_budget"]["numbers"]
+            ),
+            figures[4]: clean_stream_figure,
+        }.get(fig)
+        if cleanup is not None:
+            cleanup(fig, axes)
+        neutral_grid_axes(fig)
+        polish_grid_style(fig)
+        grid_panel_labels(fig, axes, figures.index(fig) + 1)
+    center_stream_panels(figures[4], panels[4])
     for fig, name in zip(figures, TWO_BY_TWO_FIGURES, strict=True):
         fig._grid_prepared = True
         save_figure(fig, output_dir / name)
@@ -4285,6 +4904,14 @@ def _style_loop_and_coupling(all_axes):
     contrast.spines["right"].set_visible(True)
     contrast.spines["right"].set_linestyle("--")
     contrast.set_ylabel("Rhythmicity")
+    participation.legend(
+        [participation.lines[0], contrast.lines[0]],
+        ["Participation (left)", "Rhythmicity (right)"],
+        loc="upper left",
+        bbox_to_anchor=(0, 1.03),
+        ncol=2,
+        frameon=False,
+    )
     participation.set_xscale("linear")
     participation.set_xlim(0, 32)
     participation.set_xticks(range(0, 31, 5))

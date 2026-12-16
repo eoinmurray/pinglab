@@ -577,29 +577,46 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
         }
         number = len(seen) + 1
         collected.update(panels)
-        count = 2 if number == 5 else 4
-        ids = [i for i in range(1, 24) if i not in (6, 9, 10, 12, 14)]
-        start = (number - 1) * 4
-        assert set(panels) == {f"F{i}" for i in ids[start : start + count]}
+        ids = (
+            (1, 2, 3, 4),
+            (5, 8, 10),
+            (12, 14, 15, 16, 17),
+            (18, 19, 20, 21),
+            (22, 23),
+        )[number - 1]
+        count, start = len(ids), 0
+        assert set(panels) == {f"F{i}" for i in ids}
         fig.canvas.draw()
         renderer = fig.canvas.get_renderer()
         pt = renderer.points_to_pixels(1)
         _check_grid_layout(fig, panels, ids, start, count, number, renderer, pt)
+        _check_neutral_axes(fig)
         if number == 1:
             response = collected["F4"]
-            assert response.get_ylabel() == "Per-neuron/channel rate (Hz)"
-            legend = response.get_legend()
-            assert [t.get_text() for t in legend.get_texts()] == [
+            assert not response.axison
+            conditions = response.child_axes
+            assert len(conditions) == 3
+            assert conditions[0].get_ylabel() == "Rate (Hz)"
+            assert [len(ax.lines) for ax in conditions] == [1, 2, 2]
+            assert [ax.texts[0].get_text() for ax in conditions] == [
                 "Loop off",
                 "Loop on",
                 "Artificial I",
+            ]
+            assert all(
+                conditions[0].get_shared_y_axes().joined(conditions[0], ax)
+                for ax in conditions[1:]
+            )
+            assert all(
+                not tick.get_visible()
+                for ax in conditions[1:]
+                for tick in ax.get_yticklabels()
+            )
+            assert [t.get_text() for t in conditions[0].get_legend().get_texts()] == [
                 "E",
                 "I",
             ]
-            assert [h.get_linestyle() for h in legend.legend_handles[-2:]] == [
-                "-",
-                "--",
-            ]
+            assert all(ax.get_legend() is None for ax in conditions[1:])
             dynamics = data["figure03"]["dynamics"]
             expected = [
                 ("coba", "e"),
@@ -608,14 +625,17 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                 ("artificial", "e"),
                 ("artificial", "i"),
             ]
-            for line, (kind, population) in zip(response.lines, expected, strict=True):
+            for line, (kind, population) in zip(
+                [line for ax in conditions for line in ax.lines], expected, strict=True
+            ):
                 assert line.get_color() == (
                     present.theme.DEEP_RED
                     if population == "i"
                     else present.theme.INK_BLACK
                 )
-                assert line.get_marker() == present.MODEL_MARKERS[kind]
-                assert line.get_linestyle() == ("--" if population == "i" else "-")
+                assert line.get_marker() == "o"
+                assert line.get_linestyle() == "-"
+                assert line.get_markerfacecolor() == line.get_color()
                 np.testing.assert_array_equal(
                     line.get_xdata(), dynamics["configuration"]["input_rates_hz"]
                 )
@@ -647,7 +667,47 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                     inset.lines[0].get_ydata(), values["band_normalized_density"][band]
                 )
         elif number == 3:
-            off, on, artificial, connector = collected["F13"].lines
+            assert collected["F12"].get_legend() is None
+            assert collected["F14"].get_legend() is None
+            _check_ceiling_outcomes(collected["F14"], data)
+            assert len(fig.legends) == 1
+            assert len(collected["F16"].child_axes) == 2
+            decay_key = collected["F16"].child_axes[1]
+            assert decay_key.get_title(loc="left") == "I decay (ms)"
+            assert [tick.get_text() for tick in decay_key.get_xticklabels()] == [
+                "30",
+                "12",
+                "6",
+                "3",
+            ]
+            assert collected["F16"].yaxis.get_label_position() == "left"
+            pool = collected["F15"]
+            pool_twin = next(
+                ax
+                for ax in fig.axes
+                if ax is not pool and ax.get_shared_x_axes().joined(pool, ax)
+            )
+            frontier, temporal = collected["F16"], collected["F17"]
+            assert (
+                frontier.yaxis.label.get_window_extent(renderer).x0
+                - pool_twin.get_tightbbox(renderer).x1
+            ) / pt >= 6
+            assert (
+                temporal.yaxis.label.get_window_extent(renderer).x0
+                - frontier.get_tightbbox(renderer).x1
+            ) / pt >= 6
+
+            label_boxes = [
+                ax.yaxis.label.get_window_extent(renderer)
+                for ax in fig.axes
+                if ax.get_ylabel()
+            ]
+            assert all(
+                not box.overlaps(other)
+                for i, box in enumerate(label_boxes)
+                for other in label_boxes[:i]
+            )
+            off, on, artificial, connector = collected["F12"].lines
             for curve in (off, on):
                 assert curve.get_markevery()[-1] == len(curve.get_xdata()) - 1
             assert connector.get_linestyle() == "--"
@@ -656,7 +716,7 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                 [off.get_xydata()[-1], artificial.get_xydata()[0]],
             )
         elif number == 2:
-            maps = collected["F8"].child_axes
+            maps = collected["F5"].child_axes
             assert (
                 maps[0].images[0].get_clim() == maps[1].images[0].get_clim() == (0, 300)
             )
@@ -665,11 +725,11 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                 maps[0].get_shared_y_axes().joined(maps[0], other) for other in maps[1:]
             )
             assert any(
-                ax.get_gid() == "frequency-inset" for ax in collected["F11"].child_axes
+                ax.get_gid() == "frequency-inset" for ax in collected["F10"].child_axes
             )
             (inset,) = [
                 ax
-                for ax in collected["F11"].child_axes
+                for ax in collected["F10"].child_axes
                 if ax.get_gid() == "amplitude-inset"
             ]
             _, _, sweep, _ = present._adapt_exp117_figure2(data["figure02"]["theory"])
@@ -692,7 +752,8 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                 if ax.get_ylabel() == "Test accuracy (%)"
                 and ax.get_shared_x_axes().joined(rate, ax)
             ]
-            assert accuracy.spines["right"].get_linestyle() == "--"
+            assert accuracy.spines["right"].get_linestyle() == "-"
+            assert rate.spines["left"].get_linestyle() == "-"
             assert len(rate.lines) == len(accuracy.lines) == 2
             for index, (key, colour) in enumerate(
                 (
@@ -706,8 +767,8 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                     if r["sigma_ms"] <= 14
                 ]
                 for axis, field, style in (
-                    (rate, "e_rate_hz", "-"),
-                    (accuracy, "acc", "--"),
+                    (rate, "e_rate_hz", "--"),
+                    (accuracy, "acc", "-"),
                 ):
                     line = axis.lines[index]
                     assert line.get_color() == colour
@@ -718,8 +779,37 @@ def test_two_by_two_keeps_panel_ids_and_matches_raster_spectra(monkeypatch, tmp_
                     np.testing.assert_array_equal(
                         line.get_ydata(), [r[field]["mean"] for r in rows]
                     )
-                assert accuracy.lines[index].get_markerfacecolor() == "white"
+                assert rate.lines[index].get_markerfacecolor() == colour
+                assert accuracy.lines[index].get_markerfacecolor() == colour
             assert not collected["F22"].axison
+            assert collected["F22"].bbox.width > 2 * collected["F23"].bbox.width
+            _check_stream_panel_centering(fig, collected, renderer, pt)
+            stream_axes = [
+                axis
+                for axis in fig.axes
+                if axis.get_gid() == "stream-detail"
+                and axis.get_subplotspec() is not None
+            ]
+            assert len(stream_axes) == 3
+            evidence = next(
+                axis for axis in stream_axes if axis.get_ylabel() == "Count share"
+            )
+            raster = next(axis for axis in stream_axes if axis.collections)
+            assert (evidence.bbox.y0 - raster.bbox.y1) / pt == pytest.approx(10)
+            _check_stream_visual_hierarchy(evidence, raster, data, fig)
+
+            assert all(axis.spines["left"].get_visible() for axis in stream_axes)
+            assert all(
+                axis.spines["left"].get_linewidth() == 0.8 for axis in stream_axes
+            )
+
+            assert [text.get_text() for text in fig.legends[0].get_texts()] == [
+                "True class",
+                "Runner-up",
+            ]
+            assert collected["F23"].child_axes[0]._colorbar.orientation == "horizontal"
+            assert collected["F23"].child_axes[0].bbox.y0 > collected["F23"].bbox.y1
+
             image = collected["F23"].images[0]
             assert image.to_rgba(100)[0] < image.to_rgba(0)[0]
             np.testing.assert_array_equal(
@@ -790,8 +880,13 @@ def _check_training_and_perturbation(collected, data, pt, present):
         label = overlay.texts[index].get_window_extent(
             overlay.figure.canvas.get_renderer()
         )
-        assert (label.y0 - top) / pt == pytest.approx(3)
+        assert (label.y0 - top) / pt >= 3
         assert label.y1 < overlay.get_legend().get_window_extent().y0
+    accuracy_labels = [
+        note for note in overlay.texts if note.get_gid() == "training-accuracy"
+    ]
+    assert len({round(note.get_window_extent().y0, 5) for note in accuracy_labels}) == 1
+    assert any(note.get_text() == "Accuracy (%)" for note in overlay.texts)
     assert overlay.get_legend().get_window_extent().y0 > overlay.bbox.y1
     np.testing.assert_array_equal(
         collected["F20"].lines[0].get_ydata(),
@@ -827,20 +922,43 @@ def _check_loop_and_decision(fig, collected, data, present):
     assert upper.get_legend().get_window_extent(renderer).y0 > upper.bbox.y1
     (inset,) = [
         ax
-        for ax in collected["F5"].child_axes
+        for ax in collected["F8"].child_axes
         if ax.get_gid() == "cycle-fractions-inset"
     ]
     taus, fractions = present.cycle_fraction_matrix(data["figure06"]["cycles"])
     for index, line in enumerate(inset.lines):
         np.testing.assert_array_equal(line.get_xdata(), taus)
         np.testing.assert_allclose(line.get_ydata(), 100 * fractions[:, index])
-    main = collected["F16"]
+    main = collected["F17"]
     (cost,) = main.child_axes
     assert cost.get_gid() == "decision-inset"
     assert cost.get_legend() is None
-    assert cost.get_xlabel() == "E spikes/image"
-    (gains,) = collected["F17"].child_axes
-    assert gains.get_ylabel() == "Gain (×)"
+    assert cost.get_xlabel() == "Latency (ms)"
+    assert cost.get_ylabel() == "E spikes"
+    assert [tick.get_text() for tick in cost.get_yticklabels()] == ["1k", "2k"]
+    assert all(
+        not cost.yaxis.label.get_window_extent(renderer).overlaps(
+            note.get_window_extent(renderer)
+        )
+        for note in main.texts
+    )
+    (gains,) = collected["F15"].child_axes
+    styles = [
+        (present.theme.INK_BLACK, "o"),
+        (present.theme.GREY_MID, "^"),
+        (present.theme.GREY_LIGHT, "s"),
+    ]
+    for line, (colour, marker) in zip(collected["F15"].lines, styles, strict=True):
+        assert line.get_color() == colour
+        assert line.get_marker() == marker
+    assert [line.get_color() for line in gains.lines] == [
+        present.theme.INK_BLACK,
+        present.theme.GREY_MID,
+    ]
+    assert gains.get_ylabel() == ""
+    assert not gains.get_xticks().size and not gains.get_yticks().size
+    assert not any(spine.get_visible() for spine in gains.spines.values())
+    assert [text.get_text() for text in gains.texts] == ["I→E", "E→I", "256×", "1×"]
     assert gains.get_xscale() == gains.get_yscale() == "log"
     from matplotlib.text import Text
 
@@ -852,7 +970,8 @@ def _check_loop_and_decision(fig, collected, data, present):
             for i, box in enumerate(boxes)
             for other in boxes[:i]
         )
-    assert [t.get_text() for t in main.get_legend().get_texts()] == [
+    assert main.get_legend() is None
+    assert [t.get_text() for t in main.figure.legends[0].get_texts()] == [
         "Loop off",
         "Loop on",
         "Artificial I",
@@ -861,20 +980,15 @@ def _check_loop_and_decision(fig, collected, data, present):
     assert [t.get_text() for t in main.texts] == [
         f"{r['latency_ms']:g} ms" for r in rows
     ]
-    assert [t.get_text() for t in cost.texts] == [
-        f"{r['e_spikes_at_threshold']:,.0f}" for r in rows
-    ]
+    assert [t.get_text() for t in cost.texts] == ["Loop off", "Loop on", "Artificial I"]
     assert len(main.collections) == len(cost.collections) == 3
-    curves = data["decision_budget"]["curves"]
-    for i, kind in enumerate(("coba", "ping", "artificial")):
+    assert not cost.lines
+    for point, row in zip(cost.collections, rows, strict=True):
         np.testing.assert_array_equal(
-            cost.lines[i].get_xdata(), curves[kind + "_e_spikes"]
-        )
-        np.testing.assert_array_equal(
-            cost.lines[i].get_ydata(), main.lines[i].get_ydata()
+            point.get_offsets(), [[row["latency_ms"], row["e_spikes_at_threshold"]]]
         )
     np.testing.assert_array_equal(
-        collected["F5"].lines[0].get_ydata(),
+        collected["F8"].lines[0].get_ydata(),
         [
             r["participation_e_pct"]
             for r in data["decay_tradeoff"]["dynamics"]["summaries"]
@@ -882,50 +996,224 @@ def _check_loop_and_decision(fig, collected, data, present):
     )
 
 
+def _check_ceiling_outcomes(ceiling, data):
+    assert not ceiling.axison
+    accuracy, rate = ceiling.child_axes
+    assert accuracy.get_ylabel() == "Test accuracy (%)"
+    assert rate.get_ylabel() == "Mean E rate (Hz)"
+    assert accuracy.get_shared_x_axes().joined(accuracy, rate)
+    assert accuracy.get_position().y0 > rate.get_position().y1
+    assert not accuracy.get_xticklabels()
+    assert [tick.get_text() for tick in rate.get_xticklabels()] == [
+        "1",
+        "2.5",
+        "5",
+        "10",
+        "25",
+        "None",
+    ]
+    for outcome in (accuracy, rate):
+        assert outcome.yaxis.get_label_position() == "left"
+        assert len(outcome.lines) == 3
+        assert all(line.get_linestyle() == "-" for line in outcome.lines)
+    cases = data["figure03"]["artificial"]["frontier"]
+    ordered = sorted(
+        (row for row in cases if row["target_hz"] is not None),
+        key=lambda row: row["target_hz"],
+    )
+    ordered += [row for row in cases if row["target_hz"] is None]
+    for index, kind in enumerate(("coba", "ping", "artificial")):
+        points = [
+            row["test"] if kind == "artificial" else row["controls"][kind]
+            for row in ordered
+        ]
+        np.testing.assert_array_equal(
+            accuracy.lines[index].get_ydata(),
+            [point["accuracy_pct"] for point in points],
+        )
+        np.testing.assert_array_equal(
+            rate.lines[index].get_ydata(),
+            [point["e_rate_hz"] for point in points],
+        )
+
+
 def _check_grid_layout(fig, panels, ids, start, count, number, renderer, pt):
     tags = [t for t in fig.texts if t.get_gid() == "panel-id"]
     headings = [t for t in fig.texts if t.get_gid() == "panel-heading"]
     descriptions = [t for t in fig.texts if t.get_gid() == "panel-description"]
-    assert [tag.get_text() for tag in tags] == [
-        f"F{i}" for i in ids[start : start + count]
-    ]
-    for tag, heading, desc in zip(tags, headings, descriptions, strict=True):
-        name = tag.get_text()
+    assert [tag.get_text() for tag in tags] == [chr(ord("A") + i) for i in range(count)]
+    (figure_number,) = [t for t in fig.texts if t.get_gid() == "figure-number"]
+    assert figure_number.get_text() == f"Figure {number}"
+    number_box = figure_number.get_window_extent(renderer)
+    assert fig.bbox.contains(number_box.x0, number_box.y0)
+    assert fig.bbox.contains(number_box.x1, number_box.y1)
+    assert all(not number_box.overlaps(t.get_window_extent(renderer)) for t in tags)
+    assert not headings
+    assert not descriptions
+    from experiments import theme
+
+    for index, tag in enumerate(tags):
+        name = f"F{ids[start + index]}"
         axis = panels[name]
-        assert heading.get_fontsize() == 11 and heading.get_weight() == "bold"
-        assert desc.get_fontsize() == 8
-        assert heading.get_family() == ["IBM Plex Sans"]
-        assert tag.get_color() != heading.get_color()
-        assert len(desc.get_text().splitlines()) == 2
+        assert tag.get_fontsize() == 11 and tag.get_weight() == "bold"
+        assert tag.get_family() == ["IBM Plex Sans"]
+        assert tag.get_color() == theme.INK_BLACK
         cell = axis.get_subplotspec().get_topmost_subplotspec()
-        bounds = cell.get_position(fig).transformed(fig.transFigure)
-        assert (desc.get_window_extent(renderer).y0 - bounds.y1) / pt == pytest.approx(
-            8
-        )
-        assert (
-            heading.get_window_extent(renderer).y0 - desc.get_window_extent(renderer).y1
-        ) / pt == pytest.approx(3)
-        assert desc.get_window_extent(renderer).x1 <= bounds.x1
+        bounds = (
+            axis.get_position() if number == 5 else cell.get_position(fig)
+        ).transformed(fig.transFigure)
+        if number == 5 and index == 1:
+            bounds.y1 = max(bounds.y1, axis.child_axes[0].get_tightbbox(renderer).y1)
+        label_box = tag.get_window_extent(renderer)
+        assert label_box.x0 == pytest.approx(bounds.x0)
+        assert (label_box.y0 - bounds.y1) / pt == pytest.approx(8)
+        assert fig.bbox.contains(label_box.x0, label_box.y0)
+        assert fig.bbox.contains(label_box.x1, label_box.y1)
+        legend = axis.get_legend()
+        if legend is not None:
+            assert not label_box.overlaps(legend.get_window_extent(renderer))
         # Ratios measured on the final export before panel descriptions.
         expected = (2.150, 1.995, 2.053, 1.988, 1.994)[number - 1]
-        if name in ("F1", "F2", "F3"):
+        if number == 2 and name == "F5":
+            expected = 2 * expected + 96 / 103
+        elif name in ("F1", "F2", "F3"):
             expected = 3.215
-        elif name in ("F13", "F7", "F17", "F19", "F21"):
+        elif name in ("F8", "F12", "F14", "F15", "F19", "F21"):
             expected /= 0.78
         elif name == "F18":
             expected /= 0.78 * 0.435
+        if number == 5:
+            expected = fig.get_figwidth() * 72 * 0.84 * 0.60 / 195 if index == 0 else 1
+        if number == 3:
+            widths = (0.45, 0.45, 0.24, 0.20, 0.36)
+            expected = fig.get_figwidth() * 72 * 0.84 * widths[index] / 125
+            if name == "F15":
+                expected /= 0.78
         assert axis.bbox.width / axis.bbox.height == pytest.approx(expected, abs=0.003)
         if cell.rowspan.start:
-            above = panels[tags[cell.colspan.start].get_text()]
-            gap = (
-                above.get_tightbbox(renderer).y0
-                - heading.get_window_extent(renderer).y1
-            )
-            assert gap / pt >= 18
+            above = [
+                candidate
+                for candidate in panels.values()
+                if candidate.get_subplotspec().get_topmost_subplotspec().rowspan.start
+                == cell.rowspan.start - 1
+                and candidate.get_subplotspec().get_topmost_subplotspec().colspan.start
+                == cell.colspan.start
+            ]
+            if above:
+                gap = (
+                    above[0].get_tightbbox(renderer).y0
+                    - tag.get_window_extent(renderer).y1
+                )
+                assert gap / pt >= 18
         if axis.get_legend() is not None:
             assert all(t.get_fontsize() == 7.5 for t in axis.get_legend().get_texts())
     for i in range(count):
-        axis = panels[f"F{ids[start + i]}"]
-        cell = axis.get_subplotspec().get_topmost_subplotspec()
-        assert (cell.rowspan.start, cell.colspan.start) == divmod(i, 2)
-        assert len(cell.colspan) == len(cell.rowspan) == 1
+        _check_panel_cell_geometry(panels[f"F{ids[start + i]}"], number, i)
+
+
+def _check_neutral_axes(fig):
+    from experiments import theme
+    from matplotlib.axes import Axes
+    from matplotlib.colors import to_rgba
+
+    for axis in fig.findobj(Axes):
+        for spine in axis.spines.values():
+            assert spine.get_linestyle() == "-"
+            assert spine.get_edgecolor() == to_rgba(theme.INK_BLACK)
+        assert axis.xaxis.label.get_family() == ["IBM Plex Sans"]
+        assert axis.yaxis.label.get_family() == ["IBM Plex Sans"]
+        assert to_rgba(axis.xaxis.label.get_color()) == to_rgba(theme.INK_BLACK)
+        assert to_rgba(axis.yaxis.label.get_color()) == to_rgba(theme.INK_BLACK)
+        for tick in axis.get_xticklabels() + axis.get_yticklabels():
+            assert to_rgba(tick.get_color()) == to_rgba(theme.INK_BLACK)
+
+
+def _check_stream_visual_hierarchy(evidence, raster, data, fig):
+    from experiments import theme
+
+    styles = {
+        "stream-count-true": (theme.DEEP_RED, 1.2),
+        "stream-count-other": ("#888888", 0.65),
+    }
+    for trace in evidence.lines:
+        if trace.get_gid() in styles:
+            colour, width = styles[trace.get_gid()]
+            assert trace.get_color() == colour
+            assert trace.get_linewidth() == width
+    for points in raster.collections:
+        np.testing.assert_array_equal(points.get_sizes(), [0.55])
+    thumbnails = [
+        axis.images[0]
+        for axis in fig.axes
+        if axis.get_gid() == "stream-detail" and axis.images
+    ]
+    rates = np.asarray(
+        [condition[1] for condition in data["figure10"]["stream"]["conditions"]]
+    )
+    widths = [image.axes.bbox.width for image in thumbnails]
+    heights = [image.axes.bbox.height for image in thumbnails]
+    np.testing.assert_allclose(widths, widths[0])
+    np.testing.assert_allclose(heights, widths)
+    stream = data["figure10"]["stream"]
+    boundaries = np.asarray(stream["boundaries"]) * stream["dt_ms"]
+    centres = [
+        raster.transData.transform(((start + stop) / 2, 0))[0]
+        for start, stop in zip(boundaries[:-1], boundaries[1:], strict=True)
+    ]
+    np.testing.assert_allclose(
+        [image.axes.bbox.x0 + image.axes.bbox.width / 2 for image in thumbnails],
+        centres,
+    )
+    alphas = np.asarray([image.get_alpha() for image in thumbnails])
+    assert np.all(np.diff(alphas[np.argsort(rates)]) >= 0)
+    assert alphas.min() < alphas.max()
+
+
+def _check_stream_panel_centering(fig, panels, renderer, pt):
+    from matplotlib.transforms import Bbox
+
+    heading = next(text for text in fig.texts if text.get_gid() == "figure-number")
+    top = heading.get_window_extent(renderer).y0 - 12 * pt
+    bottom = 18 * pt
+    tags = [text for text in fig.texts if text.get_gid() == "panel-id"]
+    stream_axes = [
+        axis for axis in fig.axes if axis.get_gid() in ("F22", "stream-detail")
+    ]
+    boxes_a = [axis.get_tightbbox(renderer) for axis in stream_axes]
+    boxes_a += [
+        tags[0].get_window_extent(renderer),
+        fig.legends[0].get_window_extent(renderer),
+    ]
+    boxes_b = [
+        panels["F23"].get_tightbbox(renderer),
+        tags[1].get_window_extent(renderer),
+    ]
+    for boxes in (boxes_a, boxes_b):
+        bounds = Bbox.union([box for box in boxes if box is not None])
+        assert (top - bounds.y1) == pytest.approx(bounds.y0 - bottom, abs=1)
+
+
+def _check_panel_cell_geometry(axis, number, i):
+    cell = axis.get_subplotspec().get_topmost_subplotspec()
+    if number == 5:
+        assert cell.rowspan.start == 0
+        assert (cell.colspan.start, len(cell.colspan)) == ((0, 600), (740, 260))[i]
+        return
+    if number == 3:
+        row, left, width = (
+            (0, 0, 450),
+            (0, 550, 450),
+            (1, 0, 216),
+            (1, 380, 180),
+            (1, 676, 324),
+        )[i]
+        assert (cell.rowspan.start, cell.colspan.start, len(cell.colspan)) == (
+            row,
+            left,
+            width,
+        )
+    else:
+        position = (0, 2, 3)[i] if number == 2 else i
+        assert (cell.rowspan.start, cell.colspan.start) == divmod(position, 2)
+        assert len(cell.colspan) == (2 if number == 2 and i == 0 else 1)
+    assert len(cell.rowspan) == 1
