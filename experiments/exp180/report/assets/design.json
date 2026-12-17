@@ -1,0 +1,40 @@
+{
+  "name": "scientific-editorial-v3",
+  "colors": {
+    "paper": "#ffffff",
+    "ink": "#20201e",
+    "muted": "#50504c",
+    "rule": "#d9d9d5",
+    "red": "#a52d40",
+    "blue": "#285c91"
+  },
+  "fonts": {
+    "heading": "CMU Serif",
+    "body": "CMU Serif",
+    "plot": "IBM Plex Sans",
+    "ui": "IBM Plex Sans",
+    "mono": "JetBrains Mono"
+  },
+  "spacing": [
+    4,
+    8,
+    16,
+    24,
+    32,
+    48,
+    64
+  ],
+  "figures": {
+    "article": {
+      "width_inches": 7.2,
+      "height_inches": 4.96,
+      "font_pt": 10
+    },
+    "slides": {
+      "width_inches": 9,
+      "height_inches": 6.2,
+      "font_pt": 18
+    }
+  },
+  "system_version": "3.3.1"
+}

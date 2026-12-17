@@ -1,0 +1,42 @@
+{
+  "schema": "pinglab.report-evidence/v1",
+  "kind": "experiment",
+  "experiment": "exp184",
+  "analysis_run": "exp184/live/analyse",
+  "compute_runs": {
+    "compute": "exp184/live/compute"
+  },
+  "fingerprints": {
+    "compute": "8b276800ad5fe7db8d74e9e16338bfb1e720446783b05279608f556bc1e28480",
+    "analyse": "811ad9583c72b93200c466a7790d5e6b90dd8e47846e1bafc4ff14a03644d1cd"
+  },
+  "source_analyses": {
+    "exp023": "exp023-r024-analyse",
+    "exp025": "exp025-r20261214174120563963934068-analyse",
+    "exp037": "exp037-r022-analyse",
+    "exp038": "exp038-r20261215080239691089521379-analyse",
+    "exp041": "exp041-r002-analyse",
+    "exp042": "exp042-r008-analyse",
+    "exp044": "exp044-r011-analyse",
+    "exp046": "exp046-r007-analyse",
+    "exp049": "exp049-r023-analyse",
+    "exp054": "exp054-r016-analyse",
+    "exp082": "exp082-r032-analyse",
+    "exp117": "exp117-r024-analyse",
+    "exp171": "exp171-r20261215154654562326508287-analyse"
+  },
+  "upstream_compute_runs": [
+    "exp023-r023-compute",
+    "exp025-r015-compute",
+    "exp037-r021-compute",
+    "exp038-r012-compute",
+    "exp038-r20261215080211864480445987-compute",
+    "exp042-r007-compute",
+    "exp044-r010-compute",
+    "exp049-r022-compute",
+    "exp054-r015-compute",
+    "exp082-r031-compute",
+    "exp117-r023-compute",
+    "exp171-r20261215154634883212413978-compute"
+  ]
+}

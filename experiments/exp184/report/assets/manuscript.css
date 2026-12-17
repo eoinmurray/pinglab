@@ -1,0 +1,26 @@
+.article-toc ol+h2{margin-top:14px}
+.article-toc div+div a{grid-template-columns:4.2em 1fr}
+.article-body h2{margin-top:1.6em}
+.article-body p,.article-body li{overflow-wrap:anywhere}
+.article-body tr{break-inside:avoid}
+.article-body .text-table{overflow-wrap:anywhere}
+#training-groups th:nth-child(2){width:14%}
+#solver th:first-child{width:26%}
+.design-note{display:block;font-size:.94em;margin-top:.5em}
+@media screen and (min-width:701px){
+  .article-body #eq-17{font-size:.87em}
+}
+@media screen and (max-width:700px){
+  .article-body figure{position:relative}
+  .figure-visual a::after{content:"View full size ↗";position:absolute;top:0;right:0;color:var(--blue);font:12px/1.5 var(--font-ui),sans-serif}
+  .article-header h1{font-size:1.75rem;text-wrap:balance}
+}
+@media print{
+  #training-groups{break-before:page}
+  #training-groups :is(th,td){padding:3px 6px}
+  .article-body>p,.article-body>h3,.article-body>ol{max-width:145mm;margin-left:auto;margin-right:auto}
+  .article-body .table-wrap,table,.article-body figure{break-inside:auto;overflow:visible}
+  .figure-visual,.figure-number{break-after:avoid}
+  .article-body .figure-visual img{max-height:155mm;object-fit:contain}
+  .article-body .equation{font-size:8.5pt;overflow:visible}
+}

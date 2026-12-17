@@ -1,0 +1,3 @@
+/* The figure numbers are part of the artwork. */
+.slide .central-figure{width:1280px;grid-template-rows:minmax(0,1fr);gap:0}
+@media print{.slide .central-figure{width:100%;height:166mm}}

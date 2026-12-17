@@ -1,0 +1,31 @@
+schema_version: 1
+
+publishing:
+  title: Pinglab
+  description: Scientific articles and presentations from Pinglab.
+  output_dir: .publication
+  base_path: /
+  custom_domain: pinglab.eoinmurray.info
+  preview_port: 3000
+
+reports:
+  - id: exp180
+    path: experiments/exp180/report
+    title: Inhibition in spiking classifiers
+    date: "2026-12"
+    format: slides
+    publish: true
+  - id: exp183
+    path: experiments/exp183/report
+    title: Entrainment in PING networks
+    description: How two neural circuits with different rhythms fall into step.
+    format: slides
+    date: 2026-12-16
+    publish: true
+  - id: exp184
+    path: experiments/exp184/report
+    title: Manuscript
+    description: A manuscript scaffold connecting PING circuit dynamics, low-rate task performance, cycle participation, perturbation sensitivity and continuous-stream classification.
+    format: article
+    date: 2026-12-15
+    publish: true

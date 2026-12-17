@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from experiments.exp171 import recipe
+from experiments.exp171.code import recipe
 
 
 @pytest.mark.parametrize("target", recipe.RATE_TARGETS_HZ)
@@ -17,9 +17,9 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
     from pingstore import core
     from pingstore.library import file_sha256, source_run, stage_run
 
-    from experiments.exp022 import analyse as source_analysis
-    from experiments.exp171 import analyse as analysis
-    from experiments.exp171 import compute as training
+    from experiments.exp022.code import analyse as source_analysis
+    from experiments.exp171.code import analyse as analysis
+    from experiments.exp171.code import compute as training
 
     monkeypatch.setattr(source_analysis, "REPO", tmp_path)
     monkeypatch.setattr(training, "ROOT", tmp_path)
@@ -92,7 +92,7 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
             }
         (bank.export / "unused-recording.npz").write_bytes(b"unused")
         bank.details["bank_reuse"] = {"diagnostic_provenance": provenance}
-    original = source_run(tmp_path / ".pingstore", bank.run_id)
+    original = source_run(tmp_path / "experiments", bank.run_id)
     cfg.update(source_run=bank.run_id, source_digest="historical-scientific-provenance")
     _, expected = training.load_source(cfg)
 
@@ -106,7 +106,7 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
 
     expected_controls = analysis.source_controls(computed(original.reference))
     identity = source_analysis.export_finetuning(bank.run_id, cells)
-    compact = source_run(tmp_path / ".pingstore", identity)
+    compact = source_run(tmp_path / "experiments", identity)
     assert compact.details["inputs"]["bank"] == original.reference
     assert not (compact.export / "unused-recording.npz").exists()
     cfg.update(source_run=identity, source_digest="historical-scientific-provenance")
