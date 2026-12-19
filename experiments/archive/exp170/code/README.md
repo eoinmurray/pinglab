@@ -20,25 +20,42 @@ fluctuations, so this single-image COBA/PING comparison does not isolate gamma.
 Expected retention remains below 40 MB. Historical fixed-count runs retain their
 original generator and validation semantics.
 
-## Run
+The exp169 control is absent locally. The consolidated
+`exp170-r014-compute` record supplies its source ID, digest, control rate and
+checkpoint metadata. The exp022 bank supplies both recordings and the weights.
+The article preserves the historical fixed-count trial. The current compute
+recipe uses Poisson input and must be interpreted separately.
+
+## Archived article
+
+Open [the article](../report/index.html) directly. To restore its figures from
+verified local evidence, run `uv run python experiments/archive/exp170/report/figures.py`.
+The [manifest](../report/assets/evidence.json) pins the publication archive and
+the original figure export. Missing inputs stop restoration.
+
+## New results
+
+Scientific stages replace `data/live/compute` and `data/live/analyse`. A new compute invalidates its prior analysis.
+Plot previews go to `.build/figures/exp170/` and leave the article unchanged.
 
 From the repository root, run these stages in order.
 Compute runs simulations and requires explicit authorisation.
 
 ```sh
-uv run python experiments/exp170/code/compute.py
-uv run python experiments/exp170/code/compute.py --record-traces COMPUTE_ID
-uv run python experiments/exp170/code/analyse.py --source COMPUTE_ID
-uv run python experiments/exp170/code/present.py --source ANALYSE_ID --traces TRACE_COMPUTE_ID
+uv run python experiments/archive/exp170/code/compute.py
+uv run python -c 'from pathlib import Path; import shutil; d=Path("experiments/archive/exp170/data"); shutil.copytree(d/"live", d/"archive"/"control")'
+uv run python experiments/archive/exp170/code/compute.py --record-traces exp170/archive/control/compute
+uv run python -c 'from pathlib import Path; import shutil; d=Path("experiments/archive/exp170/data"); shutil.copytree(d/"live", d/"archive"/"traces")'
+uv run python experiments/archive/exp170/code/analyse.py --source exp170/archive/control/compute
+uv run python experiments/archive/exp170/code/custom/plots.py --source exp170/live/analyse --traces exp170/archive/traces/compute
 ```
 
-Replace `COMPUTE_ID` with the first compute run ID, `TRACE_COMPUTE_ID` with
-the trace replay run ID, and `ANALYSE_ID` with the analysis run ID.
+Use fresh archive names each time. Historical replay requires the original control and bank inputs.
 
 To run automated checks:
 
 ```sh
-uv run pytest experiments/exp170/code/test.py -q
+uv run pytest experiments/archive/exp170/code/test.py -q
 ```
 
 ## Folder guide
@@ -46,7 +63,7 @@ uv run pytest experiments/exp170/code/test.py -q
 1. `recipe.py` — configuration and model definition.
 2. `compute.py` — run simulations and save evidence.
 3. `analyse.py` — calculate measurements from saved evidence.
-4. `present.py` — generate figures and report assets.
+4. `custom/plots.py` — preview new figures from an explicit analysis.
 5. `custom/` — experiment-specific models, helpers and execution tools.
-6. `../report/` — report, appendix and supporting components.
+6. `../report/` — Demolab Article, evidence manifest and figure restoration.
 7. `test.py` — automated checks.

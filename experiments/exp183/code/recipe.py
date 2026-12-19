@@ -132,7 +132,9 @@ def phase_configuration(*, trained=True):
     )
 
 
-TR02_PATH = "exp022/data/exp022-r039-compute/export/ping__off__seed42/weights_final.pth"
+TR02_PATH = (
+    "exp022/data/archive/consolidated/compute/ping__off__seed42/weights_final.pth"
+)
 TR02_SHA = "de553afe678c7a92ae04f98e1b903bc00ddfb3819ee421541f85411df94f3291"
 
 

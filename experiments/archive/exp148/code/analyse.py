@@ -6,21 +6,52 @@ Run analyse.py --source COMPUTE_ID. Validate immutable weights, then save window
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
+import os
+import shutil
 
 import numpy as np
-from experiments.exp148.code import recipe
-from experiments.exp148.code.recipe import windows
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
 from scipy.signal import find_peaks
 from snnlab import analysis
 
+from experiments.archive.exp148.code import recipe
+from experiments.archive.exp148.code.recipe import windows
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
+
+
+def preserve_inputs(target_dir, stage_inputs, recording_input):
+    """Keep local source files that this replacement would displace."""
+    for input_record in stage_inputs.values():
+        if (
+            input_record is not recording_input
+            and input_record.directory.parent == target_dir
+        ):
+            archive = (
+                target_dir.parent
+                / "archive"
+                / ("upstream-" + input_record.run_id.split("-")[1])
+            )
+            if not archive.exists():
+                with replacement(archive) as copy:
+                    shutil.copytree(target_dir, copy, dirs_exist_ok=True)
+            if (
+                load_json(archive / input_record.directory.name / "run.json")
+                != input_record.record
+            ):
+                raise ValueError("Conflicting upstream archive")
+
 
 def analyse(*, source, mean_field=None, run_id=None):
-    computed = source_run(
+    computed = selected_input(
         REPO / "experiments", source, experiment="exp148", stage="compute"
     )
     cfg = computed.details["execution"]["configuration"]
@@ -52,7 +83,7 @@ def analyse(*, source, mean_field=None, run_id=None):
             numbers["hold_dynamics"]["state_intervals"] = rows
     inputs = dict(compute=computed)
     if mean_field is not None:
-        model = source_run(
+        model = selected_input(
             REPO / "experiments", mean_field, experiment="exp148", stage="compute"
         )
         if model.details["inputs"].get("spiking") != computed.reference:
@@ -74,21 +105,36 @@ def analyse(*, source, mean_field=None, run_id=None):
                 )
                 model_windows.append(row)
             numbers["mean_field"]["protocol_windows"] = model_windows
-    with stage_run(
-        REPO,
-        "exp148",
-        "analyse",
-        inputs=inputs,
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / "exp148" / "data/live"
+    stage_inputs = dict(inputs)
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        preserve_inputs(target_dir, stage_inputs, recording_input)
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp148", "analyse", cfg, stage_inputs)
         if "hold_dynamics" in numbers:
-            run.details["execution"]["hold_analysis_configuration"] = numbers[
+            trial_metadata["execution"]["hold_analysis_configuration"] = numbers[
                 "hold_dynamics"
             ]["method"]
-        write_json_atomic(run.export / "results.json", numbers)
-    print(run.run_id, flush=True)
-    return run.run_id
+        write_json_atomic(result_dir / "results.json", numbers)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    print(trial_metadata["run_id"], flush=True)
+    return trial_metadata["run_id"]
 
 
 def measure_hold_dynamics(events, cfg):
@@ -239,10 +285,13 @@ def measure(events, cfg):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
+    parser.add_argument(
+        "--source",
+        default="exp148/live/compute",
+    )
     parser.add_argument(
         "--mean-field",
         help="Explicit mean-field compute run tied to the same spiking source",
     )
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     analyse(**vars(parser.parse_args()))

@@ -6,18 +6,50 @@ from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+import os
+import shutil
+
 import numpy as np
-from experiments.exp168.code import recipe
-from pingstore.library import source_run, stage_run, write_json_atomic
 from snnlab import analysis
+
+from experiments.archive.exp168.code import recipe
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
+
+
+def preserve_inputs(target_dir, stage_inputs, recording_input):
+    """Keep local source files that this replacement would displace."""
+    for input_record in stage_inputs.values():
+        if (
+            input_record is not recording_input
+            and input_record.directory.parent == target_dir
+        ):
+            archive = (
+                target_dir.parent
+                / "archive"
+                / ("upstream-" + input_record.run_id.split("-")[1])
+            )
+            if not archive.exists():
+                with replacement(archive) as copy:
+                    shutil.copytree(target_dir, copy, dirs_exist_ok=True)
+            if (
+                load_json(archive / input_record.directory.name / "run.json")
+                != input_record.record
+            ):
+                raise ValueError("Conflicting upstream archive")
 
 
 def _origin(run_id, reference):
     if reference is None:
-        return source_run(REPO / "experiments", run_id)
-    return source_run(
+        return selected_input(REPO / "experiments", run_id)
+    return selected_input(
         REPO / "experiments",
         run_id,
         reference={
@@ -102,12 +134,22 @@ def measure(path, cfg, *, transition=False):
     return {k: float(v) if isinstance(v, np.floating) else v for k, v in out.items()}
 
 
-def analyse(*, transition_source=None, run_id=None):
+def analyse(*, comparison_source=None, transition_source=None, run_id=None):
     started = perf_counter()
     origins = {
         recurrence: _origin(recipe.SOURCES[recurrence]["run_id"], None)
         for recurrence in recipe.RECURRENT_CASES
     }
+    if comparison_source:
+        selected = selected_input(
+            REPO / "experiments",
+            comparison_source,
+            experiment=recipe.SLUG,
+            stage="compute",
+        )
+        if selected.details["execution"]["configuration"].get("recurrence") != "on":
+            raise ValueError("Expected an EE/II-on comparison")
+        origins["on"] = selected
     configurations = {}
     metrics = {}
     for recurrence, origin in origins.items():
@@ -123,7 +165,7 @@ def analyse(*, transition_source=None, run_id=None):
     inputs = {"compute_on": origins["on"], "compute_off": origins["off"]}
     transition_data = None
     if transition_source:
-        transition_origin = source_run(
+        transition_origin = selected_input(
             REPO / "experiments",
             transition_source,
             experiment=recipe.SLUG,
@@ -142,23 +184,39 @@ def analyse(*, transition_source=None, run_id=None):
                 for window, bounds in cfg["windows"].items()
             },
         )
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs=inputs,
-        configuration={
-            "method": "snnlab.analysis.rhythmicity_metrics",
-            "bin_ms": 1.0,
-            "max_lag_ms": 100.0,
-            "min_spikes_for_cv": 20,
-            "correlation_cells_per_population": 200,
-            "correlation_bin_ms": 20.0,
-        },
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = dict(inputs)
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs.get(
+            "transition_compute", stage_inputs["compute_on"]
+        )
+        stage_inputs["compute"] = recording_input
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        preserve_inputs(target_dir, stage_inputs, recording_input)
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG,
+            "analyse",
+            {
+                "method": "snnlab.analysis.rhythmicity_metrics",
+                "bin_ms": 1.0,
+                "max_lag_ms": 100.0,
+                "min_spikes_for_cv": 20,
+                "correlation_cells_per_population": 200,
+                "correlation_bin_ms": 20.0,
+            },
+            stage_inputs,
+        )
         write_json_atomic(
-            run.export / "numbers.json",
+            result_dir / "numbers.json",
             dict(
                 schema="exp168.analysis.both/v1",
                 configurations=configurations,
@@ -179,12 +237,20 @@ def analyse(*, transition_source=None, run_id=None):
                 ],
             ),
         )
-        run.details["execution"]["elapsed_s"] = perf_counter() - started
-    return run.run_id
+        trial_metadata["execution"]["elapsed_s"] = perf_counter() - started
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
+    parser.add_argument("--comparison-source")
     parser.add_argument("--transition-source")
     analyse(**vars(parser.parse_args()))

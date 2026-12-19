@@ -1,7 +1,7 @@
 """Audit six retained baseline histories; never train, simulate, draw or publish.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 from __future__ import annotations
@@ -12,17 +12,20 @@ import sys
 from pathlib import Path
 from statistics import fmean, stdev
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "experiments"), str(REPO / "libraries")]
 
-from experiments.exp024.code import recipe
-from pingstore.library import (
-    PingstoreError,
-    load_json,
-    source_run,
-    stage_run,
-    write_json_atomic,
+import os
+import shutil
+
+from experiments.archive.exp024.code import recipe
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
 )
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 
 def finite(value: object, label: str) -> float:
@@ -31,7 +34,7 @@ def finite(value: object, label: str) -> float:
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
     ):
-        raise PingstoreError(f"missing or nonfinite {label}")
+        raise ValueError(f"missing or nonfinite {label}")
     return float(value)
 
 
@@ -47,20 +50,20 @@ def _check_training_configuration(*, config, model, seed, directory):
         ("ei_strength", 0.0 if model == "coba" else 1.0),
     ):
         if config.get(key) != expected:
-            raise PingstoreError(f"{directory.name}: expected {key}={expected!r}")
+            raise ValueError(f"{directory.name}: expected {key}={expected!r}")
     split = config.get("dataset_split", {})
     if (
         split.get("checkpoint_selection_partition") != "validation"
         or split.get("official_test_used_during_training") is not False
     ):
-        raise PingstoreError(f"{directory.name}: explicit validation split required")
+        raise ValueError(f"{directory.name}: explicit validation split required")
     for key in (
         "optimizer_train_samples",
         "validation_samples",
         "official_test_samples",
     ):
         if finite(split.get(key), key) <= 0:
-            raise PingstoreError(f"{directory.name}: invalid split size {key}")
+            raise ValueError(f"{directory.name}: invalid split size {key}")
     for key in (
         "epochs",
         "t_ms",
@@ -76,10 +79,10 @@ def _check_training_configuration(*, config, model, seed, directory):
         "lr",
     ):
         if finite(config.get(key), key) <= 0:
-            raise PingstoreError(f"{directory.name}: invalid {key}")
+            raise ValueError(f"{directory.name}: invalid {key}")
     draws = config.get("validation_encoder_draws", {})
     if finite(draws.get("count"), "validation draw count") < 1:
-        raise PingstoreError("validation draw count must be positive")
+        raise ValueError("validation draw count must be positive")
 
 
 def read_cell(directory: Path, model: str, seed: int) -> tuple[dict, dict]:
@@ -94,13 +97,13 @@ def read_cell(directory: Path, model: str, seed: int) -> tuple[dict, dict]:
         or len(epochs) < 2
         or len(epochs) != config["epochs"]
     ):
-        raise PingstoreError(f"{directory.name}: incomplete epoch history")
+        raise ValueError(f"{directory.name}: incomplete epoch history")
     retained = []
     for index, epoch in enumerate(epochs, 1):
         if not isinstance(epoch, dict):
-            raise PingstoreError(f"{directory.name}: epoch {index} must be an object")
+            raise ValueError(f"{directory.name}: epoch {index} must be an object")
         if epoch.get("ep") != index:
-            raise PingstoreError(f"{directory.name}: epochs must be contiguous from 1")
+            raise ValueError(f"{directory.name}: epochs must be contiguous from 1")
         values = {
             key: finite(epoch.get(key), f"{directory.name} epoch {index} {key}")
             for key in recipe.FIELDS
@@ -108,16 +111,12 @@ def read_cell(directory: Path, model: str, seed: int) -> tuple[dict, dict]:
         if not 0 <= values["acc"] <= 100 or any(
             values[key] < 0 for key in recipe.FIELDS if key != "acc"
         ):
-            raise PingstoreError(f"{directory.name}: invalid accuracy, loss or rate")
+            raise ValueError(f"{directory.name}: invalid accuracy, loss or rate")
         if values["test_loss"] == 0:
-            raise PingstoreError(
-                f"{directory.name}: log CE plot requires positive loss"
-            )
+            raise ValueError(f"{directory.name}: log CE plot requires positive loss")
         norms = epoch.get("weight_norms")
         if not isinstance(norms, dict):
-            raise PingstoreError(
-                f"{directory.name}: missing weight norms at epoch {index}"
-            )
+            raise ValueError(f"{directory.name}: missing weight norms at epoch {index}")
         weight_norms = {
             key: finite(norms.get(key), f"{directory.name} epoch {index} {key}")
             for key in recipe.PARAMETERS
@@ -177,14 +176,14 @@ def diagnose(cell: dict) -> dict:
 
 
 def analyse(identity: str, *, run_id: str | None = None) -> str:
-    compute = source_run(
+    compute = selected_input(
         REPO / "experiments", identity, stage="compute", experiment="exp022"
     )
     inputs = {"compute": compute}
     bank = compute
     if "bank" in compute.details["inputs"]:
         ref = compute.details["inputs"]["bank"]
-        bank = source_run(
+        bank = selected_input(
             REPO / "experiments",
             ref["run_id"],
             stage="compute",
@@ -193,14 +192,24 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
         )
         inputs["bank"] = bank
     configuration = recipe.configuration()
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs=inputs,
-        run_id=run_id,
-        configuration=configuration,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = dict(inputs)
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG, "analyse", configuration, stage_inputs
+        )
+        (result_dir / ".scratch").mkdir()
         curves, configs, rows = [], {}, []
         for model in recipe.MODELS:
             for seed in recipe.SEEDS:
@@ -228,7 +237,7 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
         )
         for config in configs.values():
             if any(config[key] != first[key] for key in common_keys):
-                raise PingstoreError(
+                raise ValueError(
                     "baseline cells have mismatched training or validation scales"
                 )
         scale = {key: first[key] for key in common_keys}
@@ -276,10 +285,10 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
                 "accuracy_marker_epoch_mean": fmean(markers) if markers else None,
             }
         write_json_atomic(
-            run.export / "curves.json", {"schema": "exp024.curves/v1", "cells": curves}
+            result_dir / "curves.json", {"schema": "exp024.curves/v1", "cells": curves}
         )
         write_json_atomic(
-            run.export / "results.json",
+            result_dir / "results.json",
             {
                 "schema": "exp024.analysis/v1",
                 "config": scale,
@@ -288,16 +297,28 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
                 "models": models,
             },
         )
-        write_json_atomic(run.scratch / "source-configurations.json", configs)
-    return run.run_id
+        write_json_atomic(
+            (result_dir / ".scratch") / "source-configurations.json", configs
+        )
+        shutil.rmtree(result_dir / ".scratch")
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--source", required=True, help="completed exp022 compute run ID"
+        "--source",
+        required=True,
+        help="completed exp022 compute directory or provenance ID",
     )
-    parser.add_argument("--run-id", help="unused identity reserved before dispatch")
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     analyse(args.source, run_id=args.run_id)
 

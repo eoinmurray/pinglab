@@ -12,15 +12,25 @@ import json
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+import os
+import shutil
+
 import numpy as np
 import sympy as sp
-from experiments.exp153.code import recipe
-from experiments.exp153.code.compute import ancestry
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
 from scipy.signal import find_peaks
 from snnlab import lang
+
+from experiments.archive.exp153.code import recipe
+from experiments.archive.exp153.code.compute import ancestry
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 
 def susceptibility_trace(model, time, state, cfg):
@@ -74,7 +84,7 @@ def susceptibility_trace(model, time, state, cfg):
 
 
 def analyse_susceptibility(*, source, run_id=None):
-    computed = source_run(
+    computed = selected_input(
         REPO / "experiments", source, experiment=recipe.SLUG, stage="compute"
     )
     original = computed.details["execution"]["configuration"]
@@ -91,16 +101,26 @@ def analyse_susceptibility(*, source, run_id=None):
         and item["coupling_us"] == original["example"]["coupling_us"]
     )
     time, state = read_trajectory(computed, condition, original)
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs=dict(compute=computed),
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = dict(compute=computed)
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "analyse", cfg, stage_inputs)
+        (result_dir / ".scratch").mkdir()
         bundle = lang.load_bundle(
-            computed.restore_bundle("network.bundle", run.scratch / "network.bundle")
+            computed.restore_bundle(
+                "network.bundle", (result_dir / ".scratch") / "network.bundle"
+            )
         )
         model = recipe.build_model(
             bundle,
@@ -108,8 +128,8 @@ def analyse_susceptibility(*, source, run_id=None):
             difference_hz=condition["difference_hz"],
             coupling_us=condition["coupling_us"],
         )
-        model.write(run.scratch / "regenerated-model.json")
-        regenerated = load_json(run.scratch / "regenerated-model.json")
+        model.write((result_dir / ".scratch") / "regenerated-model.json")
+        regenerated = load_json((result_dir / ".scratch") / "regenerated-model.json")
         saved = load_json(computed.file(condition["label"] + "-model.json"))
         if (
             regenerated["model_definition"] != saved["model_definition"]
@@ -119,9 +139,9 @@ def analyse_susceptibility(*, source, run_id=None):
                 "native model no longer matches the saved trajectory model"
             )
         trace = susceptibility_trace(model, time, state, cfg)
-        np.savez_compressed(run.export / "susceptibility.npz", **trace)
+        np.savez_compressed(result_dir / "susceptibility.npz", **trace)
         write_json_atomic(
-            run.export / "susceptibility-results.json",
+            result_dir / "susceptibility-results.json",
             dict(
                 schema="exp153.susceptibility/v1",
                 condition=condition,
@@ -133,7 +153,15 @@ def analyse_susceptibility(*, source, run_id=None):
             ),
         )
         computed.check_unchanged()
-    return run.run_id
+        shutil.rmtree(result_dir / ".scratch")
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def read_trajectory(computed, condition, cfg):
@@ -499,28 +527,45 @@ def analyse(*, source, run_id=None):
         max_plv=float(values.max()) if len(values) else None,
         onset=onset,
     )
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs=dict(compute=computed),
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
-        write_json_atomic(run.export / "results.json", numbers)
-        write_json_atomic(run.export / "onset-phase.json", trace)
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = dict(compute=computed)
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "analyse", cfg, stage_inputs)
+        write_json_atomic(result_dir / "results.json", numbers)
+        write_json_atomic(result_dir / "onset-phase.json", trace)
         if metrics:
-            np.savez_compressed(run.export / "metrics.npz", **arrays)
-        np.savez_compressed(run.export / "onset-rates.npz", **rates)
+            np.savez_compressed(result_dir / "metrics.npz", **arrays)
+        np.savez_compressed(result_dir / "onset-rates.npz", **rates)
         for item in ancestors.values():
             item.check_unchanged()
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.add_argument(
+        "--source",
+        default="exp153/live/compute",
+    )
+    parser.set_defaults(run_id=None)
     parser.add_argument("--susceptibility-only", action="store_true")
     args = vars(parser.parse_args())
     if args.pop("susceptibility_only"):

@@ -1,6 +1,6 @@
-"""Execute a shared-input COBA probe with 50 ms burn-in in a new Pingstore run.
+"""Execute a shared-input COBA probe with 50 ms burn-in in a new stage.
 
-Run compute.py with optional --seed, --device, --measurement-ms and --run-id. Native recording
+Run compute.py with optional --seed, --device, --measurement-ms. Native recording
 retains all E/I spikes plus sampled voltages and projection conductances.
 The bundle, start snapshot, common external spikes and execution metrics are saved;
 no training, analysis or presentation is launched automatically.
@@ -11,13 +11,12 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+
 
 import numpy as np
 import torch
-from experiments.exp145.code import dataset, recipe
-from pingstore.library import stage_run
 from snnlab.sim import (
     DenseArrayBinding,
     NPZRecordingSink,
@@ -27,6 +26,14 @@ from snnlab.sim import (
     SnapshotSpec,
     simulate,
 )
+
+from experiments.archive.exp145.code import dataset, recipe
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def recording_signals(cfg):
@@ -56,19 +63,22 @@ def compute(args):
     torch.set_num_threads(cfg["torch_threads"])
     bundle = recipe.author_network(cfg)
     external = dataset.encode_drive(cfg)
-    with stage_run(
-        REPO, "exp145", "compute", configuration=cfg, run_id=args.run_id
-    ) as run:
-        run.details["execution"]["snnlab_version"] = version("snnlab")
-        run.details["scientific_artifacts"] = dict(
+    target_dir = REPO / "experiments/archive" / "exp145" / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp145", "compute", cfg, stage_inputs)
+        trial_metadata["execution"]["snnlab_version"] = version("snnlab")
+        trial_metadata["scientific_artifacts"] = dict(
             snapshot_stages={"simulation": ["start"]}
         )
         np.savez_compressed(
-            run.export / "external.npz", spikes=external.numpy().astype(bool)
+            result_dir / "external.npz", spikes=external.numpy().astype(bool)
         )
-        bundle.write(run.export / "simulation" / "network.bundle", visualise=False)
-        bundle.visualise(run.export / "circuit.svg", view="circuit")
-        sink = NPZRecordingSink(run.export / "recording")
+        bundle.write(result_dir / "simulation" / "network.bundle", visualise=False)
+        bundle.visualise(result_dir / "circuit.svg", view="circuit")
+        sink = NPZRecordingSink(result_dir / "recording")
         result = simulate(
             bundle=bundle,
             input_bindings=(DenseArrayBinding("X", external),),
@@ -83,15 +93,20 @@ def compute(args):
                 block_steps=cfg["recording_block_steps"],
             ),
             snapshot=SnapshotSpec(
-                path=run.export / "simulation" / "start", stage="start", parameters=True
+                path=result_dir / "simulation" / "start", stage="start", parameters=True
             ),
             retain_outputs=False,
             retain_parameters=False,
             retain_final_state=False,
             retain_runtime_state=False,
         )
-        result.write_metrics(run.export / "metrics.json")
-    return run.run_id
+        result.write_metrics(result_dir / "metrics.json")
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main():
@@ -99,7 +114,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--measurement-ms", type=float, default=1000.0)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     print(compute(parser.parse_args()))
 
 

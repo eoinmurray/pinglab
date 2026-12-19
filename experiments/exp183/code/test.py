@@ -7,18 +7,19 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from pingstore.live import verify
 
 from experiments.exp183.code import analyse, recipe
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE = ROOT / "data/live"
-DATA = LIVE / "analyse/export"
+DATA = LIVE / "analyse"
 
 
 def test_binding():
     evidence = json.loads((ROOT / "report/assets/evidence.json").read_text())
-    assert evidence["fingerprints"] == verify(LIVE)
+    assert evidence["fingerprints"] == json.loads(
+        (LIVE / "fingerprints.json").read_text()
+    )
     assert evidence["analysis_run"] == "exp183/live/analyse"
     assert evidence["compute_runs"] == {"compute": "exp183/live/compute"}
 
@@ -56,7 +57,7 @@ def test_example(key):
 
 
 def rows(name):
-    folder = LIVE / "compute/export" if name == "uniform_trials" else DATA
+    folder = LIVE / "compute" if name == "uniform_trials" else DATA
     with (folder / f"{name}.csv").open(newline="") as stream:
         return list(csv.DictReader(stream))
 

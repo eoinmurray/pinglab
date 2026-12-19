@@ -1,7 +1,7 @@
 """Validate saved training histories and extract the learning-curve data.
 
-Run `uv run python experiments/exp141/code/analyse.py --source <compute-run-id>`
-after compute has completed. The explicit input identifies one Pingstore
+Run `uv run python experiments/archive/exp141/code/analyse.py --source <compute-run-id>`
+after compute has completed. The explicit input identifies one experiment
 compute run. Its saved configuration must match the current recipe before
 its metrics are interpreted. For each mode, the history must include every
 epoch, starting with the untrained validation baseline. Training curves use
@@ -21,12 +21,13 @@ import argparse
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
+import os
+import shutil
+
 import numpy as np
-from experiments.exp141.code.recipe import configuration
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
 from snnlab.sim import (
     CheckpointSelection,
     NetworkSnapshot,
@@ -34,6 +35,15 @@ from snnlab.sim import (
     SignalInfo,
     TrainingHistory,
 )
+
+from experiments.archive.exp141.code.recipe import configuration
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 
 def sample_recording(saved, mode, cfg):
@@ -191,8 +201,8 @@ def learning_curves(history):
 
 def analyse(source, *, run_id=None):
     cfg = configuration()
-    # source_run checks the explicit source run and its Pingstore provenance.
-    upstream = source_run(
+    # source_run checks the explicit source run and its experiment provenance.
+    upstream = selected_input(
         REPO / "experiments",
         source,
         stage="compute",
@@ -259,17 +269,24 @@ def analyse(source, *, run_id=None):
         ):
             raise ValueError(f"unexpected diagnostic recording coordinates: {name}")
     # Save derived numbers in a new run linked to the immutable compute source.
-    with stage_run(
-        REPO,
-        cfg["experiment"],
-        "analyse",
-        inputs={"compute": upstream},
-        run_id=run_id,
-        configuration=cfg,
-    ) as run:
-        np.savez_compressed(run.export / "rasters.npz", **rasters)
+    target_dir = REPO / "experiments/archive" / cfg["experiment"] / "data/live"
+    stage_inputs = {"compute": upstream}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(cfg["experiment"], "analyse", cfg, stage_inputs)
+        np.savez_compressed(result_dir / "rasters.npz", **rasters)
         write_json_atomic(
-            run.export / "numbers.json",
+            result_dir / "numbers.json",
             dict(
                 configuration=cfg,
                 curves=curves,
@@ -283,11 +300,21 @@ def analyse(source, *, run_id=None):
                 },
             ),
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.add_argument(
+        "--source",
+        default="exp141/live/compute",
+    )
+    parser.set_defaults(run_id=None)
     analyse(**vars(parser.parse_args()))

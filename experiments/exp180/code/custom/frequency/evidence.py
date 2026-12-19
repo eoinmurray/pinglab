@@ -4,13 +4,13 @@ import math
 from pathlib import Path
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json
 
 from experiments.exp180.code.custom.checkpoints import (
     public_provenance,
     resolve_checkpoint,
 )
 from experiments.exp180.code.custom.frequency import recipe
+from libraries.atomic import load_json
 
 
 def finite(value, label: str, *, minimum=0.0, maximum=None) -> float:
@@ -21,7 +21,7 @@ def finite(value, label: str, *, minimum=0.0, maximum=None) -> float:
         or value < minimum
         or (maximum is not None and value > maximum)
     ):
-        raise PingstoreError(f"invalid or missing {label}")
+        raise ValueError(f"invalid or missing {label}")
     return float(value)
 
 
@@ -54,15 +54,15 @@ def _validate_common_training(*, common):
         "fr_reg_upper_strength": 0.0,
     }.items():
         if common[key] != value:
-            raise PingstoreError(f"training recipe requires {key}={value}")
+            raise ValueError(f"training recipe requires {key}={value}")
     for key in ("n_in", "n_hidden", "n_inh", "n_out", "batch_size"):
         if type(common[key]) is not int or common[key] <= 0:
-            raise PingstoreError(f"invalid training {key}")
+            raise ValueError(f"invalid training {key}")
     if (
         common["n_hidden"] < recipe.RASTER_N_E_PLOT
         or common["n_inh"] < recipe.RASTER_N_I_PLOT
     ):
-        raise PingstoreError("training populations are smaller than the raster sample")
+        raise ValueError("training populations are smaller than the raster sample")
     split = common["dataset_split"]
     expected_split = {
         "optimizer_train_samples": 6300,
@@ -76,7 +76,7 @@ def _validate_common_training(*, common):
     if not isinstance(split, dict) or any(
         split.get(k) != v for k, v in expected_split.items()
     ):
-        raise PingstoreError(
+        raise ValueError(
             "training requires the retained MNIST train/validation/test split"
         )
     draws = common["validation_encoder_draws"]
@@ -87,7 +87,7 @@ def _validate_common_training(*, common):
         or len(draws.get("encoder_seeds", [])) != draws["count"]
         or len(draws.get("input_rate_seeds", [])) != draws["count"]
     ):
-        raise PingstoreError("missing validation encoder-draw contract")
+        raise ValueError("missing validation encoder-draw contract")
 
 
 def training_contract(bank: Path) -> dict:
@@ -98,17 +98,17 @@ def training_contract(bank: Path) -> dict:
             name = recipe.cell_name(tau, seed)
             cfg = load_json(bank / name / "config.json")
             if not _same(cfg.get("tau_gaba_ms"), tau):
-                raise PingstoreError(
+                raise ValueError(
                     f"{name}: config tau_gaba_ms does not match registered {tau}"
                 )
             if type(cfg.get("seed")) is not int or cfg["seed"] != seed:
-                raise PingstoreError(
+                raise ValueError(
                     f"{name}: config seed does not match registered {seed}"
                 )
             try:
                 selected = {k: cfg[k] for k in recipe.TRAINING_COMMON_FIELDS}
             except KeyError as exc:
-                raise PingstoreError(
+                raise ValueError(
                     f"{name}: missing training config field {exc.args[0]}"
                 ) from exc
             if common is None:
@@ -116,7 +116,7 @@ def training_contract(bank: Path) -> dict:
             else:
                 for key, expected in common.items():
                     if not _same(selected[key], expected):
-                        raise PingstoreError(
+                        raise ValueError(
                             f"{name}: config {key}={selected[key]!r} disagrees with common value {expected!r}"
                         )
             cells.append({"cell_name": name, "tau_gaba_ms": tau, "seed": seed})
@@ -139,7 +139,7 @@ def checkpoints(bank: Path, contract: dict) -> list[dict]:
             row["epoch"] != contract["common"]["epochs"]
             or row["training_cell"] != cell["cell_name"]
         ):
-            raise PingstoreError(
+            raise ValueError(
                 "checkpoint identity or final epoch disagrees with training contract"
             )
         rows.append(public_provenance(row))
@@ -152,11 +152,11 @@ def histories(bank: Path, contract: dict) -> list[dict]:
         metrics = load_json(bank / cell["cell_name"] / "metrics.json")
         epochs = metrics.get("epochs")
         if not isinstance(epochs, list) or len(epochs) != contract["common"]["epochs"]:
-            raise PingstoreError(f"{cell['cell_name']}: incomplete training history")
+            raise ValueError(f"{cell['cell_name']}: incomplete training history")
         retained = []
         for index, row in enumerate(epochs, 1):
             if not isinstance(row, dict) or row.get("ep") != index:
-                raise PingstoreError("training epochs must be contiguous from 1")
+                raise ValueError("training epochs must be contiguous from 1")
             retained.append(
                 {
                     "ep": index,
@@ -183,9 +183,9 @@ def measurement(path: Path, cell: dict, common: dict, samples: int) -> dict:
         "n_inh": common["n_inh"],
     }.items():
         if not _same(cfg.get(key), expected):
-            raise PingstoreError(f"inference {key} disagrees with retained recipe")
+            raise ValueError(f"inference {key} disagrees with retained recipe")
     if type(m.get("n_total")) is not int or m["n_total"] != samples:
-        raise PingstoreError("incomplete inference sample count")
+        raise ValueError("incomplete inference sample count")
     acc = finite(m.get("best_acc"), "test accuracy", maximum=100)
     correct = m.get("n_correct")
     if (
@@ -193,13 +193,13 @@ def measurement(path: Path, cell: dict, common: dict, samples: int) -> dict:
         or not 0 <= correct <= samples
         or not np.isclose(acc, 100 * correct / samples)
     ):
-        raise PingstoreError("test accuracy disagrees with retained counts")
+        raise ValueError("test accuracy disagrees with retained counts")
     rates = m.get("rates_hz", {})
 
     def rate(names):
         keys = [key for key in names if key in rates]
         if len(keys) != 1:
-            raise PingstoreError(f"missing or ambiguous population rate: {names}")
+            raise ValueError(f"missing or ambiguous population rate: {names}")
         return finite(rates[keys[0]], keys[0])
 
     return {
@@ -215,11 +215,11 @@ def measurement(path: Path, cell: dict, common: dict, samples: int) -> dict:
 def snapshot(path: Path, dt: float, common: dict) -> dict:
     with np.load(path, allow_pickle=False) as data:
         if not np.isclose(float(data["dt"]), dt):
-            raise PingstoreError("snapshot timestep mismatch")
+            raise ValueError("snapshot timestep mismatch")
         result = {key: np.array(data[key]) for key in ("spk_e", "spk_i")}
         label = data["label"].item()
         if not isinstance(label, (int, np.integer)) or not 0 <= label <= 9:
-            raise PingstoreError("invalid snapshot class label")
+            raise ValueError("invalid snapshot class label")
         result["label"] = int(label)
     steps = round(common["t_ms"] / dt)
     for key, population in (("spk_e", "n_hidden"), ("spk_i", "n_inh")):
@@ -230,7 +230,7 @@ def snapshot(path: Path, dt: float, common: dict) -> dict:
         if array.shape != (steps, common[population]) or not np.all(
             (array == 0) | (array == 1)
         ):
-            raise PingstoreError(f"invalid snapshot shape or spikes for {key}")
+            raise ValueError(f"invalid snapshot shape or spikes for {key}")
     return result
 
 
@@ -238,11 +238,11 @@ def population_traces(path: Path, common: dict, samples: int) -> np.ndarray:
     with np.load(path, allow_pickle=False) as data:
         traces = np.array(data["pop_e"])
         if not np.isclose(float(data["dt"]), common["dt"]):
-            raise PingstoreError("population trace timestep mismatch")
+            raise ValueError("population trace timestep mismatch")
     if traces.shape != (samples, round(common["t_ms"] / common["dt"])):
-        raise PingstoreError("population trace shape disagrees with evaluation recipe")
+        raise ValueError("population trace shape disagrees with evaluation recipe")
     if not np.isfinite(traces).all() or (traces < 0).any():
-        raise PingstoreError("invalid population trace values")
+        raise ValueError("invalid population trace values")
     return traces
 
 
@@ -253,20 +253,20 @@ def retained_contract(saved, current, bank):
     may carry more source fields; none are used to reconstruct a simulator.
     """
     if not isinstance(saved, dict) or set(saved) != set(current):
-        raise PingstoreError("training evidence shape differs from pinned bank")
+        raise ValueError("training evidence shape differs from pinned bank")
     common = saved.get("common")
     if not isinstance(common, dict) or any(
         not _same(common.get(key), value) for key, value in current["common"].items()
     ):
-        raise PingstoreError("training scientific projection differs")
+        raise ValueError("training scientific projection differs")
     for cell in current["cells"]:
         config = load_json(bank / cell["cell_name"] / "config.json")
         if any(
             key not in config or not _same(config[key], value)
             for key, value in common.items()
         ):
-            raise PingstoreError("historical source fields differ from pinned bank")
+            raise ValueError("historical source fields differ from pinned bank")
     expected = {**current, "common": common}
     if not _same(saved, expected):
-        raise PingstoreError("training identities differ")
+        raise ValueError("training identities differ")
     return saved

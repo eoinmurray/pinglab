@@ -6,8 +6,9 @@ report's pinned historical evidence.
 """
 
 import numpy as np
-from experiments.exp130.code import dataset, recipe
-from experiments.exp130.code.compute import simulate
+
+from experiments.archive.exp130.code import dataset, recipe
+from experiments.archive.exp130.code.compute import simulate
 
 
 def test_envelope_bounds_mean_and_burn_in():
@@ -58,7 +59,7 @@ def test_chunked_execution_preserves_delays_and_state(tmp_path):
 
 
 def test_physical_weights_and_absent_autapses():
-    from experiments.exp130.code.compute import build_model
+    from experiments.archive.exp130.code.compute import build_model
 
     cfg = recipe.configuration()
     cfg.update(n_e=40, n_i=10)

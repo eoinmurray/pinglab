@@ -85,9 +85,7 @@ def validate(cfg):
         for smoke in (False, True)
         for version in (7, 8)
     ):
-        from pingstore.library import PingstoreError
-
-        raise PingstoreError("inconsistent exp054 recipe")
+        raise ValueError("inconsistent exp054 recipe")
     return cfg
 
 

@@ -12,10 +12,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from experiments.exp153.code import analyse, compute, present, recipe
-from pingstore.tests.fixtures import write_fixture_json
 from snnlab import lang
 from snnlab import meanfield as mf
+
+from experiments.archive.exp153.code import analyse, compute, recipe
+from experiments.archive.exp153.code.custom import plots as present
+from experiments.fixtures import write_fixture_json
 
 
 @pytest.fixture
@@ -200,8 +202,9 @@ def test_standalone_graph_contains_all_local_and_reciprocal_paths(fixture, tmp_p
 
 
 def test_initialization_only_capture_and_weight_reproducibility(fixture, tmp_path):
-    from experiments.exp153.code.custom.initialization import capture_start
     from snnlab.sim import NetworkSnapshot, Performance, build
+
+    from experiments.archive.exp153.code.custom.initialization import capture_start
 
     bundle, cfg = fixture
     built = build(
@@ -239,29 +242,20 @@ def test_initialization_only_capture_and_weight_reproducibility(fixture, tmp_pat
 
 
 def test_compute_preparation_needs_no_upstream_runs(monkeypatch, tmp_path):
-    from contextlib import contextmanager
-
-    export = tmp_path / "export"
-    export.mkdir()
-    seen = {}
-
-    @contextmanager
-    def stage(*args, **kwargs):
-        seen.update(kwargs)
-        yield SimpleNamespace(
-            export=export,
-            directory=tmp_path,
-            run_id="exp153-r999-compute",
-            details={"execution": {}},
-        )
+    monkeypatch.setattr(compute, "REPO", tmp_path)
+    export = tmp_path / "experiments/archive/exp153/data/live/compute"
 
     def no_source(*args, **kwargs):
         raise AssertionError("standalone compute read an upstream run")
 
-    monkeypatch.setattr(compute, "source_run", no_source)
-    monkeypatch.setattr(compute, "stage_run", stage)
+    monkeypatch.setattr(compute, "selected_input", no_source)
     monkeypatch.setattr(compute, "run_conditions", lambda *args: 143)
-    assert compute.compute() == "exp153-r999-compute"
+    identity = compute.compute()
+    details = json.loads((export / "details.json").read_text())
+    assert identity == details["run_id"]
+    seen = dict(
+        inputs=details["inputs"], configuration=details["execution"]["configuration"]
+    )
     assert seen["inputs"] == {}
     assert seen["configuration"]["schema"] == recipe.SCHEMA
     assert len(seen["configuration"]["incoming_weights_us"]) == 14
@@ -284,8 +278,11 @@ def test_no_cross_experiment_or_scratch_imports():
                 )
             )
             for module in modules:
-                if module.startswith("experiments.exp"):
-                    assert module.split(".")[1] == "exp153", (path, module)
+                if module.startswith(("experiments.exp", "experiments.archive.exp")):
+                    assert module.startswith("experiments.archive.exp153"), (
+                        path,
+                        module,
+                    )
         assert ".scratch/" not in path.read_text() if path.name != "test.py" else True
 
 
@@ -299,7 +296,7 @@ def test_stage_ancestry_rejects_foreign_runs_before_reading(monkeypatch, tmp_pat
             details={"inputs": {"foreign": {"run_id": "exp000-r001-compute"}}}
         )
 
-    monkeypatch.setattr(compute, "source_run", source)
+    monkeypatch.setattr(compute, "selected_input", source)
     with pytest.raises(ValueError, match="within this experiment"):
         compute.ancestry(tmp_path, "exp153-r999-compute")
     assert seen == ["exp153-r999-compute"]
@@ -317,8 +314,7 @@ def test_parallel_conditions_match_serial_native_integration(fixture, tmp_path):
 
     bundle, cfg = fixture
     cfg["duration_ms"] = 3
-    export = tmp_path / "export"
-    export.mkdir()
+    export = tmp_path
     bundle.write(export / "network.bundle", visualise=False)
     record = dict(
         run_id="exp153-r999-compute",
@@ -448,6 +444,7 @@ def test_onset_uses_exact_display_and_frequency_windows(fixture):
 
 def test_figures_match_layout_and_mask_invalid_cells(fixture, tmp_path):
     import matplotlib.pyplot as plt
+
     from experiments import theme
 
     _, cfg = fixture

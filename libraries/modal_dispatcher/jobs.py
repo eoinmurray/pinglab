@@ -5,28 +5,37 @@ This module does not import the training app or build/upload an image when polle
 
 import fcntl
 import json
-import shutil
+import re
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from pingstore.core import run_id, run_root
-from pingstore.library import (
-    STAGE_ID_RE,
-    PingstoreError,
-    Store,
-    load_json,
-    operation_lock,
-    reserve_stage,
-    source_run,
-    stage_reservation,
-    utc_now,
-    validate_operational_run_directory,
-    write_json_atomic,
+from experiments.recordings import (
+    experiment_dir,
+    metadata_hashes,
+    read_recording,
+    selected_input,
 )
+from libraries.atomic import load_json, operation_lock, replacement, write_json_atomic
+from libraries.hpc.provenance import utc_now
 
 VOLUME = "pinglab-compute-results"
-RECEIPT = Path(".scratch/modal-dispatch.json")
+RECEIPT = Path("receipt.json")
+
+
+def job_folder(root, identity):
+    if not re.fullmatch(r"exp[0-9]{3}-[a-f0-9]{32}-compute", identity):
+        raise ValueError("Invalid Modal job identifier")
+    return root / ".jobs" / identity
+
+
+def current(root, experiment):
+    slot = experiment_dir(root, experiment) / "data/live"
+    return {
+        stage: read_recording(slot / stage).run_id
+        for stage in ("compute", "analyse")
+        if (slot / stage).exists()
+    }
 
 
 def submit(
@@ -37,12 +46,11 @@ def submit(
     inputs = inputs or {}
     with operation_lock(root, exclusive=False):
         for pin in inputs.values():
-            source_run(root, pin["run_id"], reference=pin)
-        identity = reserve_stage(
-            root, experiment, "compute", origin=f"modal-{dispatch}"
-        )
-        temporary = run_root(root, identity).with_name(f".{identity}.tmp")
-        reservation = stage_reservation(temporary)
+            selected_input(root, pin["run_id"], reference=pin)
+        identity = f"{experiment}-{dispatch}-compute"
+        temporary = job_folder(root, identity)
+        temporary.mkdir(parents=True)
+        reservation = dict(experiment=experiment, run_id=identity)
         receipt = {
             "schema": "pinglab.modal-dispatch/v1",
             "run_id": identity,
@@ -51,7 +59,8 @@ def submit(
             "app_id": app_id,
             "function_call_id": None,
             "volume": VOLUME,
-            "remote_path": f"{dispatch}/experiments/{run_root(root, identity).relative_to(root).as_posix()}",
+            "remote_path": f"{dispatch}/compute",
+            "previous": current(root, experiment),
             "prepared_at": utc_now(),
             "resources": options,
             "inputs": inputs,
@@ -69,27 +78,18 @@ def submit(
 
 
 def pending(root, identity):
-    identity = run_id(identity)
-    match = STAGE_ID_RE.fullmatch(identity)
-    if match is None or match.group(3) != "compute":
-        raise PingstoreError("expected an explicit compute run ID")
-    directory = run_root(root, identity).with_name(f".{identity}.tmp")
-    reservation = stage_reservation(directory)
+    directory = job_folder(root, identity)
     receipt = load_json(directory / RECEIPT)
-    dispatch = receipt.get("dispatch", "")
+    experiment, dispatch, _ = identity.split("-")
     if (
-        receipt.get("schema") != "pinglab.modal-dispatch/v1"
-        or receipt.get("run_id") != identity
-        or receipt.get("experiment") != reservation["experiment"]
-        or reservation["origin"] != f"modal-{dispatch}"
-        or len(dispatch) != 32
-        or any(c not in "0123456789abcdef" for c in dispatch)
-        or receipt.get("volume") != VOLUME
-        or receipt.get("remote_path")
-        != f"{dispatch}/experiments/{run_root(root, identity).relative_to(root).as_posix()}"
+        receipt["run_id"] != identity
+        or receipt["experiment"] != experiment
+        or receipt["dispatch"] != dispatch
+        or receipt["remote_path"] != f"{dispatch}/compute"
+        or receipt["volume"] != VOLUME
     ):
-        raise PingstoreError("dispatch receipt does not match reservation")
-    return directory, reservation, receipt
+        raise ValueError("Mismatched job receipt")
+    return directory, receipt
 
 
 def completed_files(receipt, volume, call_factory):
@@ -110,62 +110,62 @@ def completed_files(receipt, volume, call_factory):
         marker.get("run_id") != receipt["run_id"]
         or marker.get("dispatch") != receipt["dispatch"]
     ):
-        raise PingstoreError("remote completion marker identifies a different job")
+        raise ValueError("remote completion marker identifies a different job")
     return marker["files"], "completed"
 
 
 def collect_files(root, identity, receipt, files, volume):
     """Retry interrupted transfers under the same reservation, then validate/rename."""
     if (
-        not isinstance(files, list)
+        not isinstance(files, dict)
         or not files
         or any(not isinstance(f, str) for f in files)
     ):
-        raise PingstoreError("invalid remote file inventory")
+        raise ValueError("invalid remote file inventory")
     paths = [Path(f) for f in files]
     if len(set(paths)) != len(paths) or any(
         p.is_absolute() or ".." in p.parts or p == Path(".") for p in paths
     ):
-        raise PingstoreError("unsafe remote result path")
-    temporary, reservation, current = pending(root, identity)
-    if current != receipt:
-        raise PingstoreError("dispatch receipt changed during collection")
-    for pin in receipt.get("inputs", {}).values():
-        source_run(root, pin["run_id"], reference=pin)
-    download = temporary / ".scratch" / identity
-    download.mkdir(parents=True, exist_ok=True)
-    for relative in paths:
-        target = download / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        partial = target.with_name(target.name + ".part")
-        with partial.open("wb") as handle:
-            for chunk in volume.read_file(
-                f"{receipt['remote_path']}/{relative.as_posix()}"
-            ):
-                handle.write(chunk)
-        partial.replace(target)
-    validate_operational_run_directory(download)
-    record = load_json(download / "details.json")
-    if (
-        record["run_id"] != identity
-        or record["experiment"] != reservation["experiment"]
-        or record["stage"] != "compute"
-        or record["origin"] != reservation["origin"]
-        or record["inputs"] != receipt.get("inputs", {})
-        or record.get("phase") != reservation.get("phase")
-    ):
-        raise PingstoreError("downloaded result does not match submitted compute")
-    record["execution"]["modal"] = receipt
-    write_json_atomic(download / "details.json", record)
-    validate_operational_run_directory(download)
-    if stage_reservation(temporary) != reservation:
-        raise PingstoreError("reservation changed during collection")
-    destination = run_root(root, identity)
-    if destination.exists():
-        raise FileExistsError(destination)
-    Store(root)._commit(download, validate_operational_run_directory(download))
-    shutil.rmtree(temporary)
-    return destination
+        raise ValueError("unsafe remote result path")
+    directory, saved = pending(root, identity)
+    if saved != receipt:
+        raise ValueError("Receipt changed")
+    experiment = receipt["experiment"]
+    live = experiment_dir(root, experiment) / "data/live"
+    if not {Path("run.json"), Path("details.json")} < set(paths):
+        raise ValueError("Missing remote payload or metadata")
+    with replacement(live) as candidate:
+        if current(root, experiment) != receipt["previous"]:
+            raise ValueError("Local results changed since dispatch")
+        download = candidate / "compute"
+        for relative in paths:
+            target = download / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as handle:
+                for chunk in volume.read_file(
+                    f"{receipt['remote_path']}/{relative.as_posix()}"
+                ):
+                    handle.write(chunk)
+                if handle.tell() != files[relative.as_posix()]:
+                    raise ValueError("Incomplete result transfer")
+        source = read_recording(download)
+        record = source.details
+        if (
+            record["experiment"] != experiment
+            or record["stage"] != "compute"
+            or record["origin"] != f"modal-{receipt['dispatch']}"
+            or record["inputs"] != receipt["inputs"]
+        ):
+            raise ValueError("Downloaded result does not match submitted compute")
+        for role, pin in receipt["inputs"].items():
+            selector = (
+                receipt.get("plan", {}).get("selectors", {}).get(role, pin["run_id"])
+            )
+            selected_input(root, selector, reference=pin)
+        record["execution"]["modal"] = receipt
+        write_json_atomic(download / "details.json", record)
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    write_json_atomic(directory / "collected.json", {"id": source.run_id})
 
 
 @contextmanager
@@ -176,7 +176,7 @@ def collection_lock(directory):
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise PingstoreError("another collector owns this run") from error
+            raise ValueError("another collector owns this run") from error
         try:
             yield
         finally:
@@ -184,26 +184,19 @@ def collection_lock(directory):
 
 
 def check(root, identity, *, collect=False, volume=None, call_factory=None):
-    identity = run_id(identity)
-    match = STAGE_ID_RE.fullmatch(identity)
-    if match is None or match.group(3) != "compute":
-        raise PingstoreError("expected an explicit compute run ID")
-    with operation_lock(root, exclusive=False):
-        destination = run_root(root, identity)
-        if destination.exists():
-            validate_operational_run_directory(destination)
+    directory, receipt = pending(root, identity)
+    with collection_lock(directory):
+        if (directory / "collected.json").exists():
             return {"run_id": identity, "status": "collected"}
-        directory, _, receipt = pending(root, identity)
         if volume is None or call_factory is None:
             import modal
 
             volume = volume if volume is not None else modal.Volume.from_name(VOLUME)
             call_factory = call_factory or modal.FunctionCall.from_id
-        with collection_lock(directory):
-            files, status = completed_files(receipt, volume, call_factory)
-            if status == "completed" and collect:
-                collect_files(root, identity, receipt, files, volume)
-                status = "collected"
+        files, status = completed_files(receipt, volume, call_factory)
+        if status == "completed" and collect:
+            collect_files(root, identity, receipt, files, volume)
+            status = "collected"
         return {
             "run_id": identity,
             "status": status,

@@ -7,9 +7,9 @@ REPO = Path(__file__).resolve().parents[5]
 from typing import Any
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json, write_json_atomic
 
 from experiments.exp180.code.custom.streams import evidence, inputs, recipe
+from libraries.atomic import load_json, write_json_atomic
 
 
 def analyse(identity, showcase_identity=None, *, run_id=None):
@@ -22,7 +22,7 @@ def analyse(identity, showcase_identity=None, *, run_id=None):
     )
     showcase_bank, showcase_record = evidence.showcase_evidence(REPO, showcase)
     if showcase_bank.reference != bank.reference:
-        raise PingstoreError("showcase and evaluation use different training banks")
+        raise ValueError("showcase and evaluation use different training banks")
     rows = [evidence.condition(source, j, cfg) for j in recipe.jobs(cfg)]
     preflight = grid_output_preflight(rows)
     streams = {

@@ -7,9 +7,9 @@ from experiments.exp180.code.custom.context import component, resolve
 
 ROOT = Path(__file__).resolve().parents[5]
 import numpy as np
-from pingstore.library import write_json_atomic
 
 from experiments.exp180.code.custom.decision_budget import recipe
+from libraries.atomic import write_json_atomic
 
 
 def threshold_index(accuracy, threshold):

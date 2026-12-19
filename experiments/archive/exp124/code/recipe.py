@@ -13,9 +13,10 @@ execution, optimization, recording and snapshots use native SNNLab facilities.
 
 from dataclasses import asdict
 
-from experiments.exp124.code.custom import extensions  # noqa: F401
 from snnlab import lang
 from snnlab.sim import CheckpointSelection, Performance, TrainingMetrics
+
+from experiments.archive.exp124.code.custom import extensions  # noqa: F401
 
 
 def configuration(

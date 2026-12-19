@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from pingstore.core import run_root
 
+from experiments.fixtures import fixture_path
 from libraries.modal_dispatcher import __main__ as cli
 from libraries.modal_dispatcher import jobs, request
 from libraries.modal_dispatcher.tests.test_jobs import Worker
@@ -53,6 +53,7 @@ def test_unlisted_experiment_freezes_command_resources_and_device(experiment):
     )
     assert worker.calls == 1
     assert receipt["plan"] == {
+        "selectors": {},
         "entrypoint": "experiments/exp999/code/compute.py",
         "arguments": ["--protocol", "fixture"],
         "environment": environment,
@@ -178,8 +179,9 @@ def test_cli_check_does_not_import_training_app(monkeypatch, capsys):
 
 
 def test_every_current_compute_entrypoint_supports_dispatch():
-    for path in (REPO / "experiments").glob("exp[0-9][0-9][0-9]/code/compute.py"):
-        request.validate_request(REPO, path.parent.parent.name, [], {})
+    for base in (REPO / "experiments", REPO / "experiments/archive"):
+        for path in base.glob("exp[0-9][0-9][0-9]/code/compute.py"):
+            request.validate_request(REPO, path.parent.parent.name, [], {})
 
 
 @pytest.mark.parametrize("image_sources", ["tools", "libraries"])
@@ -215,21 +217,15 @@ def test_remote_worker_subprocess_and_collector_round_trip(
         + f"""
 import json, os, sys
 from pathlib import Path
-sys.path.insert(0, {str(REPO / "libraries")!r})
-from pingstore.library import write_json_atomic, run_root
-from pingstore.tests.fixtures import write_fixture_json
+sys.path.insert(0, {str(REPO)!r})
+from experiments.fixtures import write_fixture_json
 args = parser.parse_args()
-destination = run_root(Path("experiments"), args.run_id)
-directory = destination.with_name("." + args.run_id + ".tmp")
-reservation = json.loads((directory / ".reservation.json").read_text())
-record = dict(reservation, scope="full", collection="fixture", inputs={{}},
-              execution={{}}, provenance={{}}, created_at="2026-10-20T12:00:00+00:00")
-(directory / "export" / "result.json").write_text(json.dumps(
+directory=Path("experiments/exp999/data/live/compute")
+directory.mkdir(parents=True)
+record=dict(experiment="exp999",stage="compute",run_id="exp999-new-compute",inputs={{}},execution={{}})
+(directory/"result.json").write_text(json.dumps(
     dict(protocol=args.protocol, device=os.environ["SNNLAB_DEVICE"])))
-(directory / ".reservation.json").unlink()
-
-write_fixture_json(directory / "details.json", record)
-directory.rename(destination)
+write_fixture_json(directory/"details.json",record)
 """
     )
 
@@ -258,7 +254,7 @@ directory.rename(destination)
         gpu="none",
         cpu=1,
     )
-    _, reservation, _ = jobs.pending(experiment / "experiments", receipt["run_id"])
+    reservation = dict(experiment="exp999", run_id=receipt["run_id"])
     app_path = Path(__file__).resolve().parents[1] / "app.py"
     tree = ast.parse(app_path.read_text())
     function = next(
@@ -305,8 +301,8 @@ directory.rename(destination)
         call_factory=lambda _: pytest.fail("must use volume marker"),
     )
     assert result["status"] == "collected"
-    directory = run_root(experiment / "experiments", receipt["run_id"])
-    assert json.loads((directory / "export" / "result.json").read_text()) == {
+    directory = fixture_path(experiment / "experiments", receipt["run_id"])
+    assert json.loads((directory / "result.json").read_text()) == {
         "protocol": "fixture value",
         "device": "cpu",
     }

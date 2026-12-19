@@ -1,5 +1,5 @@
 # ty type-checker configuration for pinglab.
-# Python includes Pingstore and experiment runners; the SNN library is external.
+# Python includes compute adapters and experiment runners; the SNN library is external.
 
 [environment]
 python-version = "3.10"
@@ -8,8 +8,10 @@ root = ["experiments", "."]
 
 [src]
 exclude = [
-    "experiments/archive",
+    "experiments/exp*/data",
+    "experiments/archive/exp*/data",
     ".venv",
+    ".storage-history",
     # Engine staging (machine-managed) + generated output — not our
     # type-checked surface.
     "artifacts",

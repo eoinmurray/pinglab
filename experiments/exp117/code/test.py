@@ -6,11 +6,11 @@ SNNLab owns the numerical model; no second gain, flow or Jacobian is retained.
 
 import numpy as np
 import pytest
-from pingstore.library import load_json
-from pingstore.live import read_stage, verify, workspace
 from snnlab import meanfield as mf
 
 from experiments.exp117.code import analyse, compute, recipe
+from experiments.recordings import metadata_hashes, read_recording
+from libraries.atomic import load_json
 
 
 @pytest.mark.parametrize("tau", recipe.MEAN_FIELD_CHOICES["tau_GABA_sweep_ms"])
@@ -45,17 +45,6 @@ def test_native_decay_sweep_and_export_units(tau):
 
 
 def test_native_live_stage_chain(tmp_path, monkeypatch):
-    from pingstore import live as core
-
-    monkeypatch.setattr(
-        core,
-        "capture_code",
-        lambda repo: {
-            "git_commit": "0" * 40,
-            "dirty": False,
-            "code_dirty": False,
-        },
-    )
 
     cfg = recipe.configuration()
     # Isolated integration coverage: retain both drive directions and the native
@@ -68,9 +57,9 @@ def test_native_live_stage_chain(tmp_path, monkeypatch):
     monkeypatch.setattr(recipe, "configuration", lambda: cfg)
     for module in (compute, analyse):
         monkeypatch.setattr(module, "REPO", tmp_path)
-    slot = workspace(tmp_path / "experiments", recipe.SLUG)
+    slot = tmp_path / "experiments" / recipe.SLUG / "data/live"
     compute.compute()
-    computed = read_stage(slot, "compute")
+    computed = read_recording(slot / "compute")
     saved = load_json(computed.file("mean-field-model.json"))
     assert saved["states"]["E.rate"]["unit"] == "Hz"
     assert computed.details["execution"]["environment"]["snnlab"]
@@ -83,8 +72,8 @@ def test_native_live_stage_chain(tmp_path, monkeypatch):
         assert np.isfinite(data["states_up"]).all()
         assert np.isfinite(data["states_down"]).all()
     analyse.analyse()
-    verify(slot)
-    analysed = read_stage(slot, "analyse")
+    metadata_hashes(slot)
+    analysed = read_recording(slot / "analyse")
     assert all(load_json(analysed.file("results.json"))["result"]["checks"].values())
     assert analysed.file("plot_coordinates.json").is_file()
 

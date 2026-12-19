@@ -1,7 +1,7 @@
 """Exp022 analysis: read completed computation, retain numbers and plot-ready arrays.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 from __future__ import annotations
@@ -17,13 +17,8 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(REPO / "experiments"), str(REPO / "libraries")]
 
-from pingstore.library import (
-    PingstoreError,
-    load_json,
-    operation_lock,
-    write_json_atomic,
-)
-from pingstore.live import live_stage, read_stage, verify, workspace
+import os
+from types import SimpleNamespace
 
 from experiments.exp022.code import recipe
 from experiments.exp022.code.custom import bank as bank_io
@@ -31,6 +26,13 @@ from experiments.exp022.code.custom.checkpoints import (
     checkpoint_provenance,
     epoch_metrics,
 )
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    read_recording,
+    trial_summary,
+)
+from libraries.atomic import load_json, operation_lock, replacement, write_json_atomic
 
 
 def format_duration(seconds: float) -> str:
@@ -164,7 +166,7 @@ def bank_composition(record: dict, names: set[str]) -> dict | None:
     plan = reuse["plan"]
     reused, new = set(plan["reused_cells"]), set(plan["new_cells"])
     if reused & new or reused | new != names:
-        raise PingstoreError("bank reuse partition does not match the measured cells")
+        raise ValueError("bank reuse partition does not match the measured cells")
     return {
         "reused_cells": len(reused),
         "new_cells": len(new),
@@ -226,10 +228,9 @@ def students(compute):
 
 
 def analyse():
-    slot = workspace(REPO / "experiments", recipe.SLUG)
+    slot = REPO / "experiments" / recipe.SLUG / "data/live"
     with operation_lock(slot.parent):
-        verify(slot)
-        return measure(read_stage(slot, "compute"))
+        return measure(read_recording(slot / "compute"))
 
 
 def measure(compute):
@@ -245,21 +246,42 @@ def measure(compute):
     try:
         cells = recipe.cells_for_names(actual)
     except ValueError as exc:
-        raise PingstoreError(str(exc)) from exc
+        raise ValueError(str(exc)) from exc
     started = time.monotonic()
-    with live_stage(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        compute=compute,
-        configuration={
-            "measurement": "retained epoch curves and fixed-probe diagnostics",
-            "schema": "exp022.measurement/v3",
-            "spectral_timebase": "realized_bin_duration_ms",
-            "spectral_smoothing_sigma_ms": 3.0,
-            "population_rate_bins": "1 ms, final partial bin normalized by its actual width",
-        },
-    ) as run:
+    target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
+    stage_inputs = {"compute": compute}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG,
+            "analyse",
+            {
+                "measurement": "retained epoch curves and fixed-probe diagnostics",
+                "schema": "exp022.measurement/v3",
+                "spectral_timebase": "realized_bin_duration_ms",
+                "spectral_smoothing_sigma_ms": 3.0,
+                "population_rate_bins": "1 ms, final partial bin normalized by its actual width",
+            },
+            stage_inputs,
+        )
+        run = SimpleNamespace(
+            directory=result_dir,
+            export=result_dir,
+            scratch=result_dir / ".scratch",
+            details=trial_metadata,
+            run_id=trial_metadata["run_id"],
+        )
+        run.scratch.mkdir()
         rows, plots, configurations = [], [], {}
         snapshots = []
         raster_files = {}
@@ -270,7 +292,7 @@ def measure(compute):
             config = load_json(directory / "config.json")
             history = epoch_metrics(directory)
             if not history:
-                raise PingstoreError(f"no retained epoch history: {cell['name']}")
+                raise ValueError(f"no retained epoch history: {cell['name']}")
             e_rate, i_rate = bank_io.final_rates(directory)
             rows.append(
                 {
@@ -441,6 +463,14 @@ def measure(compute):
                 f"Missing raw seed-42 probes: {len(missing_snapshots)}. No training or simulation "
                 "was performed. Missing historical recordings are not reconstructed.\n"
             )
+        shutil.rmtree(run.scratch)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", run.details)
+        write_json_atomic(result_dir / "run.json", trial_summary(run.details))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     return run.run_id
 
 
@@ -457,7 +487,7 @@ def export_finetuning(bank, cells, destination_root):
         bank.file(cell, "config.json")
         bank.file(cell, "metrics.json")
         checkpoint = bank.file(cell, pin["filename"])
-        from pingstore.library import file_sha256
+        from experiments.recordings import file_sha256
 
         if file_sha256(checkpoint) != pin["sha256"]:
             raise ValueError("Checkpoint checksum mismatch")

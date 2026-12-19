@@ -2,37 +2,47 @@
 
 Run compute.py with an explicit --source compute ID and optional --input-rate-hz.
 Save frozen-model recordings, native snapshots and input/refinement checks in a
-new Pingstore compute run. Analysis and presentation are invoked independently."""
+new experiment compute run. Analysis and presentation are invoked independently."""
 
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
 import json
+import shutil
+from types import SimpleNamespace
 
 import numpy as np
 import torch
-from experiments.exp142.code import recipe
-from experiments.exp142.code.analyse import (
+
+from experiments.archive.exp142.code import recipe
+from experiments.archive.exp142.code.analyse import (
     arrays,
     check_anchor,
     refinement_check,
     validate,
 )
-from experiments.exp142.code.custom.continuous import simulate_continuous
-from experiments.exp142.code.custom.discrete import execute
-from experiments.exp142.code.custom.external_artifacts import external_execution
-from experiments.exp142.code.custom.inputs import encode_sample, event_digest
-from experiments.exp142.code.custom.source import source_data, source_recording
-from pingstore.library import file_sha256, source_run, stage_run, write_json_atomic
+from experiments.archive.exp142.code.custom.continuous import simulate_continuous
+from experiments.archive.exp142.code.custom.discrete import execute
+from experiments.archive.exp142.code.custom.external_artifacts import external_execution
+from experiments.archive.exp142.code.custom.inputs import encode_sample, event_digest
+from experiments.archive.exp142.code.custom.source import source_data, source_recording
+from experiments.recordings import (
+    describe_trial,
+    file_sha256,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def compute(identity, *, run_id=None, input_rate_hz=None):
     cfg = recipe.configuration(input_rate_hz=input_rate_hz)
-    source = source_run(
+    source = selected_input(
         REPO / "experiments",
         identity,
         experiment="exp141",
@@ -41,14 +51,20 @@ def compute(identity, *, run_id=None, input_rate_hz=None):
     )
     source_events, models, pixels, label, partition = source_data(source, cfg)
     torch.set_num_threads(cfg["cpu_threads"])
-    with stage_run(
-        REPO,
-        "exp142",
-        "compute",
-        inputs={"trained": source},
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / "exp142" / "data/live"
+    stage_inputs = {"trained": source}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp142", "compute", cfg, stage_inputs)
+        run = SimpleNamespace(
+            directory=result_dir,
+            export=result_dir,
+            scratch=result_dir / ".scratch",
+            details=trial_metadata,
+            run_id=trial_metadata["run_id"],
+        )
+        run.scratch.mkdir()
         run.details["scientific_artifacts"] = dict(
             snapshot_stages={
                 f"{mode}-{case}": ["start"]
@@ -108,6 +124,14 @@ def compute(identity, *, run_id=None, input_rate_hz=None):
             raise ValueError("shared input changed")
         write_json_atomic(run.export / "audit.json", audit)
         write_json_atomic(run.export / "checks.json", checks)
+        shutil.rmtree(run.scratch)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", run.details)
+        write_json_atomic(result_dir / "run.json", trial_summary(run.details))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     return run.run_id
 
 
@@ -220,7 +244,7 @@ def simulate_models(run, source, models, source_events, cfg, audit, label):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     parser.add_argument("--input-rate-hz", type=float)
     args = parser.parse_args()
     compute(args.source, run_id=args.run_id, input_rate_hz=args.input_rate_hz)

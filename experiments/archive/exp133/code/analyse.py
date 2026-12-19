@@ -7,14 +7,15 @@ import argparse
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 import numpy as np
-from experiments.exp133.code import recipe
-from experiments.exp133.code.custom import evidence, inputs, sender_receiver
-from pingstore.library import write_json_atomic
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import find_peaks
+
+from experiments.archive.exp133.code import recipe
+from experiments.archive.exp133.code.custom import evidence, inputs, sender_receiver
+from libraries.atomic import write_json_atomic
 
 
 def rhythm(spikes, *, settling_ms=recipe.SETTLING_MS):
@@ -282,8 +283,11 @@ def analyse(identity, *, run_id=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.add_argument(
+        "--source",
+        default="exp133/live/compute",
+    )
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     analyse(args.source, run_id=args.run_id)
 

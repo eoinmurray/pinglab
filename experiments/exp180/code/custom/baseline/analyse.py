@@ -11,9 +11,9 @@ REPO = Path(__file__).resolve().parents[5]
 import time
 
 import numpy as np
-from pingstore.library import PingstoreError, write_json_atomic
 
 from experiments.exp180.code.custom.baseline import evidence, inputs, recipe
+from libraries.atomic import write_json_atomic
 
 MEASUREMENT_V1 = {
     "schema": "exp025.measurement/v1",
@@ -60,8 +60,9 @@ def analyse_dynamics(identity, *, run_id=None):
     import hashlib
     import shutil
 
-    from pingstore.library import load_json
     from scipy.signal import welch
+
+    from libraries.atomic import load_json
 
     started = time.monotonic()
     computed = resolve(
@@ -73,7 +74,7 @@ def analyse_dynamics(identity, *, run_id=None):
         **recipe.dynamics_configuration(cfg["baseline_analysis"]),
         "image_index": cfg["image_index"],
     }:
-        raise PingstoreError("TR01 dynamics configuration differs")
+        raise ValueError("TR01 dynamics configuration differs")
     baseline = resolve(
         REPO / "experiments",
         cfg["baseline_analysis"],
@@ -94,7 +95,7 @@ def analyse_dynamics(identity, *, run_id=None):
             stimulus["drive"][:, anchor].astype(bool).tobytes()
         ).hexdigest()
         if sensory_hash != result["anchor_input_sha256"]:
-            raise PingstoreError("Anchor stimulus hash differs")
+            raise ValueError("Anchor stimulus hash differs")
     for kind in ("coba", "ping"):
         with (
             np.load(baseline.file(f"raster__{kind}.npz")) as raster,
@@ -106,7 +107,7 @@ def analyse_dynamics(identity, *, run_id=None):
                 if pin["training_cell"] == kind + "__canonical__seed42"
             )
             if pin != result["source_checkpoints"][kind]:
-                raise PingstoreError("Raster and response checkpoints differ")
+                raise ValueError("Raster and response checkpoints differ")
             for pop in ("e", "i"):
                 expected = np.bincount(
                     raster[pop + "_cell"], minlength=int(raster["n_" + pop])
@@ -135,7 +136,7 @@ def analyse_dynamics(identity, *, run_id=None):
             )
             power = float(np.trapezoid(density[band], frequency[band]))
             if not np.isfinite(power) or power <= 0:
-                raise PingstoreError("Cannot normalize a zero-power spectrum")
+                raise ValueError("Cannot normalize a zero-power spectrum")
             normalized = density / power
             np.testing.assert_allclose(
                 np.trapezoid(normalized[band], frequency[band]), 1.0, rtol=1e-12

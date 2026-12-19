@@ -1,7 +1,7 @@
 """Simulate each unique pool-size control; never aggregate, draw or publish.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 import argparse
@@ -9,16 +9,17 @@ import os
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import torch
-from experiments.exp047.code import recipe
-from experiments.exp047.code.custom import evidence, inputs
-from experiments.exp047.code.custom.network_artifacts import model_execution
-from pingstore.library import PingstoreError, write_json_atomic
 from snnlab.lang import duration_steps
 from snnlab.sim import GraphExecutor, plan_graph, resolve_device
+
+from experiments.archive.exp047.code import recipe
+from experiments.archive.exp047.code.custom import evidence, inputs
+from experiments.archive.exp047.code.custom.network_artifacts import model_execution
+from libraries.atomic import write_json_atomic
 
 
 def initial_draws(training, *, ei_strength=None):
@@ -162,11 +163,11 @@ def compute(*, run_id=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id", help="unused v4 identity reserved before dispatch")
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     try:
         compute(run_id=args.run_id)
-    except (PingstoreError, OSError, KeyError, ValueError) as exc:
+    except (ValueError, OSError, KeyError) as exc:
         parser.exit(1, f"exp047 compute: {exc}\n")
 
 

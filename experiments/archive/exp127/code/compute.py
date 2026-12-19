@@ -1,7 +1,7 @@
 """Train and record the introductory classifier using SNNLab lang and sim.
 
 Invoke this stage independently through its CLI; it records configuration,
-provenance and scientific outputs in Pingstore. Importing the module does not
+provenance and scientific outputs in experiment. Importing the module does not
 launch computation or another stage.
 """
 
@@ -10,16 +10,13 @@ import sys
 import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+
 
 import numpy as np
 import snnlab
 import torch
-from experiments.exp127.code.custom.network_artifacts import model_execution
-from experiments.exp127.code.dataset import dataset
-from experiments.exp127.code.recipe import SLUG, author_network, configuration
-from pingstore.library import stage_run, write_json_atomic
 from snnlab.sim import (
     CheckpointSelection,
     DenseArrayBinding,
@@ -31,6 +28,16 @@ from snnlab.sim import (
     simulate,
     train,
 )
+
+from experiments.archive.exp127.code.custom.network_artifacts import model_execution
+from experiments.archive.exp127.code.dataset import dataset
+from experiments.archive.exp127.code.recipe import SLUG, author_network, configuration
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def compute(*, run_id=None):
@@ -45,10 +52,15 @@ def compute(*, run_id=None):
         name: DenseArrayBinding("inputs", torch.from_numpy(values[0]))
         for name, values in sets.items()
     }
-    with stage_run(REPO, SLUG, "compute", configuration=cfg, run_id=run_id) as run:
-        path = bundle.write(run.export / "classifier.bundle", visualise=False)
-        bundle.visualise(run.export / "circuit.svg", view="circuit")
-        run.details["scientific_artifacts"] = {
+    target_dir = REPO / "experiments/archive" / SLUG / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(SLUG, "compute", cfg, stage_inputs)
+        path = bundle.write(result_dir / "classifier.bundle", visualise=False)
+        bundle.visualise(result_dir / "circuit.svg", view="circuit")
+        trial_metadata["scientific_artifacts"] = {
             "snapshot_stages": {
                 "teaching-train": ["end"],
                 "train": ["end"],
@@ -57,7 +69,7 @@ def compute(*, run_id=None):
             }
         }
         np.savez_compressed(
-            run.export / "dataset.npz",
+            result_dir / "dataset.npz",
             **{
                 f"{name}_{field}": value
                 for name, values in sets.items()
@@ -67,9 +79,9 @@ def compute(*, run_id=None):
             },
         )
         np.savez_compressed(
-            run.export / "training_trace.npz",
+            result_dir / "training_trace.npz",
             **training_trace(
-                bundle, path, sets["train"], run.export / "teaching-train", cfg
+                bundle, path, sets["train"], result_dir / "teaching-train", cfg
             ),
         )
         started = time.perf_counter()
@@ -88,18 +100,18 @@ def compute(*, run_id=None):
             seed=cfg["seed"],
             device=cfg["device"],
             checkpoint_selection=CheckpointSelection(include_initial=True),
-            save_final_checkpoint=run.export / "final.checkpoint",
-            save_selected_checkpoint=run.export / "selected.checkpoint",
+            save_final_checkpoint=result_dir / "final.checkpoint",
+            save_selected_checkpoint=result_dir / "selected.checkpoint",
             performance=Performance(**cfg["performance"]),
             snapshot=SnapshotSpec(
-                path=run.export / "train" / "end", stage="end", parameters=True
+                path=result_dir / "train" / "end", stage="end", parameters=True
             ),
         )
         if trained.selected_checkpoint is None:
             raise ValueError("training did not select a checkpoint")
         training_seconds = time.perf_counter() - started
         write_json_atomic(
-            run.export / "learning.json",
+            result_dir / "learning.json",
             {
                 "epochs": trained.metrics["epochs"],
                 "selection": trained.selected_checkpoint.selection_record,
@@ -109,7 +121,7 @@ def compute(*, run_id=None):
         selected = trained.selected_checkpoint
         for mode, checkpoint in (
             ("before", None),
-            ("after", run.export / "selected.checkpoint"),
+            ("after", result_dir / "selected.checkpoint"),
         ):
             result = simulate(
                 bundle=path,
@@ -119,7 +131,7 @@ def compute(*, run_id=None):
                 device=cfg["device"],
                 performance=Performance(**cfg["performance"]),
                 snapshot=SnapshotSpec(
-                    path=run.export / f"{mode}--simulation" / "start",
+                    path=result_dir / f"{mode}--simulation" / "start",
                     stage="start",
                     parameters=True,
                 ),
@@ -140,8 +152,8 @@ def compute(*, run_id=None):
                 ),
                 flush=True,
             )
-        np.savez_compressed(run.export / "recording.npz", **recordings)
-        run.details["execution"].update(
+        np.savez_compressed(result_dir / "recording.npz", **recordings)
+        trial_metadata["execution"].update(
             {
                 "device": "cpu",
                 "cpu_threads": 1,
@@ -161,8 +173,13 @@ def compute(*, run_id=None):
             round(training_seconds, 2),
             flush=True,
         )
-    print(run.run_id)
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    print(trial_metadata["run_id"])
+    return trial_metadata["run_id"]
 
 
 def training_trace(bundle, bundle_path, values, artifacts, cfg):
@@ -219,5 +236,5 @@ def training_trace(bundle, bundle_path, values, artifacts, cfg):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id", help="identity reserved before remote dispatch")
+    parser.set_defaults(run_id=None)
     compute(**vars(parser.parse_args()))

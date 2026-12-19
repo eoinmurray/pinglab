@@ -1,7 +1,5 @@
 """Timestep scientific adapter, based on exp044."""
 
-from pingstore.library import PingstoreError
-
 from experiments.exp180.code.custom.context import component, resolve
 from experiments.exp180.code.custom.timestep import recipe
 
@@ -34,7 +32,7 @@ def configuration(compute) -> dict:
             "checkpoint_policy",
         ):
             if key in current and cfg.get(key) != current[key]:
-                raise PingstoreError(f"Historical {key} differs")
+                raise ValueError(f"Historical {key} differs")
         return cfg
     if (
         not isinstance(cfg, dict)
@@ -45,7 +43,7 @@ def configuration(compute) -> dict:
             smoke=cfg["profile"] == "smoke",
         )
     ):
-        raise PingstoreError("unsupported or inconsistent retained exp044 recipe")
+        raise ValueError("unsupported or inconsistent retained exp044 recipe")
     if set(compute.details["inputs"]) != {"bank"}:
-        raise PingstoreError("exp044 compute must pin exactly its training bank")
+        raise ValueError("exp044 compute must pin exactly its training bank")
     return cfg

@@ -11,15 +11,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
-from experiments.exp148.code import dataset, recipe
-from experiments.exp148.code.analyse import (
-    measure,
-    measure_hold_dynamics,
-    validate_events,
-    window_spectra,
-)
-from experiments.exp148.code.compute import execute
-from experiments.exp148.code.present import transition_figure
 from snnlab.sim import (
     DenseArrayBinding,
     Performance,
@@ -28,6 +19,18 @@ from snnlab.sim import (
     SnapshotSpec,
     simulate,
 )
+
+from experiments.archive.exp148.code import dataset, recipe
+from experiments.archive.exp148.code.analyse import (
+    measure,
+    measure_hold_dynamics,
+    validate_events,
+    window_spectra,
+)
+from experiments.archive.exp148.code.compute import execute
+from experiments.archive.exp148.code.custom.plots import transition_figure
+from experiments.fixtures import fixture_stage
+from experiments.recordings import selected_input
 
 
 def small_configuration(**overrides):
@@ -247,8 +250,8 @@ def test_no_cross_experiment_or_scratch_dependency():
                 else []
             )
             assert not any(
-                name.startswith("experiments.exp")
-                and not name.startswith("experiments.exp148")
+                name.startswith(("experiments.exp", "experiments.archive.exp"))
+                and not name.startswith("experiments.archive.exp148")
                 for name in names
             )
         if path.name != "test.py":
@@ -320,29 +323,18 @@ def test_mean_field_rejects_unhandled_graph_modulation():
 def test_mean_field_stage_uses_native_source_and_preserves_outputs(
     tmp_path, monkeypatch
 ):
-    from experiments.exp148.code import compute
-    from pingstore import core
-    from pingstore.library import load_json, source_run, stage_run
-
-    monkeypatch.setattr(
-        core,
-        "capture_code",
-        lambda repo, directory: {
-            "git_commit": "0" * 40,
-            "dirty": False,
-            "code_dirty": False,
-        },
-    )
+    from experiments.archive.exp148.code import compute
+    from libraries.atomic import load_json
 
     monkeypatch.setattr(compute, "REPO", tmp_path)
     cfg = small_configuration()
-    with stage_run(tmp_path, "exp148", "compute", configuration=cfg) as run:
+    with fixture_stage(tmp_path, "exp148", "compute", configuration=cfg) as run:
         run.details["scientific_artifacts"] = dict(
             snapshot_stages={"simulation": ["start"]}
         )
         execute(cfg, run.export / "simulation")
     identity = compute.compute_mean_field(run.run_id)
-    model_run = source_run(tmp_path / "experiments", identity)
+    model_run = selected_input(tmp_path / "experiments", identity)
     assert model_run.details["inputs"]["spiking"]["run_id"] == run.run_id
     assert model_run.details["execution"]["snnlab_version"]
     saved = load_json(model_run.file("mean-field-model.json"))

@@ -6,9 +6,9 @@ REPO = Path(__file__).resolve().parents[5]
 
 
 import numpy as np
-from pingstore.library import write_json_atomic
 
 from experiments.exp180.code.custom.participation import evidence, inputs, recipe
+from libraries.atomic import write_json_atomic
 
 
 def analyse(identity, frequency_id, *, run_id=None):

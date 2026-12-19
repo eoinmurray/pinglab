@@ -1,6 +1,6 @@
 """Check membrane interventions, input pairing and measurement conventions.
 
-Run uv run pytest experiments/exp134/code/test.py. Synthetic inputs exercise the
+Run uv run pytest experiments/archive/exp134/code/test.py. Synthetic inputs exercise the
 network and estimators without loading scientific run artifacts or importing
 implementation code from another experiment.
 
@@ -10,9 +10,10 @@ weighting when participation draws are missing."""
 
 import numpy as np
 import torch
-from experiments.exp134.code import compute, recipe
-from experiments.exp134.code.analyse import dynamics
 from snnlab.sim import Performance, build
+
+from experiments.archive.exp134.code import compute, recipe
+from experiments.archive.exp134.code.analyse import dynamics
 
 
 def test_balanced_nested_sample_and_single_shared_baseline():
@@ -173,7 +174,7 @@ def test_native_start_snapshot_preserves_frozen_weights(tmp_path):
 def test_participation_preserves_equal_image_weight_with_missing_draws(
     tmp_path, monkeypatch
 ):
-    from experiments.exp134.code import analyse
+    from experiments.archive.exp134.code import analyse
 
     def fake_dynamics(e, i, settings):
         participation = [10.0, 30.0, 80.0, None][int(e[0, 0])]

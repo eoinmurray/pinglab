@@ -4,14 +4,9 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from pingstore.core import run_root
-from pingstore.library import (
-    PingstoreError,
-    initialize_layout,
-    load_json,
-    write_json_atomic,
-)
 
+from experiments.fixtures import fixture_path, write_fixture_json
+from libraries.atomic import load_json
 from libraries.modal_dispatcher import jobs
 
 
@@ -25,10 +20,7 @@ class Worker:
     def spawn(self, experiment, reservation, dispatch, **arguments):
         self.calls += 1
         self.identity = reservation["run_id"]
-        receipt = load_json(
-            run_root(self.root, self.identity).with_name(f".{self.identity}.tmp")
-            / jobs.RECEIPT
-        )
+        receipt = load_json(jobs.job_folder(self.root, self.identity) / jobs.RECEIPT)
         assert receipt["function_call_id"] is None
         assert arguments["submission"] == receipt
         # No get() exists: dispatch must return without waiting for this call.
@@ -67,10 +59,10 @@ class Volume:
 
 def completed_volume(tmp_path, receipt, inputs=None):
     source = tmp_path / "remote" / receipt["run_id"]
-    initialize_layout(source, receipt["experiment"])
-    (source / "export" / "result.json").write_text('{"value": 42}')
+    source.mkdir(parents=True)
+    (source / "result.json").write_text('{"value": 42}')
     record = {
-        "schema": "pingstore.run/v4",
+        "schema": "pinglab.run/v4",
         "run_id": receipt["run_id"],
         "experiment": receipt["experiment"],
         "stage": "compute",
@@ -82,7 +74,7 @@ def completed_volume(tmp_path, receipt, inputs=None):
         "execution": {},
         "provenance": {},
     }
-    from pingstore.tests.fixtures import write_fixture_json
+    from experiments.fixtures import write_fixture_json
 
     write_fixture_json(source / "details.json", record)
     files = {
@@ -90,7 +82,11 @@ def completed_volume(tmp_path, receipt, inputs=None):
         for p in source.rglob("*")
         if p.is_file()
     }
-    names = [p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()]
+    names = {
+        p.relative_to(source).as_posix(): p.stat().st_size
+        for p in source.rglob("*")
+        if p.is_file()
+    }
     files[f"{receipt['dispatch']}/completion.json"] = json.dumps(
         {"run_id": receipt["run_id"], "dispatch": receipt["dispatch"], "files": names}
     ).encode()
@@ -106,10 +102,7 @@ def no_call(_):
 def test_dispatch_returns_with_saved_call_id(tmp_path):
     receipt = submission(tmp_path)
     assert (
-        load_json(
-            run_root(tmp_path, receipt["run_id"]).with_name(f".{receipt['run_id']}.tmp")
-            / jobs.RECEIPT
-        )
+        load_json(jobs.job_folder(tmp_path, receipt["run_id"]) / jobs.RECEIPT)
         == receipt
     )
 
@@ -131,7 +124,7 @@ def test_execution_plan_is_persisted_before_spawn(tmp_path):
     )
     assert worker.calls == 1
     assert receipt["plan"] == plan
-    assert jobs.pending(tmp_path, receipt["run_id"])[2]["plan"] == plan
+    assert jobs.pending(tmp_path, receipt["run_id"])[1]["plan"] == plan
 
 
 def test_failed_spawn_keeps_prepared_receipt_and_never_retries(tmp_path):
@@ -147,9 +140,7 @@ def test_failed_spawn_keeps_prepared_receipt_and_never_retries(tmp_path):
             tmp_path, "exp999", worker, options={}, arguments={}, app_id="ap-fixture"
         )
     assert worker.calls == 1
-    receipt = load_json(
-        next((tmp_path / "exp999/data").glob("run*/.*.tmp")) / jobs.RECEIPT
-    )
+    receipt = load_json(next((tmp_path / ".jobs").iterdir()) / jobs.RECEIPT)
     assert receipt["function_call_id"] is None
     _, state = jobs.completed_files(receipt, Volume({}), no_call)
     assert state == "submission_unknown"
@@ -175,7 +166,7 @@ def test_pending_poll_is_nonblocking_and_does_not_download(tmp_path):
         call_factory=factory,
     )
     assert result["status"] == "pending"
-    assert not (run_root(tmp_path, receipt["run_id"])).exists()
+    assert not (fixture_path(tmp_path, receipt["run_id"])).exists()
 
 
 def test_remote_failure_propagates_without_resubmission(tmp_path):
@@ -200,19 +191,17 @@ def test_collect_after_dispatcher_exits_and_repeat_without_network(tmp_path):
         tmp_path, receipt["run_id"], collect=True, volume=volume, call_factory=no_call
     )
     assert result["status"] == "collected"
-    destination = run_root(tmp_path, receipt["run_id"])
+    destination = fixture_path(tmp_path, receipt["run_id"])
     record = load_json(destination / "details.json")
     assert record["execution"]["modal"]["function_call_id"] == "fc-fixture"
-    assert not (
-        run_root(tmp_path, receipt["run_id"]).with_name(f".{receipt['run_id']}.tmp")
-    ).exists()
+    assert (jobs.job_folder(tmp_path, receipt["run_id"]) / "collected.json").is_file()
     assert jobs.check(tmp_path, receipt["run_id"])["status"] == "collected"
 
 
 def test_interrupted_transfer_retries_without_spawning(tmp_path):
     receipt = submission(tmp_path)
     volume = completed_volume(tmp_path, receipt)
-    volume.interrupt = f"{receipt['remote_path']}/export/result.json"
+    volume.interrupt = f"{receipt['remote_path']}/result.json"
     with pytest.raises(ConnectionError):
         jobs.check(
             tmp_path,
@@ -221,7 +210,7 @@ def test_interrupted_transfer_retries_without_spawning(tmp_path):
             volume=volume,
             call_factory=no_call,
         )
-    assert not (run_root(tmp_path, receipt["run_id"])).exists()
+    assert not (fixture_path(tmp_path, receipt["run_id"])).exists()
     assert (
         jobs.check(
             tmp_path,
@@ -234,15 +223,17 @@ def test_interrupted_transfer_retries_without_spawning(tmp_path):
     )
 
 
-@pytest.mark.parametrize("corruption", ["path", "origin", "identity"])
+@pytest.mark.parametrize("corruption", ["path", "origin", "identity", "truncated"])
 def test_invalid_download_never_becomes_visible(tmp_path, corruption):
     receipt = submission(tmp_path)
     volume = completed_volume(tmp_path, receipt)
     key = f"{receipt['dispatch']}/completion.json"
     if corruption == "path":
         marker = json.loads(volume.files[key])
-        marker["files"].append("../../escape")
+        marker["files"]["../../escape"] = 1
         volume.files[key] = json.dumps(marker).encode()
+    elif corruption == "truncated":
+        volume.files[receipt["remote_path"] + "/result.json"] = b""
     elif corruption == "origin":
         key = f"{receipt['remote_path']}/details.json"
         record = json.loads(volume.files[key])
@@ -253,7 +244,7 @@ def test_invalid_download_never_becomes_visible(tmp_path, corruption):
         record = json.loads(volume.files[key])
         record["id"] = "different"
         volume.files[key] = json.dumps(record).encode()
-    with pytest.raises(PingstoreError):
+    with pytest.raises(ValueError):
         jobs.check(
             tmp_path,
             receipt["run_id"],
@@ -261,37 +252,48 @@ def test_invalid_download_never_becomes_visible(tmp_path, corruption):
             volume=volume,
             call_factory=no_call,
         )
-    assert not (run_root(tmp_path, receipt["run_id"])).exists()
+    assert not (fixture_path(tmp_path, receipt["run_id"])).exists()
 
 
 def test_collect_phase_preserves_scope(tmp_path):
     receipt = submission(tmp_path)
-    identity = jobs.reserve_stage(
-        tmp_path,
-        "exp999",
-        "compute",
-        origin=f"modal-{receipt['dispatch']}",
-        phase="gpu-benchmark",
-    )
-    receipt = {
-        **receipt,
-        "run_id": identity,
-        "remote_path": f"{receipt['dispatch']}/experiments/{run_root(tmp_path, identity).relative_to(tmp_path).as_posix()}",
-    }
-    write_json_atomic(
-        run_root(tmp_path, identity).with_name(f".{identity}.tmp") / jobs.RECEIPT,
-        receipt,
-    )
+    identity = receipt["run_id"]
     volume = completed_volume(tmp_path, receipt)
     key = f"{receipt['remote_path']}/details.json"
     record = json.loads(volume.files[key])
     record.update(scope="phase", phase="gpu-benchmark")
     volume.files[key] = json.dumps(record).encode()
+    marker_path = receipt["dispatch"] + "/completion.json"
+    marker = json.loads(volume.files[marker_path])
+    marker["files"]["details.json"] = len(volume.files[key])
+    volume.files[marker_path] = json.dumps(marker).encode()
     result = jobs.check(
         tmp_path, identity, collect=True, volume=volume, call_factory=no_call
     )
     assert result["status"] == "collected"
     assert (
-        load_json(run_root(tmp_path, identity) / "details.json")["phase"]
+        load_json(fixture_path(tmp_path, identity) / "details.json")["phase"]
         == "gpu-benchmark"
     )
+
+
+def test_late_job_cannot_replace_newer_local_compute(tmp_path):
+    receipt = submission(tmp_path)
+    volume = completed_volume(tmp_path, receipt)
+    folder = tmp_path / "exp999/data/live/compute"
+    folder.mkdir(parents=True)
+    write_fixture_json(
+        folder / "details.json",
+        dict(
+            experiment="exp999", stage="compute", run_id="exp999-new-compute", inputs={}
+        ),
+    )
+    with pytest.raises(ValueError, match="changed since dispatch"):
+        jobs.check(
+            tmp_path,
+            receipt["run_id"],
+            collect=True,
+            volume=volume,
+            call_factory=no_call,
+        )
+    assert load_json(folder / "run.json")["id"] == "exp999-new-compute"

@@ -1,8 +1,8 @@
 import subprocess
 
 import pytest
-from pingstore.library import PingstoreError, load_json
 
+from libraries.atomic import load_json
 from libraries.hpc.slurm_submit import submit_pipeline
 
 
@@ -26,7 +26,7 @@ def test_receipt_precedes_submission_and_blocks_repeat(tmp_path):
     assert observed == ["submitting"]
     assert jobs == {"compute": "12345"}
     assert load_json(receipt)["status"] == "submitted"
-    with pytest.raises(PingstoreError, match="already attempted"):
+    with pytest.raises(ValueError, match="already attempted"):
         submit_pipeline(
             steps=("compute",),
             command_for=lambda _step, _dependency: ["sbatch", "worker.sbatch"],

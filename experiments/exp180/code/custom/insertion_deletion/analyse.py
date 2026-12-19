@@ -8,9 +8,9 @@ from collections import defaultdict
 from math import sqrt
 
 import numpy as np
-from pingstore.library import write_json_atomic
 
 from experiments.exp180.code.custom.insertion_deletion import evidence, inputs, recipe
+from libraries.atomic import write_json_atomic
 
 MEASUREMENT = {
     "schema": "exp037.measurement/v1",

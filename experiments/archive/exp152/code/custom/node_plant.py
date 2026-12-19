@@ -8,10 +8,11 @@ import time
 
 import numpy as np
 import rclpy
-from experiments.exp152.code.custom.models import Joint
-from experiments.exp152.code.custom.node_flexor import RuntimeNode
-from experiments.exp152.code.recipe import SIDES
 from std_msgs.msg import Int64MultiArray
+
+from experiments.archive.exp152.code.custom.models import Joint
+from experiments.archive.exp152.code.custom.node_flexor import RuntimeNode
+from experiments.archive.exp152.code.recipe import SIDES
 
 
 class PlantNode(RuntimeNode):

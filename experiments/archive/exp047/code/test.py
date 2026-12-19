@@ -1,10 +1,8 @@
 """Exp047 contract regressions using synthetic metrics, never simulation.
 
-Run with `uv run pytest experiments/exp047/code/test.py`. Fixtures use temporary stores;
+Run with `uv run pytest experiments/archive/exp047/code/test.py`. Fixtures use temporary stores;
 bounded native checks validate numerical behavior without production runs.
 """
-
-from pingstore.core import run_root
 
 import json
 import subprocess
@@ -13,21 +11,19 @@ from functools import partial
 from pathlib import Path
 
 import pytest
-from experiments.exp047.code import analyse, compute, present, recipe
-from experiments.exp047.code import analyse as measurements
-from experiments.exp047.code import present as plots
-from experiments.exp047.code.custom import evidence, inputs
-from pingstore import core
-from pingstore.library import (
-    PingstoreError,
-    discover_runs,
-    load_json,
-)
-from pingstore.tests.fixtures import payload_digest, write_fixture_json
+
+from experiments.archive.exp047.code import analyse, compute, recipe
+from experiments.archive.exp047.code import analyse as measurements
+from experiments.archive.exp047.code.custom import evidence, inputs
+from experiments.archive.exp047.code.custom import plots as plots
+from experiments.archive.exp047.code.custom import plots as present
+from experiments.fixtures import payload_digest, plot_result, write_fixture_json
+from experiments.recordings import metadata_hashes
+from libraries.atomic import load_json, write_json_atomic
 
 
 def fixture_documents(cfg, item):
-    from experiments.exp047.code.recipe import (
+    from experiments.archive.exp047.code.recipe import (
         duration_configuration,
         refractory_execution_configuration,
     )
@@ -97,9 +93,6 @@ def fixture_documents(cfg, item):
 def repo(tmp_path, monkeypatch):
     for module in (compute, analyse, present):
         monkeypatch.setattr(module, "REPO", tmp_path)
-    monkeypatch.setattr(
-        core, "capture_code", lambda *a: {"git_commit": "fixture", "dirty": False}
-    )
     monkeypatch.setenv("PINGLAB_SMOKE", "1")
     calls = []
 
@@ -115,7 +108,10 @@ def repo(tmp_path, monkeypatch):
 def resign(directory):
     record = load_json(directory / "details.json")
     record["payload_digest"] = payload_digest(directory)
-    write_fixture_json(directory / "details.json", record)
+    write_json_atomic(directory / "details.json", record)
+    write_json_atomic(
+        directory.parent / "fingerprints.json", metadata_hashes(directory.parent)
+    )
 
 
 def test_independent_stages_preserve_shared_rows_and_never_publish(repo, monkeypatch):
@@ -152,7 +148,7 @@ def test_independent_stages_preserve_shared_rows_and_never_publish(repo, monkeyp
         result["raw"]["fixed_total"]["1"]["64"]
         == result["raw"]["fixed_synapse"]["0.015625"]["64"]
     )
-    assert discover_runs(root / "experiments") == []
+    assert not list((root / "experiments").glob("archive/exp*/data/run[0-9]*"))
     monkeypatch.setattr(
         measurements, "analyse_rows", lambda *a: pytest.fail("presentation aggregated")
     )
@@ -160,18 +156,18 @@ def test_independent_stages_preserve_shared_rows_and_never_publish(repo, monkeyp
         evidence, "rows", lambda *a: pytest.fail("presentation remeasured")
     )
     present_id = present.present(analysis_id)
-    output = inputs.source(root, present_id, "present")
+    output = plot_result(present_id)
     assert output.details["inputs"] == {"analysis": analysis.reference}
-    numbers = load_json(output.presentation / "numbers.json")
+    numbers = load_json(output.directory / "numbers.json")
     assert all(numbers[k] == v for k, v in result.items())
-    assert all((output.presentation / name).is_file() for name in recipe.FIGURES)
-    svg = (output.presentation / "pool_size_controls.svg").read_text()
+    assert all((output.directory / name).is_file() for name in recipe.FIGURES)
+    svg = (output.directory / "pool_size_controls.svg").read_text()
     assert "Fixed mean synapse" in svg
     assert "Fixed realised synapse" not in svg
-    assert all(p.is_file() for p in output.presentation.iterdir())
+    assert all(p.is_file() for p in output.directory.iterdir())
     assert not (root / ".artifacts").exists()
     assert inputs.source(root, compute_id, "compute").reference == original
-    assert [r["id"] for r in discover_runs(root / "experiments")] == [present_id]
+    assert not list((root / "experiments").glob("archive/exp*/data/run[0-9]*"))
 
 
 @pytest.mark.parametrize(
@@ -214,18 +210,17 @@ def test_stage_failures_remain_hidden(repo, monkeypatch, mode):
             monkeypatch.setattr(plots, "plot_controls", fail)
             command = partial(present.present, analysis_id)
     before = (
-        {p.name for p in (root / "experiments/exp047/data").glob("exp047-*")}
-        if (root / "experiments/exp047/data").exists()
+        {p.name for p in (root / "experiments/archive/exp047/data").glob("exp047-*")}
+        if (root / "experiments/archive/exp047/data").exists()
         else set()
     )
     with pytest.raises(RuntimeError, match="fixture failure"):
         command()
-    assert {p.name for p in (root / "experiments/exp047/data").glob("exp047-*")} == before
-    hidden = list((root / "experiments/exp047/data").glob(".exp047-*.tmp"))
-    assert len(hidden) == 1
-    assert (hidden[0] / ".writer.lock").exists()
-    with pytest.raises(PingstoreError, match="interrupted"):
-        command(run_id=hidden[0].name[1:-4])
+    assert {
+        p.name for p in (root / "experiments/archive/exp047/data").glob("exp047-*")
+    } == before
+    assert not list((root / "experiments/archive/exp047/data").glob(".stage-*"))
+    assert not (root / ".build/figures/exp047").exists()
 
 
 @pytest.mark.parametrize("corruption", ["payload", "symlink", "root", "v2"])
@@ -243,15 +238,12 @@ def test_sources_and_ancestry_reject_corruption(repo, corruption):
     else:
         record = load_json(source.directory / "details.json")
         if corruption == "v2":
-            record["schema"] = "pingstore.run/v2"
+            record["schema"] = "pinglab.run/v2"
         else:
             record["execution"]["note"] = "manifest changed"
         write_fixture_json(source.directory / "details.json", record)
-    if corruption in {"symlink", "root", "metadata"}:
-        assert present.present(analysis_id).endswith("-present")
-    else:
-        with pytest.raises((PingstoreError, KeyError)):
-            present.present(analysis_id)
+    with pytest.raises(ValueError):
+        present.present(analysis_id)
 
 
 def test_resigned_wrong_scientific_config_is_rejected(repo):
@@ -263,13 +255,13 @@ def test_resigned_wrong_scientific_config_is_rejected(repo):
     doc["config"]["n_inh"] = 99
     write_fixture_json(path, doc)
     resign(source.directory)
-    with pytest.raises(PingstoreError, match="configuration differs"):
+    with pytest.raises(ValueError, match="configuration differs"):
         analyse.analyse(identity)
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -1.0, "1", True])
 def test_nonfinite_negative_and_non_numeric_rates_fail(value):
-    with pytest.raises(PingstoreError, match="finite and nonnegative"):
+    with pytest.raises(ValueError, match="finite and nonnegative"):
         evidence.finite_rate(value)
 
 
@@ -279,7 +271,7 @@ def test_missing_metric_cannot_be_replaced_with_implicit_recomputation(repo):
     source = inputs.source(root, identity, "compute")
     next(source.export.glob("probe--*--metrics.json")).unlink()
     resign(source.directory)
-    with pytest.raises(PingstoreError, match="metric grid"):
+    with pytest.raises(ValueError, match="metric grid"):
         analyse.analyse(identity)
     assert len(calls) == 28
 
@@ -287,18 +279,18 @@ def test_missing_metric_cannot_be_replaced_with_implicit_recomputation(repo):
 def test_wrong_stage_and_experiment_are_rejected(repo):
     root, _ = repo
     identity = compute.compute()
-    with pytest.raises(PingstoreError, match="not an exp047 analyse"):
+    with pytest.raises(ValueError, match="not an exp047 analyse"):
         present.present(identity)
     source = inputs.source(root, identity, "compute")
     record = load_json(source.directory / "details.json")
     record["experiment"] = "exp048"
     write_fixture_json(source.directory / "details.json", record)
-    with pytest.raises(PingstoreError):
+    with pytest.raises(ValueError):
         analyse.analyse(identity)
 
 
 @pytest.mark.parametrize("stage", ["analyse", "present"])
-def test_ancestor_metadata_changes_during_stage_are_allowed(repo, monkeypatch, stage):
+def test_ancestor_metadata_changes_during_stage_are_rejected(repo, monkeypatch, stage):
     root, _ = repo
     compute_id = compute.compute()
     source = inputs.source(root, compute_id, "compute")
@@ -307,7 +299,9 @@ def test_ancestor_metadata_changes_during_stage_are_allowed(repo, monkeypatch, s
 
         def changed(*args):
             result = original(*args)
-            (source.directory / "README.md").write_text("changed during analysis")
+            record = load_json(source.directory / "details.json")
+            record["execution"]["note"] = "changed during analysis"
+            write_fixture_json(source.directory / "details.json", record)
             return result
 
         monkeypatch.setattr(measurements, "analyse_rows", changed)
@@ -322,8 +316,8 @@ def test_ancestor_metadata_changes_during_stage_are_allowed(repo, monkeypatch, s
 
         monkeypatch.setattr(plots, "plot_controls", changed)
         command, identity = present.present, analysis_id
-    result = command(identity)
-    assert (run_root(root / "experiments", result)).is_dir()
+    with pytest.raises(ValueError):
+        command(identity)
 
 
 def test_analysis_grid_validation_does_not_accept_invented_or_missing_rows(repo):
@@ -335,13 +329,13 @@ def test_analysis_grid_validation_does_not_accept_invented_or_missing_rows(repo)
     result["raw"]["fixed_synapse"]["0.015625"]["64"][0]["r_e_hz"] += 1
     write_fixture_json(path, result)
     resign(source.directory)
-    with pytest.raises(PingstoreError, match="shared simulation rows disagree"):
+    with pytest.raises(ValueError, match="shared simulation rows disagree"):
         present.present(identity)
 
 
 def test_package_import_is_inert():
-    root = Path(__file__).resolve().parents[3]
-    code = "import sys,json; import experiments.exp047.code; print(json.dumps(sorted(sys.modules)))"
+    root = Path(__file__).resolve().parents[4]
+    code = "import sys,json; import experiments.archive.exp047.code; print(json.dumps(sorted(sys.modules)))"
     result = subprocess.run(
         [sys.executable, "-c", code],
         cwd=root,
@@ -352,5 +346,9 @@ def test_package_import_is_inert():
     loaded = json.loads(result.stdout)
     assert not any(
         name in loaded
-        for name in ("torch", "matplotlib.pyplot", "experiments.exp047.code.compute")
+        for name in (
+            "torch",
+            "matplotlib.pyplot",
+            "experiments.archive.exp047.code.compute",
+        )
     )

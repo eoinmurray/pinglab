@@ -11,12 +11,13 @@ from time import perf_counter
 
 import numpy as np
 import torch
-from pingstore.library import PingstoreError, file_sha256, write_json_atomic
 from snnlab.lang import duration_steps
 from snnlab.sim import GraphExecutor, encode_images_poisson, load_dataset, plan_graph
 
 from experiments.exp180.code.custom.recurrent_learning import evidence, inputs, recipe
 from experiments.exp180.code.custom.snapshots import model_execution
+from experiments.recordings import file_sha256
+from libraries.atomic import write_json_atomic
 
 
 def array_digest(*arrays):
@@ -43,7 +44,7 @@ def evaluation(cfg):
         or (labels < 0).any()
         or (labels >= 10).any()
     ):
-        raise PingstoreError("invalid official MNIST test pixels/labels")
+        raise ValueError("invalid official MNIST test pixels/labels")
     selected = np.random.RandomState(cfg["evaluation_subset_seed"]).choice(
         len(labels), cfg["evaluation_samples"], replace=False
     )
@@ -82,7 +83,7 @@ def inference(model, train, cfg, data, job, checkpoint, destination, device):
                 scores.shape != (len(batch), train["n_out"])
                 or not torch.isfinite(scores).all()
             ):
-                raise PingstoreError("invalid graph class scores")
+                raise ValueError("invalid graph class scores")
             targets = torch.from_numpy(labels[batch]).to(device)
             correct += int((scores.argmax(1) == targets).sum())
             ce_sum += float(
@@ -100,7 +101,7 @@ def inference(model, train, cfg, data, job, checkpoint, destination, device):
                     or (counts > steps).any()
                     or not torch.equal(counts, counts.floor())
                 ):
-                    raise PingstoreError("invalid online spike counts")
+                    raise ValueError("invalid online spike counts")
                 rate = float(counts.sum()) / (
                     len(batch) * size * steps * train["dt"] / 1000.0
                 )
@@ -142,7 +143,7 @@ def evaluate_cell(train_dir, train, checkpoint, cfg, data, export, device):
     """Bind source/target tensors directly; reset the graph on every call."""
     path = train_dir / checkpoint["filename"]
     if file_sha256(path) != checkpoint["sha256"]:
-        raise PingstoreError("checkpoint content changed before binding")
+        raise ValueError("checkpoint content changed before binding")
     state = evidence.checkpoint_tensors(path, train)
 
     bundle = recipe.author_network(cfg, train)
@@ -153,7 +154,7 @@ def evaluate_cell(train_dir, train, checkpoint, cfg, data, export, device):
     )
     parameters = model.parameter_map()
     if set(parameters) != set(recipe.CHECKPOINT_PARAMETERS):
-        raise PingstoreError("exp049 graph parameter roles differ")
+        raise ValueError("exp049 graph parameter roles differ")
     with torch.no_grad():
         for name, source in recipe.CHECKPOINT_PARAMETERS.items():
             value = (
@@ -162,7 +163,7 @@ def evaluate_cell(train_dir, train, checkpoint, cfg, data, export, device):
                 else state[source]
             )
             if parameters[name].shape != value.shape:
-                raise PingstoreError(f"checkpoint/graph shape differs: {name}")
+                raise ValueError(f"checkpoint/graph shape differs: {name}")
             parameters[name].copy_(value)
     model.to(device).eval()
     pixels, labels, _ = data
@@ -200,7 +201,7 @@ def evaluate_cell(train_dir, train, checkpoint, cfg, data, export, device):
         )
         print(f"[{job['kind']}] {job['cell_name']}", flush=True)
     if file_sha256(path) != checkpoint["sha256"]:
-        raise PingstoreError("checkpoint content changed during inference")
+        raise ValueError("checkpoint content changed during inference")
     return trials
 
 

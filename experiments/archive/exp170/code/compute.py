@@ -8,15 +8,12 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).parent
 sys.path[:0] = [str(ROOT), str(ROOT / "libraries")]
+
 import numpy as np
 import torch
-from experiments.exp170.code import recipe
-from experiments.exp170.code.analyse import measure
-from experiments.exp170.code.custom.prehistory import filtered_events, initial_state
-from pingstore.library import file_sha256, source_run, stage_run
 from scipy.signal import lfilter
 from snnlab import lang
 from snnlab.sim import (
@@ -27,6 +24,40 @@ from snnlab.sim import (
     save_runtime_state,
     simulate,
 )
+
+from experiments.archive.exp170.code import recipe
+from experiments.archive.exp170.code.analyse import measure
+from experiments.archive.exp170.code.custom.prehistory import (
+    filtered_events,
+    initial_state,
+)
+from experiments.recordings import (
+    describe_trial,
+    file_sha256,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
+
+
+def preserve_inputs(target_dir, stage_inputs):
+    """Keep local source files that this replacement would displace."""
+    for input_record in stage_inputs.values():
+        if input_record.directory.parent == target_dir:
+            archive = (
+                target_dir.parent
+                / "archive"
+                / ("upstream-" + input_record.run_id.split("-")[1])
+            )
+            if not archive.exists():
+                with replacement(archive) as copy:
+                    shutil.copytree(target_dir, copy, dirs_exist_ok=True)
+            if (
+                load_json(archive / input_record.directory.name / "run.json")
+                != input_record.record
+            ):
+                raise ValueError("Conflicting upstream archive")
 
 
 def poisson_parameters(target, cfg):
@@ -176,17 +207,18 @@ def compute(*, run_id=None):
     tick = time.perf_counter()
     torch.set_num_threads(1)
     cfg = recipe.configuration()
-    old = source_run(
+    # The consolidated trial retains the original control pin, rate and checkpoint.
+    old = selected_input(
         ROOT / "experiments",
-        cfg["source_run"],
-        experiment="exp169",
+        "exp170-r014-compute",
+        experiment=recipe.SLUG,
         stage="compute",
-        reference={
-            "run_id": cfg["source_run"],
-        },
     )
+    oldcfg = old.details["execution"]["configuration"]
+    if any(oldcfg[key] != cfg[key] for key in ("source_run", "source_digest")):
+        raise ValueError("Retained control does not match the recipe")
     pin = old.details["inputs"]["bank"]
-    bank = source_run(
+    bank = selected_input(
         ROOT / "experiments",
         pin["run_id"],
         experiment="exp022",
@@ -194,9 +226,11 @@ def compute(*, run_id=None):
         reference=pin,
     )
     original = json.loads(old.file("summary.json").read_text())
-    oldcfg = old.details["execution"]["configuration"]
+    coba_cell = oldcfg["checkpoint"]["training_cell"]
+    if coba_cell != "coba__off__seed42":
+        raise ValueError("Expected the frozen seed-42 COBA checkpoint")
     data = {}
-    for key, cell in [("coba", oldcfg["coba_cell"]), ("ping", oldcfg["ping_cell"])]:
+    for key, cell in [("coba", coba_cell), ("ping", "ping__off__seed42")]:
         with np.load(bank.file("snapshots", cell, "recording.npz")) as z:
             data[key] = {
                 k: z[k].copy() for k in ("spk_e", "spk_i", "gi_e_1", "input_spikes")
@@ -218,26 +252,26 @@ def compute(*, run_id=None):
         flush=True,
     )
     cp = oldcfg["checkpoint"]
-    checkpoint = bank.file(oldcfg["coba_cell"], cp["filename"])
+    checkpoint = bank.file(coba_cell, cp["filename"])
     assert cp["sha256"] == file_sha256(checkpoint)
     weights = torch.load(checkpoint, map_location="cpu", weights_only=True)
     cfg["checkpoint"] = cp
     cfg["scripts"] = {
         str(p.relative_to(HERE)): file_sha256(p) for p in HERE.rglob("*.py")
     }
-    with stage_run(
-        ROOT,
-        recipe.SLUG,
-        "compute",
-        inputs={"original_control": old, "bank": bank},
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
+    target_dir = ROOT / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"retained_control": old, "bank": bank}
+    with replacement(target_dir) as candidate:
+        preserve_inputs(target_dir, stage_inputs)
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "compute", cfg, stage_inputs)
+        (result_dir / ".scratch").mkdir()
         bundle = recipe.author_network(cfg)
-        bundle.write(run.export / "network.bundle", visualise=False)
-        bundle.visualise(run.export / "circuit.svg", view="circuit")
+        bundle.write(result_dir / "network.bundle", visualise=False)
+        bundle.visualise(result_dir / "circuit.svg", view="circuit")
         for p in HERE.rglob("*.py"):
-            destination = run.export / p.relative_to(HERE)
+            destination = result_dir / p.relative_to(HERE)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(p.read_bytes())
         built = build(
@@ -261,7 +295,7 @@ def compute(*, run_id=None):
             for key, p in built.model.parameter_map().items():
                 p.copy_(expected[key])
                 p.requires_grad_(False)
-        state = run.scratch / "parameters.pt"
+        state = (result_dir / ".scratch") / "parameters.pt"
         torch.save(built.model.state_dict(), state)
         drive = torch.from_numpy(data["coba"]["input_spikes"][:, None, :]).float()
         history_steps = round(cfg["prehistory_ms"] / cfg["dt_ms"])
@@ -272,7 +306,7 @@ def compute(*, run_id=None):
             else None
         )
         if established is not None:
-            save_runtime_state(run.export / "artificial-initial-state", established)
+            save_runtime_state(result_dir / "artificial-initial-state", established)
         t = time.perf_counter()
         result = simulate(
             graph=bundle.graph,
@@ -287,7 +321,7 @@ def compute(*, run_id=None):
                 ),
             ),
             snapshot=SnapshotSpec(
-                run.export / "execution/start", stage="start", parameters=True
+                result_dir / "execution/start", stage="start", parameters=True
             ),
             performance=Performance(compile_mode=None),
             diagnostics=False,
@@ -310,9 +344,9 @@ def compute(*, run_id=None):
         matched = measure(events, g)
         reference = measure(data["ping"]["spk_i"], target)
         assert abs(matched["pairwise_conductance_correlation"]) < 0.1, matched
-        np.savez_compressed(run.export / "recording.npz", **arrays)
+        np.savez_compressed(result_dir / "recording.npz", **arrays)
         np.savez_compressed(
-            run.export / "calibration.npz",
+            result_dir / "calibration.npz",
             events=events,
             prehistory_events=prehistory,
             amplitude_us=amplitude,
@@ -344,28 +378,36 @@ def compute(*, run_id=None):
             ),
             simulation_seconds=sim_seconds,
             total_seconds=time.perf_counter() - tick,
-            original_control_E_rate_hz=original["rate_e_hz"],
+            original_control_E_rate_hz=original["original_control_E_rate_hz"],
         )
-        (run.export / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-        run.details["scientific_artifacts"] = {
+        (result_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        trial_metadata["scientific_artifacts"] = {
             "snapshot_stages": {"execution": ["start"]}
         }
-        run.details["execution"].update(
+        trial_metadata["execution"].update(
             no_simulation=False,
             simulation_seconds=sim_seconds,
             elapsed_seconds=summary["total_seconds"],
         )
         print(json.dumps(summary, indent=2), flush=True)
+        shutil.rmtree(result_dir / ".scratch")
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     for source in (old, bank):
         source.check_unchanged()
-    print("COMPLETE", run.run_id, flush=True)
-    return run.run_id
+    print("COMPLETE", trial_metadata["run_id"], flush=True)
+    return trial_metadata["run_id"]
 
 
 def import_retained(identity, *, run_id=None):
     """Import immutable scratch evidence without executing its historical code."""
     tick = time.perf_counter()
-    source = source_run(
+    source = selected_input(
         ROOT / "experiments",
         identity,
         experiment="exp169",
@@ -373,7 +415,7 @@ def import_retained(identity, *, run_id=None):
         phase="scratch-count-matched-inhibition",
     )
     pin = source.details["inputs"]["bank"]
-    bank = source_run(
+    bank = selected_input(
         ROOT / "experiments",
         pin["run_id"],
         experiment="exp022",
@@ -381,28 +423,38 @@ def import_retained(identity, *, run_id=None):
         reference=pin,
     )
     cfg = source.details["execution"]["configuration"]
-    with stage_run(
-        ROOT,
-        recipe.SLUG,
-        "compute",
-        inputs={"retained": source, "bank": bank},
-        configuration=cfg,
-        operation="import",
-        run_id=run_id,
-    ) as run:
-        for item in source.outputs.iterdir():
-            target = run.export / item.name
+    target_dir = ROOT / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"retained": source, "bank": bank}
+    with replacement(target_dir) as candidate:
+        preserve_inputs(target_dir, stage_inputs)
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG, "compute", cfg, stage_inputs, operation="import"
+        )
+        for item in source.export.iterdir():
+            if item.relative_to(source.export).as_posix() in {
+                "run.json",
+                "details.json",
+            }:
+                continue
+            target = result_dir / item.name
             if item.is_dir():
                 shutil.copytree(item, target)
             else:
                 shutil.copyfile(item, target)
-        for item in source.outputs.rglob("*"):
+        for item in source.export.rglob("*"):
+            if item.relative_to(source.export).as_posix() in {
+                "run.json",
+                "details.json",
+            }:
+                continue
             if item.is_file():
                 assert file_sha256(item) == file_sha256(
-                    run.export / item.relative_to(source.outputs)
+                    result_dir / item.relative_to(source.export)
                 )
-        run.details["scientific_artifacts"] = source.details["scientific_artifacts"]
-        run.details["migration"] = {
+        trial_metadata["scientific_artifacts"] = source.details["scientific_artifacts"]
+        trial_metadata["migration"] = {
             "source": source.reference,
             "method": "byte-identical copy of retained export; no simulation",
             "original_scientific_execution": source.details.get(
@@ -411,13 +463,20 @@ def import_retained(identity, *, run_id=None):
             "original_configuration_preserved": True,
             "historical_scripts": "Retained root Python files are historical provenance, not experiment entry points.",
         }
-        run.details["execution"].update(
+        trial_metadata["execution"].update(
             no_simulation=True, elapsed_seconds=time.perf_counter() - tick
         )
         source.check_unchanged()
         bank.check_unchanged()
-    print(run.run_id, flush=True)
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    print(trial_metadata["run_id"], flush=True)
+    return trial_metadata["run_id"]
 
 
 def record_traces(identity, *, run_id=None):
@@ -430,11 +489,11 @@ def record_traces(identity, *, run_id=None):
 
     started = time.perf_counter()
     torch.set_num_threads(1)
-    computed = source_run(
+    computed = selected_input(
         ROOT / "experiments", identity, experiment=recipe.SLUG, stage="compute"
     )
     pin = computed.details["inputs"]["bank"]
-    bank = source_run(
+    bank = selected_input(
         ROOT / "experiments",
         pin["run_id"],
         experiment="exp022",
@@ -451,22 +510,25 @@ def record_traces(identity, *, run_id=None):
     )
     bundle = recipe.author_network(cfg, record_traces=True)
     original = recipe.author_network(cfg)
-    with stage_run(
-        ROOT,
-        recipe.SLUG,
-        "compute",
-        phase="membrane-traces",
-        inputs={"compute": computed, "bank": bank},
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
+    target_dir = ROOT / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"compute": computed, "bank": bank}
+    with replacement(target_dir) as candidate:
+        preserve_inputs(target_dir, stage_inputs)
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG, "compute", cfg, stage_inputs, phase="membrane-traces"
+        )
+        (result_dir / ".scratch").mkdir()
         retained = lang.load_bundle(
-            computed.restore_bundle("network.bundle", run.scratch / "source.bundle")
+            computed.restore_bundle(
+                "network.bundle", (result_dir / ".scratch") / "source.bundle"
+            )
         )
         if original.graph != retained.graph:
             raise ValueError("Recipe differs from retained trial")
-        bundle.write(run.export / "network.bundle", visualise=False)
-        bundle.visualise(run.export / "circuit.svg", view="circuit")
+        bundle.write(result_dir / "network.bundle", visualise=False)
+        bundle.visualise(result_dir / "circuit.svg", view="circuit")
         built = build(
             graph=bundle.graph,
             seed=cfg["seed"],
@@ -481,7 +543,7 @@ def record_traces(identity, *, run_id=None):
             for name, parameter in built.model.parameter_map().items():
                 parameter.copy_(torch.as_tensor(parameters[name]))
                 parameter.requires_grad_(False)
-        checkpoint = run.scratch / "parameters.pt"
+        checkpoint = (result_dir / ".scratch") / "parameters.pt"
         torch.save(built.model.state_dict(), checkpoint)
         with np.load(bank.file("snapshots", "coba__off__seed42", "recording.npz")) as z:
             drive = torch.from_numpy(z["input_spikes"][:, None, :].copy()).float()
@@ -511,7 +573,7 @@ def record_traces(identity, *, run_id=None):
                 ),
             ),
             snapshot=SnapshotSpec(
-                run.export / "execution/start", stage="start", parameters=True
+                result_dir / "execution/start", stage="start", parameters=True
             ),
             performance=Performance(compile_mode=None),
             diagnostics=False,
@@ -535,8 +597,8 @@ def record_traces(identity, *, run_id=None):
         }
         if not all(np.isfinite(value).all() for value in traces.values()):
             raise ValueError("Nonfinite diagnostic recording")
-        np.savez_compressed(run.export / "traces.npz", **traces)
-        (run.export / "summary.json").write_text(
+        np.savez_compressed(result_dir / "traces.npz", **traces)
+        (result_dir / "summary.json").write_text(
             json.dumps(
                 dict(
                     neuron_index=neuron,
@@ -548,18 +610,26 @@ def record_traces(identity, *, run_id=None):
             )
             + "\n"
         )
-        run.details["scientific_artifacts"] = {
+        trial_metadata["scientific_artifacts"] = {
             "snapshot_stages": {"execution": ["start"]}
         }
-        run.details["execution"].update(
+        trial_metadata["execution"].update(
             no_simulation=False,
             simulation_seconds=simulation_seconds,
             elapsed_seconds=time.perf_counter() - started,
         )
         computed.check_unchanged()
         bank.check_unchanged()
-    print(run.run_id, flush=True)
-    return run.run_id
+        shutil.rmtree(result_dir / ".scratch")
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    print(trial_metadata["run_id"], flush=True)
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
@@ -568,7 +638,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--record-traces", help="Replay a retained compute trial without recalibration"
     )
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     if args.record_traces:
         record_traces(args.record_traces, run_id=args.run_id)

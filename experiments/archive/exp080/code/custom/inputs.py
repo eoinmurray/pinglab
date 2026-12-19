@@ -5,10 +5,19 @@ Inputs and outputs retain that stage’s validated scientific contract; importin
 this module does not start computation or select a scientific run.
 """
 
+import os
+import shutil
 from contextlib import contextmanager
+from types import SimpleNamespace
 
-from experiments.exp080.code import recipe
-from pingstore.library import PingstoreError, source_run, stage_run
+from experiments.archive.exp080.code import recipe
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def configuration(run):
@@ -18,7 +27,7 @@ def configuration(run):
         or cfg.get("profile") not in ("smoke", "production")
         or cfg != recipe.configuration(smoke=cfg["profile"] == "smoke")
     ):
-        raise PingstoreError("exp080 requires its complete retained scientific recipe")
+        raise ValueError("exp080 requires its complete retained scientific recipe")
     return cfg
 
 
@@ -27,12 +36,12 @@ def lineage(repo, identity, reference=None):
 
     def visit(name, pin):
         if name in visiting:
-            raise PingstoreError("exp080 input lineage contains a cycle")
+            raise ValueError("exp080 input lineage contains a cycle")
         if name in found:
             if pin is not None and found[name].reference != pin:
-                raise PingstoreError("conflicting exp080 input pins")
+                raise ValueError("conflicting exp080 input pins")
             return found[name]
-        run = source_run(
+        run = selected_input(
             repo / "experiments", name, experiment=recipe.SLUG, reference=pin
         )
         cfg = configuration(run)
@@ -43,20 +52,20 @@ def lineage(repo, identity, reference=None):
             "present": {"analysis": "analyse", "compute": "compute"},
         }[stage]
         if set(run.details["inputs"]) != set(roles):
-            raise PingstoreError("exp080 stage has unexpected input roles")
+            raise ValueError("exp080 stage has unexpected input roles")
         visiting.add(name)
         ancestors = {}
         for role, expected in roles.items():
             upstream = run.details["inputs"][role]
             ancestor = visit(upstream["run_id"], upstream)
             if ancestor.details["stage"] != expected or configuration(ancestor) != cfg:
-                raise PingstoreError("exp080 input stage or recipe disagrees")
+                raise ValueError("exp080 input stage or recipe disagrees")
             ancestors[role] = ancestor
         if stage == "present" and (
             ancestors["analysis"].details["inputs"]["compute"]
             != ancestors["compute"].reference
         ):
-            raise PingstoreError("exp080 presentation has conflicting compute ancestry")
+            raise ValueError("exp080 presentation has conflicting compute ancestry")
         visiting.remove(name)
         found[name] = run
         return run
@@ -68,7 +77,7 @@ def lineage(repo, identity, reference=None):
 def source(repo, identity, stage, *, reference=None):
     result = lineage(repo, identity, reference)[identity]
     if result.details["stage"] != stage:
-        raise PingstoreError(f"{identity} is not an exp080 {stage} run")
+        raise ValueError(f"{identity} is not an exp080 {stage} run")
     return result
 
 
@@ -77,14 +86,51 @@ def execution(repo, stage, *, sources, run_id=None, configuration=None):
     ancestors = {}
     for source in sources.values():
         ancestors.update(lineage(repo, source.details["run_id"], source.reference))
-    with stage_run(
-        repo,
-        recipe.SLUG,
-        stage,
-        inputs=sources,
-        run_id=run_id,
-        configuration=configuration,
-    ) as run:
+    target_dir = (
+        repo / ".build/figures" / recipe.SLUG
+        if stage == "present"
+        else repo / "experiments/archive" / recipe.SLUG / "data/live"
+    )
+    stage_inputs = sources
+    with replacement(target_dir) as candidate:
+        if stage == "analyse":
+            recording_input = stage_inputs["compute"]
+            recording_input.check_unchanged()
+            shutil.copytree(
+                recording_input.directory,
+                candidate / "compute",
+                copy_function=os.link
+                if recording_input.directory == target_dir / "compute"
+                else shutil.copy2,
+            )
+        result_dir = candidate if stage == "present" else candidate / stage
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG,
+            stage,
+            configuration,
+            stage_inputs,
+            identity=str(target_dir) if stage == "present" else None,
+        )
+        run = SimpleNamespace(
+            directory=result_dir,
+            export=result_dir,
+            scratch=result_dir / ".scratch",
+            details=trial_metadata,
+            run_id=trial_metadata["run_id"],
+        )
+        run.scratch.mkdir()
         yield run
         for ancestor in ancestors.values():
             ancestor.check_unchanged()
+        shutil.rmtree(run.scratch)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", run.details)
+        write_json_atomic(result_dir / "run.json", trial_summary(run.details))
+        if stage != "present":
+            write_json_atomic(
+                candidate / "fingerprints.json", metadata_hashes(candidate)
+            )

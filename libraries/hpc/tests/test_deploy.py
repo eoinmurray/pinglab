@@ -6,8 +6,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from pingstore.core import run_root
 
+from experiments.fixtures import fixture_path, fixture_stage
+from experiments.recordings import selected_input
 from libraries.hpc import __main__ as hpc
 
 
@@ -15,7 +16,17 @@ from libraries.hpc import __main__ as hpc
 def deployment(tmp_path):
     repo = tmp_path / "source"
     (repo / "experiments/exp999/code").mkdir(parents=True)
-    (repo / "experiments/exp999/code/compute.py").write_text("print('fixture')\n")
+    (repo / "experiments/exp999/code/compute.py").write_text("""import hashlib,json
+from pathlib import Path
+live=Path('experiments/exp999/data/live')
+d=live/'compute'
+d.mkdir(parents=True,exist_ok=True)
+record=dict(id='exp999-fixture-compute',stage='compute',experiment='exp999',depends_on=[])
+(d/'run.json').write_text(json.dumps(record))
+(d/'details.json').write_text(json.dumps(dict(record,run_id=record['id'])))
+(d/'value').write_text('fixture')
+(live/'fingerprints.json').write_text(json.dumps(dict(compute=hashlib.sha256((d/'run.json').read_bytes()).hexdigest())))
+""")
     (repo / ".gitignore").write_text(
         "experiments/exp*/data/\nexperiments/index.json\nexperiments/.write.lock\nexperiments/.allocations.json\n"
     )
@@ -220,13 +231,12 @@ def test_worker_refuses_login_node(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("direct_only", [False, True])
 def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct_only):
-    from pingstore import core
 
     repo, args = deployment
-    with core.stage_run(repo, "exp999", "compute") as compute:
+    with fixture_stage(repo, "exp999", "compute") as compute:
         (compute.export / "result.json").write_text('{"value": 1}\n')
-    source = core.source_run(repo / "experiments", compute.run_id)
-    with core.stage_run(
+    source = selected_input(repo / "experiments", compute.run_id)
+    with fixture_stage(
         repo, "exp999", "analyse", inputs={"compute": source}
     ) as analyse:
         (analyse.export / "numbers.json").write_text('{"value": 2}\n')
@@ -237,12 +247,12 @@ def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct
     hpc.deploy(args, repo)
     remote_store = Path(args.remote_dir) / "repo/experiments"
     if direct_only:
-        assert not (run_root(remote_store, compute.run_id)).exists()
+        assert not (fixture_path(remote_store, compute.run_id)).exists()
     for identity in (
         [analyse.run_id] if direct_only else [compute.run_id, analyse.run_id]
     ):
-        original = core.source_run(repo / "experiments", identity)
-        restored = core.source_run(remote_store, identity, reference=original.reference)
+        original = selected_input(repo / "experiments", identity)
+        restored = selected_input(remote_store, identity, reference=original.reference)
         assert restored.reference == original.reference
         assert (restored.directory / "run.json").read_bytes() == (
             original.directory / "run.json"
@@ -250,28 +260,21 @@ def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct
 
 
 def test_corrupt_input_blocks_upload_before_receipt(deployment, monkeypatch):
-    from pingstore import core
-    from pingstore.library import PingstoreError
 
     repo, args = deployment
-    with core.stage_run(repo, "exp999", "compute") as compute:
+    with fixture_stage(repo, "exp999", "compute") as compute:
         (compute.export / "result.json").write_text('{"value": 1}\n')
     (compute.directory / "run.json").write_text('{"id": "invalid"}\n')
     args.input = [compute.run_id]
     args.live = True
-    with pytest.raises(PingstoreError):
+    with pytest.raises(ValueError):
         hpc.deploy(args, repo)
     assert not args.receipt.exists()
     assert not Path(args.remote_dir).exists()
 
 
-def test_worker_restores_reserved_identity_before_compute(deployment, monkeypatch):
-    from pingstore import core
-
+def test_worker_uses_normal_stage_command(deployment, monkeypatch):
     repo, args = deployment
-    identity = core.reserve_stage(repo / "experiments", "exp999", "compute")
-    args.reserved_run = identity
-    args.arguments = ["--", "--run-id", identity]
     args.live = True
     local_ssh(monkeypatch, args)
     hpc.deploy(args, repo)
@@ -279,14 +282,6 @@ def test_worker_restores_reserved_identity_before_compute(deployment, monkeypatc
     monkeypatch.chdir(checkout)
     monkeypatch.setenv("SLURM_JOB_ID", "12345")
     hpc.worker(Path(args.remote_dir) / "deployment.json")
-    assert core.stage_reservation(
-        run_root(checkout / "experiments", identity).with_name(f".{identity}.tmp")
-    ) == core.stage_reservation(
-        run_root(repo / "experiments", identity).with_name(f".{identity}.tmp")
-    )
-    args.arguments[-1] = "exp999-r999-compute"
-    with pytest.raises(ValueError, match="reserved run"):
-        hpc.plan(args, repo)
 
 
 def test_reused_environment_is_lock_checked_without_installation(deployment):
@@ -315,3 +310,28 @@ def test_reused_environment_is_lock_checked_without_installation(deployment):
     args.environment = "relative/.venv"
     with pytest.raises(ValueError, match="environment"):
         hpc.plan(args, repo)
+
+
+def test_collect_incomplete_retry_and_late(deployment, monkeypatch):
+    repo, args = deployment
+    args.live = True
+    local_ssh(monkeypatch, args)
+    hpc.deploy(args, repo)
+    transfer = Path(args.remote_dir)
+    monkeypatch.chdir(transfer / "repo")
+    monkeypatch.setenv("SLURM_JOB_ID", "12345")
+    hpc.worker(transfer / "deployment.json")
+    relative = Path("experiments/exp999/data/live/compute/value")
+    saved = args.receipt.read_bytes()
+    remote = transfer / "repo" / relative
+    remote.write_text("f")
+    with pytest.raises(ValueError, match="Incomplete"):
+        hpc.collect(args.receipt, transfer, repo)
+    assert not (repo / relative).exists()
+    remote.write_text("fixture")
+    hpc.collect(args.receipt, transfer, repo)
+    hpc.collect(args.receipt, transfer, repo)
+    assert (repo / relative).read_text() == "fixture"
+    args.receipt.write_bytes(saved)
+    with pytest.raises(ValueError, match="changed since"):
+        hpc.collect(args.receipt, transfer, repo)

@@ -1,7 +1,7 @@
 """Run the independent compute stage for exp080.
 
 Invoke this CLI from the repository root. The experiment-local implementation
-owns argument validation, explicit source pins and Pingstore stage completion.
+owns argument validation, explicit source pins and experiment stage completion.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
@@ -21,9 +21,10 @@ import time
 from typing import Any
 
 import numpy as np
-from experiments.exp080.code import recipe
-from experiments.exp080.code.custom.external_artifacts import external_execution
-from experiments.exp080.code.recipe import (
+
+from experiments.archive.exp080.code import recipe
+from experiments.archive.exp080.code.custom.external_artifacts import external_execution
+from experiments.archive.exp080.code.recipe import (
     BATCH_SIZE,
     DT_MS,
     HIDDEN_UNITS,
@@ -35,8 +36,13 @@ from experiments.exp080.code.recipe import (
     SEEDS,
     stable_seed,
 )
-from pingstore.library import file_sha256 as sha256_file
-from pingstore.library import stage_run, write_json_atomic
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from experiments.recordings import file_sha256 as sha256_file
+from libraries.atomic import replacement, write_json_atomic
 
 
 def torch_device() -> Any:
@@ -408,9 +414,14 @@ def compute(*, run_id: str | None = None) -> str:
     import torch
 
     cfg = recipe.configuration(smoke=os.environ.get("PINGLAB_SMOKE") == "1")
-    with stage_run(
-        REPO, recipe.SLUG, "compute", run_id=run_id, configuration=cfg
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    if run_id is not None:
+        raise ValueError("Stages assign their own IDs")
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "compute", cfg, stage_inputs)
         started = time.perf_counter()
         environment = {
             "PINGLAB_SMOKE": "1" if cfg["profile"] == "smoke" else "0",
@@ -419,19 +430,19 @@ def compute(*, run_id: str | None = None) -> str:
                 Path(os.environ.get("PINGLAB_DATA_ROOT", "/tmp/mnist")).absolute()
             ),
         }
-        run.details["execution"]["environment"] = environment
+        trial_metadata["execution"]["environment"] = environment
         validation = recipe.validate_simulator()
         images, labels, dataset = load_mnist_training()
-        illustrative_features(images, run.export)
+        illustrative_features(images, result_dir)
         state_cache = {}
         records = [
-            train_seed(images, labels, seed, run.export, cfg, state_cache=state_cache)
+            train_seed(images, labels, seed, result_dir, cfg, state_cache=state_cache)
             for seed in SEEDS
         ]
-        evaluation, _ = evaluate(records, run.export, cfg, state_cache=state_cache)
+        evaluation, _ = evaluate(records, result_dir, cfg, state_cache=state_cache)
         state_cache.clear()
         write_json_atomic(
-            run.export / "evidence.json",
+            result_dir / "evidence.json",
             {
                 "schema": "exp080.compute/v1",
                 "recipe": cfg,
@@ -449,17 +460,20 @@ def compute(*, run_id: str | None = None) -> str:
                 "illustration": {"kind": "samples", "path": "feature_samples.npz"},
             },
         )
-        from experiments.exp080.code.custom.evidence import validate
+        from experiments.archive.exp080.code.custom.evidence import validate
 
-        validate(run.export, cfg)
-    return run.run_id
+        validate(result_dir, cfg)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--run-id", help="source-neutral v4 identity reserved before dispatch"
-    )
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     compute(run_id=args.run_id)
 

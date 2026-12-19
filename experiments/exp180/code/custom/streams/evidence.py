@@ -4,18 +4,14 @@ import math
 from typing import Any, cast
 
 import numpy as np
-from pingstore.library import (
-    PingstoreError,
-    canonical_export_file,
-    canonical_export_unit,
-    load_json,
-)
 
 from experiments.exp180.code.custom.checkpoints import (
     public_provenance,
     resolve_checkpoint,
 )
 from experiments.exp180.code.custom.streams import recipe
+from experiments.recordings import canonical_export_file, canonical_export_unit
+from libraries.atomic import load_json
 
 RETAINED_SCHEMA = "exp082.gold2-import/v1"
 RETAINED_PRODUCER = "73f0883edc14aa634f5a6d55e4f4123fbfeb7508"
@@ -38,7 +34,7 @@ def _unit(root, *parts):
 
 
 def _root(root):
-    return root.outputs if hasattr(root, "outputs") else root
+    return getattr(root, "export", root)
 
 
 def aggregate(path, job, cfg):
@@ -61,7 +57,7 @@ def aggregate(path, job, cfg):
     if set(row) != keys or any(
         row[k] != job[k] for k in ("seed", "duration_ms", "rate_hz")
     ):
-        raise PingstoreError("retained condition identity differs")
+        raise ValueError("retained condition identity differs")
     total, correct = row["n_total"], row["n_correct"]
     if (
         type(total) is not int
@@ -71,28 +67,28 @@ def aggregate(path, job, cfg):
         or row["stream_batch_size"] != cfg["stream_batch_size"]
         or row["accuracy"] != correct / total
     ):
-        raise PingstoreError("invalid retained condition totals")
+        raise ValueError("invalid retained condition totals")
     spikes = row["class_spike_totals"]
     if (
         len(spikes) != 10
         or any(type(v) is not int or v < 0 for v in spikes)
         or row["output_spikes_per_presentation"] != sum(spikes) / total
     ):
-        raise PingstoreError("invalid retained output counts")
+        raise ValueError("invalid retained output counts")
     silent = row["silent_fraction"]
     if (
         not isinstance(silent, (int, float))
         or not 0 <= silent <= 1
         or not math.isclose(silent * total, round(silent * total), abs_tol=1e-9)
     ):
-        raise PingstoreError("invalid retained silent fraction")
+        raise ValueError("invalid retained silent fraction")
     for key in ("rate_e_hz", "rate_i_hz"):
         if (
             not isinstance(row[key], (float, int))
             or not math.isfinite(row[key])
             or row[key] < 0
         ):
-            raise PingstoreError("invalid retained population rate")
+            raise ValueError("invalid retained population rate")
     return row
 
 
@@ -105,14 +101,14 @@ def validate_import(run, cfg):
         or record.get("producer_commit") != RETAINED_PRODUCER
         or cfg != recipe.configuration(version=1)
     ):
-        raise PingstoreError("aggregate evidence lacks its retained import contract")
+        raise ValueError("aggregate evidence lacks its retained import contract")
     if record.get("source_files") != 199 or record.get("source_bytes") != 6079619:
-        raise PingstoreError("retained import selection differs")
+        raise ValueError("retained import selection differs")
     if (
         record.get("scientific_files") != 135
         or record.get("archived_metadata_files") != 64
     ):
-        raise PingstoreError("retained source mapping partition differs")
+        raise ValueError("retained source mapping partition differs")
     numbers_path = run.export / "historical-summary.json"
     old = load_json(numbers_path)
     rows = [
@@ -124,7 +120,7 @@ def validate_import(run, cfg):
         return row["duration_ms"], row["rate_hz"], row["seed"]
 
     if sorted(rows, key=key) != sorted(old["grid_per_seed"], key=key):
-        raise PingstoreError("retained aggregate rows differ from source summary")
+        raise ValueError("retained aggregate rows differ from source summary")
 
 
 def training_contract(bank):
@@ -148,24 +144,24 @@ def training_contract(bank):
             "input_rates": list(recipe.TRAINING_RATES_HZ),
         }
         if any(cfg.get(k) != v for k, v in expected.items()):
-            raise PingstoreError(f"{name}: training configuration differs from TR-06")
+            raise ValueError(f"{name}: training configuration differs from TR-06")
         split = cfg.get("dataset_split", {})
         if (
             split.get("checkpoint_selection_partition") != "validation"
             or split.get("official_test_used_during_training") is not False
         ):
-            raise PingstoreError(
+            raise ValueError(
                 "TR-06 requires validation selection and an untouched test partition"
             )
         metrics = load_json(bank / name / "metrics.json")
         if len(metrics.get("epochs", [])) != 50:
-            raise PingstoreError("incomplete TR-06 training history")
+            raise ValueError("incomplete TR-06 training history")
         checkpoint = public_provenance(
             resolve_checkpoint(bank / name, recipe.CHECKPOINT_ROLE)
         )
         resolve_checkpoint(bank / name, "final_epoch")
         if checkpoint["training_cell"] != name or not 1 <= checkpoint["epoch"] <= 50:
-            raise PingstoreError("wrong TR-06 checkpoint identity")
+            raise ValueError("wrong TR-06 checkpoint identity")
         configs[name] = cfg
         checkpoints.append(checkpoint)
     return {"configs": configs, "checkpoints": checkpoints}
@@ -186,16 +182,16 @@ def counts(path, cfg):
         "out_counts": (*shape, 10),
     }
     if set(data) != set(expected):
-        raise PingstoreError("missing or unexpected count arrays")
+        raise ValueError("missing or unexpected count arrays")
     for key, value in data.items():
         if (
             value.shape != expected[key]
             or value.dtype.kind not in "iu"
             or np.any(value < 0)
         ):
-            raise PingstoreError("invalid stream-count dimensions or values")
+            raise ValueError("invalid stream-count dimensions or values")
     if np.any(data["labels"] >= 10):
-        raise PingstoreError("invalid digit labels")
+        raise ValueError("invalid digit labels")
     return data
 
 
@@ -208,18 +204,18 @@ def validate_image_stream_bank(value, cfg):
         "labels",
         "dataset",
     }:
-        raise PingstoreError("image-stream bank record differs")
+        raise ValueError("image-stream bank record differs")
     if value["policy"] != cfg.get("image_stream_policy") or value[
         "sampling_seed"
     ] != cfg.get("image_sampling_seed"):
-        raise PingstoreError("image-stream bank policy differs")
+        raise ValueError("image-stream bank policy differs")
     dataset = value["dataset"]
     if not isinstance(dataset, dict) or set(dataset) != {
         "partition",
         "images",
         "labels",
     }:
-        raise PingstoreError("image-stream dataset record differs")
+        raise ValueError("image-stream dataset record differs")
     images, dataset_labels = dataset["images"], dataset["labels"]
     if (
         dataset["partition"] != "official_mnist_test"
@@ -236,7 +232,7 @@ def validate_image_stream_bank(value, cfg):
             for record in (images, dataset_labels)
         )
     ):
-        raise PingstoreError("image-stream dataset identity differs")
+        raise ValueError("image-stream dataset identity differs")
     indices, labels = value["indices"], value["labels"]
     shape = (cfg["streams_per_cell"], cfg["digits_per_stream"])
     if (
@@ -245,7 +241,7 @@ def validate_image_stream_bank(value, cfg):
         or len(indices) != shape[0]
         or len(labels) != shape[0]
     ):
-        raise PingstoreError("image-stream bank dimensions differ")
+        raise ValueError("image-stream bank dimensions differ")
     for index_row, label_row in zip(indices, labels, strict=True):
         if (
             not isinstance(index_row, list)
@@ -258,7 +254,7 @@ def validate_image_stream_bank(value, cfg):
             )
             or any(type(label) is not int or not 0 <= label < 10 for label in label_row)
         ):
-            raise PingstoreError("invalid image-stream bank values")
+            raise ValueError("invalid image-stream bank values")
     return value
 
 
@@ -278,12 +274,12 @@ def stream(root, name, *, conditions=None):
         [0, *[int(round(d / recipe.DT_MS)) for d, _ in conditions]]
     ).tolist()
     if meta.get("conditions") != conditions or meta.get("boundaries") != bounds:
-        raise PingstoreError("stream protocol differs")
+        raise ValueError("stream protocol differs")
     labels = meta.get("labels", [])
     if len(labels) != 5 or any(type(v) is not int or not 0 <= v < 10 for v in labels):
-        raise PingstoreError("invalid illustrative labels")
+        raise ValueError("invalid illustrative labels")
     if set(raw) != {"pixels", "spikes_e", "spikes_i", "spikes_out"}:
-        raise PingstoreError(
+        raise ValueError(
             "stream recordings need explicit pixels and all three populations"
         )
     for key, width in (("spikes_e", 1024), ("spikes_i", 256), ("spikes_out", 10)):
@@ -293,7 +289,7 @@ def stream(root, name, *, conditions=None):
             or value.dtype != np.int8
             or not np.all((value == 0) | (value == 1))
         ):
-            raise PingstoreError("invalid binary stream recording")
+            raise ValueError("invalid binary stream recording")
     pixels = raw["pixels"]
     if (
         pixels.shape != (5, 784)
@@ -301,7 +297,7 @@ def stream(root, name, *, conditions=None):
         or np.any(pixels < 0)
         or np.any(pixels > 1)
     ):
-        raise PingstoreError("invalid illustrative pixels")
+        raise ValueError("invalid illustrative pixels")
     return raw, meta
 
 
@@ -354,21 +350,21 @@ def validate_showcase(root):
         or not isinstance(selected, dict)
         or selected.keys() != recipe.SHOWCASE_TARGETS.keys()
     ):
-        raise PingstoreError("showcase selection contract differs")
+        raise ValueError("showcase selection contract differs")
     candidate_values = saved.get("candidates")
     if not isinstance(candidate_values, list) or not candidate_values:
-        raise PingstoreError("showcase candidate history is missing")
+        raise ValueError("showcase candidate history is missing")
     candidates: list[dict[str, Any]] = []
     for index, row in enumerate(candidate_values):
         if not isinstance(row, dict):
-            raise PingstoreError("invalid showcase candidate record")
+            raise ValueError("invalid showcase candidate record")
         expected = {
             "candidate_index": index,
             "digit_seed": recipe.SHOWCASE_DIGIT_SEED_BASE + index,
             "encoding_seed": recipe.SHOWCASE_ENCODING_SEED_BASE + index,
         }
         if any(row.get(key) != value for key, value in expected.items()):
-            raise PingstoreError("showcase candidate order differs")
+            raise ValueError("showcase candidate order differs")
         labels, predictions, correct = (
             row.get("labels"),
             row.get("predictions"),
@@ -388,7 +384,7 @@ def validate_showcase(root):
             != [int(a == b) for a, b in zip(labels, predictions, strict=True)]
             or row.get("n_correct") != sum(correct)
         ):
-            raise PingstoreError("invalid showcase candidate outcome")
+            raise ValueError("invalid showcase candidate outcome")
         candidates.append(cast(dict[str, Any], row))
     for name, target in recipe.SHOWCASE_TARGETS.items():
         first = None
@@ -397,11 +393,9 @@ def validate_showcase(root):
                 first = candidate["candidate_index"]
                 break
         if type(first) is not int:
-            raise PingstoreError("showcase target has no qualifying candidate")
+            raise ValueError("showcase target has no qualifying candidate")
         if selected.get(name) != first or first is None:
-            raise PingstoreError(
-                "showcase did not retain the first qualifying candidate"
-            )
+            raise ValueError("showcase did not retain the first qualifying candidate")
         raw, meta = stream(root, name, conditions=saved["configuration"]["conditions"])
         row = candidates[first]
         predictions = [
@@ -411,7 +405,7 @@ def validate_showcase(root):
             )
         ]
         if meta["labels"] != row["labels"] or predictions != row["predictions"]:
-            raise PingstoreError("selected showcase recording differs from its outcome")
+            raise ValueError("selected showcase recording differs from its outcome")
     return saved
 
 
@@ -428,7 +422,7 @@ def showcase_evidence(repo, run):
         )
         or set(run.details["inputs"]) != {"bank"}
     ):
-        raise PingstoreError("invalid exp082 showcase compute run")
+        raise ValueError("invalid exp082 showcase compute run")
     pin = run.details["inputs"]["bank"]
     from experiments.exp180.code.custom.streams import inputs
 
@@ -440,16 +434,16 @@ def showcase_evidence(repo, run):
         not combined
         and run.details["execution"].get("configuration") != saved["configuration"]
     ):
-        raise PingstoreError("showcase execution configuration differs")
+        raise ValueError("showcase execution configuration differs")
     if combined:
         _, compute_bank, _ = inputs.compute_evidence(repo, run)
         if compute_bank.reference != bank.reference:
-            raise PingstoreError("combined showcase bank differs from evaluation")
+            raise ValueError("combined showcase bank differs from evaluation")
         expected = run.details.get("showcase_configuration")
         if expected != saved["configuration"]:
-            raise PingstoreError("combined showcase execution configuration differs")
+            raise ValueError("combined showcase execution configuration differs")
     if saved.get("training_contract") != training_contract(bank.export):
-        raise PingstoreError("showcase training contract differs")
+        raise ValueError("showcase training contract differs")
     return bank, saved
 
 
@@ -478,7 +472,7 @@ def validate_compute(root, cfg, *, historical=False):
             if path.is_file()
         }
     if units != expected:
-        raise PingstoreError("incomplete or extra condition jobs")
+        raise ValueError("incomplete or extra condition jobs")
     expected_labels = None
     if not historical and cfg["schema"] == "exp082.recipe/v3":
         saved = load_json(base / "evidence.json")
@@ -493,6 +487,6 @@ def validate_compute(root, cfg, *, historical=False):
             if expected_labels is not None and not np.array_equal(
                 retained["labels"], expected_labels
             ):
-                raise PingstoreError("condition labels differ from shared image bank")
+                raise ValueError("condition labels differ from shared image bank")
     for name in ("matched", "variable"):
         stream(root, name)

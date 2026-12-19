@@ -1,7 +1,6 @@
-"""Execute the three-window AI-target to PING-target protocol in an independent Pingstore run.
+"""Execute the three-window AI-target to PING-target protocol in an independent stage.
 
-Run compute.py with optional --seed, --device, --compile-mode, --n-e, --n-i
-and --run-id. Every displayed exp148 condition belongs to this one run.
+Run compute.py with optional --seed, --device, --compile-mode, --n-e, --n-i. Every displayed exp148 condition belongs to this one run.
 The native graph, start snapshot, sparse spike events, input checksum and stored-weight
 verification are retained. Analysis and presentation run separately.
 """
@@ -13,13 +12,13 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+
+import shutil
 
 import numpy as np
 import torch
-from experiments.exp148.code import dataset, recipe
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
 from snnlab import lang
 from snnlab import meanfield as mf
 from snnlab.sim import (
@@ -30,6 +29,34 @@ from snnlab.sim import (
     SnapshotSpec,
     simulate,
 )
+
+from experiments.archive.exp148.code import dataset, recipe
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
+
+
+def preserve_inputs(target_dir, stage_inputs):
+    """Keep local source files that this replacement would displace."""
+    for input_record in stage_inputs.values():
+        if input_record.directory.parent == target_dir:
+            archive = (
+                target_dir.parent
+                / "archive"
+                / ("upstream-" + input_record.run_id.split("-")[1])
+            )
+            if not archive.exists():
+                with replacement(archive) as copy:
+                    shutil.copytree(target_dir, copy, dirs_exist_ok=True)
+            if (
+                load_json(archive / input_record.directory.name / "run.json")
+                != input_record.record
+            ):
+                raise ValueError("Conflicting upstream archive")
 
 
 def execute(cfg, directory, *, diagram=False):
@@ -131,21 +158,31 @@ def compute(
         record_state=record_state,
     )
     torch.set_num_threads(cfg["torch_threads"])
-    with stage_run(REPO, "exp148", "compute", configuration=cfg, run_id=run_id) as run:
-        run.details["scientific_artifacts"] = dict(
+    target_dir = REPO / "experiments/archive" / "exp148" / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp148", "compute", cfg, stage_inputs)
+        trial_metadata["scientific_artifacts"] = dict(
             snapshot_stages={"simulation": ["start"]}
         )
-        run.details["execution"]["snnlab_version"] = version("snnlab")
+        trial_metadata["execution"]["snnlab_version"] = version("snnlab")
         print("Starting simulation", flush=True)
-        execute(cfg, run.export / "simulation", diagram=True)
+        execute(cfg, result_dir / "simulation", diagram=True)
         print("Completed simulation", flush=True)
-    print(run.run_id, flush=True)
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    print(trial_metadata["run_id"], flush=True)
+    return trial_metadata["run_id"]
 
 
 def compute_mean_field(source, *, run_id=None):
     """Reduce explicit spiking evidence and execute SNNLab mean-field analysis."""
-    spiking = source_run(
+    spiking = selected_input(
         REPO / "experiments", source, experiment="exp148", stage="compute"
     )
     net = spiking.details["execution"]["configuration"]
@@ -159,21 +196,23 @@ def compute_mean_field(source, *, run_id=None):
             for name, info in snapshot["parameters"].items()
         }
     cfg = recipe.mean_field_configuration(net, sums)
-    with stage_run(
-        REPO,
-        "exp148",
-        "compute",
-        inputs=dict(spiking=spiking),
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / "exp148" / "data/live"
+    stage_inputs = dict(spiking=spiking)
+    with replacement(target_dir) as candidate:
+        preserve_inputs(target_dir, stage_inputs)
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp148", "compute", cfg, stage_inputs)
+        work = candidate.parent / "work"
+        work.mkdir()
         bundle = lang.load_bundle(
             spiking.restore_bundle(
-                "simulation/network.bundle", run.scratch / "spiking.bundle"
+                "simulation/network.bundle",
+                work / "spiking.bundle",
             )
         )
         model = recipe.mean_field_model(cfg, bundle)
-        model.write(run.export / "mean-field-model.json")
+        model.write(result_dir / "mean-field-model.json")
         branch = mf.continuation(
             model,
             "X_to_I.gain",
@@ -220,21 +259,28 @@ def compute_mean_field(source, *, run_id=None):
             max_step=cfg["solver"]["max_step_ms"],
         )
         write_json_atomic(
-            run.export / "mean-field.json",
+            result_dir / "mean-field.json",
             dict(configuration=cfg, continuation=rows, crossings=crossings),
         )
         np.savez_compressed(
-            run.export / "mean-field.npz",
+            result_dir / "mean-field.npz",
             time_ms=solution.time_ms,
             state=np.array(list(solution.state.values())).T,
         )
-        run.details["execution"]["backend"] = (
+        trial_metadata["execution"]["backend"] = (
             "snnlab.meanfield four-state rate-conductance ODE"
         )
-        run.details["execution"]["snnlab_version"] = version("snnlab")
+        trial_metadata["execution"]["snnlab_version"] = version("snnlab")
         spiking.check_unchanged()
-    print(run.run_id, flush=True)
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    print(trial_metadata["run_id"], flush=True)
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
@@ -244,7 +290,7 @@ if __name__ == "__main__":
     parser.add_argument("--compile-mode", choices=("default", "off"), default="off")
     parser.add_argument("--n-e", type=int, default=4000)
     parser.add_argument("--n-i", type=int, default=1000)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     parser.add_argument(
         "--mean-field-source",
         help="Explicit spiking compute run supplying the matrices and protocol",

@@ -11,13 +11,22 @@ import argparse
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+import os
+import shutil
+
 import numpy as np
-from experiments.exp130.code import dataset, recipe
-from experiments.exp130.code.custom import inputs
-from pingstore.library import stage_run, write_json_atomic
 from scipy.signal import butter, hilbert, sosfiltfilt, welch
+
+from experiments.archive.exp130.code import dataset, recipe
+from experiments.archive.exp130.code.custom import inputs
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def measure(data, cfg):
@@ -100,17 +109,24 @@ def analyse(identity, *, run_id=None):
         )
         arrays.update({f"{condition}__{key}": value for key, value in values.items()})
         summaries[condition] = summary
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs={"compute": compute},
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
-        np.savez_compressed(run.export / "measurements.npz", **arrays)
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"compute": compute}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "analyse", cfg, stage_inputs)
+        np.savez_compressed(result_dir / "measurements.npz", **arrays)
         write_json_atomic(
-            run.export / "results.json",
+            result_dir / "results.json",
             dict(
                 schema="exp130.analysis/v1",
                 parameters=cfg,
@@ -129,12 +145,22 @@ def analyse(identity, *, run_id=None):
                 ),
             ),
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
+    parser.add_argument(
+        "--source",
+        default="exp130/live/compute",
+    )
     args = parser.parse_args()
     print(analyse(args.source))
 

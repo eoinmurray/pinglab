@@ -16,6 +16,6 @@ From the repository root, verify the illustrations with
 Typst export. This requires the original exported images.
 
 After editing equations, run
-`uv run --project ~/demolab/demolab/tools ~/demolab/demolab/tools/render_math.py experiments/exp184/report/index.html`.
+`uv run --project .demolab/tools .demolab/tools/render_math.py experiments/exp184/report/index.html`.
 Check the article with
-`uv run --no-project ~/demolab/demolab/tools/check_report.py experiments/exp184/report`.
+`uv run --no-project .demolab/tools/check_report.py experiments/exp184/report`.

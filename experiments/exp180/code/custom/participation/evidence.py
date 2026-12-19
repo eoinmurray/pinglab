@@ -1,7 +1,6 @@
 """Participation scientific adapter, based on exp046."""
 
 import numpy as np
-from pingstore.library import PingstoreError
 
 from experiments.exp180.code.custom.participation.source_exp041_custom_evidence import (
     checkpoints,
@@ -37,11 +36,9 @@ def recordings(directory, common, samples):
     }.items():
         a = raster[key]
         if a.ndim != 0 or a.dtype.kind not in "iu" or int(a) != expected:
-            raise PingstoreError(
-                f"raster {key} differs from complete evaluation recipe"
-            )
+            raise ValueError(f"raster {key} differs from complete evaluation recipe")
     if raster["dt"].ndim != 0 or not np.isclose(float(raster["dt"]), common["dt"]):
-        raise PingstoreError("raster timestep differs")
+        raise ValueError("raster timestep differs")
     for prefix, population in (("e", common["n_hidden"]), ("i", common["n_inh"])):
         indices = [raster[f"{prefix}_{suffix}"] for suffix in ("trial", "t", "cell")]
         for a, limit in zip(
@@ -53,13 +50,13 @@ def recordings(directory, common, samples):
                 or np.any(a < 0)
                 or np.any(a >= limit)
             ):
-                raise PingstoreError(f"invalid {prefix} sparse raster indices")
+                raise ValueError(f"invalid {prefix} sparse raster indices")
         if len({a.size for a in indices}) != 1:
-            raise PingstoreError("sparse raster index lengths differ")
+            raise ValueError("sparse raster index lengths differ")
         tr, ts, cells = [a.astype(np.int64) for a in indices]
         linear = (tr * int(raster["T"]) + ts) * population + cells
         if np.unique(linear).size != linear.size:
-            raise PingstoreError(
+            raise ValueError(
                 "duplicate sparse spikes would be collapsed by cycle reconstruction"
             )
     with np.load(directory / "per_cell_rates.npz", allow_pickle=False) as data:
@@ -69,10 +66,10 @@ def recordings(directory, common, samples):
         or not np.isfinite(rates).all()
         or np.any(rates < 0)
     ):
-        raise PingstoreError("invalid per-cell E rates")
+        raise ValueError("invalid per-cell E rates")
     expected_rates = np.bincount(
         raster["e_cell"].astype(int), minlength=common["n_hidden"]
     ) / (samples * common["t_ms"] / 1000)
     if not np.allclose(rates, expected_rates, rtol=1e-5, atol=1e-6):
-        raise PingstoreError("per-cell rates disagree with full sparse spike counts")
+        raise ValueError("per-cell rates disagree with full sparse spike counts")
     return raster, rates

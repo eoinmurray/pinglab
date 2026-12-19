@@ -5,15 +5,7 @@ interface Props { reports: Report[]; reportBase?: string }
 const { reports } = Astro.props;
 ---
 {reports.length ? (
-  <ol aria-label="Reports">{reports.map(report => <ReportCard report={report} reportBase={Astro.props.reportBase} />)}</ol>
+  <ol class="report-list" aria-label="Reports">{reports.map(report => <ReportCard report={report} reportBase={Astro.props.reportBase} />)}</ol>
 ) : (
   <p>No reports have been selected for publication yet.</p>
 )}
-<style>
-  ol {
-    margin:0;
-    padding:0;
-    list-style:none;
-  }
-  p { margin-top:2rem; color:var(--muted); }
-</style>

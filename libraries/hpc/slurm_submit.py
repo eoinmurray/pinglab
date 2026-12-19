@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from pingstore.library import PingstoreError, write_json_atomic
+from libraries.atomic import write_json_atomic
 
 
 def submit_pipeline(
@@ -23,9 +23,9 @@ def submit_pipeline(
 ) -> dict[str, str]:
     """Print, validate, or submit an ordered dependency chain exactly once."""
     if live and test_only:
-        raise PingstoreError("live submission and test-only are mutually exclusive")
+        raise ValueError("live submission and test-only are mutually exclusive")
     if receipt.exists():
-        raise PingstoreError(
+        raise ValueError(
             "submission was already attempted; inspect its receipt and Slurm before recovery"
         )
     payload: dict[str, Any] = {
@@ -54,7 +54,7 @@ def submit_pipeline(
             if live:
                 job_id = result.stdout.strip().split(";", 1)[0]
                 if not job_id.isdigit():
-                    raise PingstoreError(
+                    raise ValueError(
                         "ambiguous Slurm response; inspect the receipt and scheduler"
                     )
                 jobs[step] = job_id

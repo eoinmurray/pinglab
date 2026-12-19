@@ -4,6 +4,8 @@ import pytest
 import torch
 
 from experiments.exp022.code import recipe
+from experiments.fixtures import fixture_stage
+from experiments.recordings import selected_input
 
 
 @pytest.mark.parametrize("target", recipe.ARTIFICIAL_RATE_TARGETS_HZ)
@@ -14,12 +16,10 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
     import subprocess
     from types import SimpleNamespace
 
-    from pingstore import core
-    from pingstore.library import file_sha256, source_run, stage_run
-
     from experiments.exp022.code import analyse as source_analysis
     from experiments.exp022.code.custom import artificial_analyse as analysis
     from experiments.exp022.code.custom import artificial_compute as training
+    from experiments.recordings import file_sha256
 
     monkeypatch.setattr(source_analysis, "REPO", tmp_path)
     monkeypatch.setattr(training, "ROOT", tmp_path)
@@ -62,7 +62,7 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
         validation_encoder_draws={"count": 3},
     )
     cells = [cfg[kind + "_cell"] for kind in ("coba", "ping")]
-    with stage_run(tmp_path, "exp022", "compute") as bank:
+    with fixture_stage(tmp_path, "exp022", "compute") as bank:
         provenance = {}
         for cell in cells:
             directory = bank.export / cell
@@ -94,7 +94,7 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
             }
         (bank.export / "unused-recording.npz").write_bytes(b"unused")
         bank.details["bank_reuse"] = {"diagnostic_provenance": provenance}
-    original = source_run(tmp_path / "experiments", bank.run_id)
+    original = selected_input(tmp_path / "experiments", bank.run_id)
     cfg.update(source_run=bank.run_id, source_digest="historical-scientific-provenance")
     _, expected = training.load_source(cfg)
 
@@ -107,7 +107,7 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
         )
 
     expected_controls = analysis.source_controls(computed(original.reference))
-    with stage_run(
+    with fixture_stage(
         tmp_path,
         "exp022",
         "analyse",
@@ -118,7 +118,7 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
             source_analysis.export_finetuning(original, cells, transfer.export)
         )
     identity = transfer.run_id
-    compact = source_run(tmp_path / "experiments", identity)
+    compact = selected_input(tmp_path / "experiments", identity)
     assert compact.details["inputs"]["bank"] == original.reference
     assert not (compact.export / "unused-recording.npz").exists()
     cfg.update(source_run=identity, source_digest="historical-scientific-provenance")
@@ -141,5 +141,5 @@ def test_compact_source_export_preserves_weights_and_detects_corruption(
         for name in expected[kind]:
             torch.testing.assert_close(actual[kind][name], expected[kind][name])
     (compact.export / cells[0] / "config.json").write_text("{}")
-    with pytest.raises((core.PingstoreError, KeyError)):
+    with pytest.raises((ValueError, KeyError)):
         training.load_source(cfg)

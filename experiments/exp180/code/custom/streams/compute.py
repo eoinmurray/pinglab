@@ -11,7 +11,6 @@ import os
 
 import numpy as np
 import torch
-from pingstore.library import PingstoreError, file_sha256, load_json, write_json_atomic
 from snnlab.sim import (
     BoundarySchedule,
     DecisionSegments,
@@ -28,6 +27,8 @@ from experiments.exp180.code.custom.snapshots import model_execution
 from experiments.exp180.code.custom.streams import evidence, inputs, recipe
 from experiments.exp180.code.custom.streams.datasets import load_mnist_split
 from experiments.exp180.code.custom.streams.recipe import DT_MS, N_CLASSES, N_INPUT
+from experiments.recordings import file_sha256
+from libraries.atomic import load_json, write_json_atomic
 
 
 def _run_jobs(bank, directory, jobs, contract):
@@ -37,7 +38,7 @@ def _run_jobs(bank, directory, jobs, contract):
         if (directory / "export" / job["path"]).exists() or (
             directory / ".scratch/simulations" / job["path"]
         ).exists():
-            raise PingstoreError(
+            raise ValueError(
                 "incomplete job exists; explicit recovery or a fresh run required"
             )
         worker.condition(job)
@@ -49,7 +50,7 @@ def _run_jobs(bank, directory, jobs, contract):
             directory / "export" / job["path"] / "counts.npz", cfg
         )
         if not (retained["labels"] == worker.image_stream_labels).all():
-            raise PingstoreError("condition labels differ from shared image bank")
+            raise ValueError("condition labels differ from shared image bank")
 
 
 def compute(identity, *, run_id=None):
@@ -79,7 +80,7 @@ def compute(identity, *, run_id=None):
                 load_json(run.scratch / "simulations" / job["path"] / "dataset.json")
                 != worker.dataset
             ):
-                raise PingstoreError("inference workers used different dataset bytes")
+                raise ValueError("inference workers used different dataset bytes")
         for name in ("matched", "variable"):
             worker.stream(name)
         write_json_atomic(run.scratch / "dataset.json", worker.dataset)
@@ -259,7 +260,7 @@ class Inference:
                 index = starts.index(row["start_step"])
                 batch = row["batch"]
                 if row["end_step"] != stops[index] or (batch, index) in seen:
-                    raise PingstoreError(
+                    raise ValueError(
                         "decision coverage differs from requested boundaries"
                     )
                 seen.add((batch, index))
@@ -267,7 +268,7 @@ class Inference:
                 raw["i_counts"][batch, index] = row["population_totals"]["I"]
                 raw["out_counts"][batch, index] = row["output_spike_counts"]["readout"]
             if len(seen) != spikes.shape[1] * len(resets):
-                raise PingstoreError("missing decision segment")
+                raise ValueError("missing decision segment")
         else:
             for prefix, label in (("e", "E"), ("i", "I"), ("out", "readout")):
                 coordinates = result.recorded_signals[f"{label}.spikes"].cpu().numpy()
@@ -289,7 +290,7 @@ class Inference:
             },
         )
         if file_sha256(checkpoint["path"]) != checkpoint["sha256"]:
-            raise PingstoreError("checkpoint changed during streaming inference")
+            raise ValueError("checkpoint changed during streaming inference")
         return raw
 
     def condition(self, job):

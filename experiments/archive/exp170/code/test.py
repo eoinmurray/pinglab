@@ -1,23 +1,23 @@
 """Validate migration and native evidence without executing a simulation."""
 
-from pingstore.core import run_root
-
 from pathlib import Path
 
 import pytest
-from experiments.exp170.code import recipe
-from experiments.exp170.code.analyse import validate
-from pingstore.library import file_sha256, source_run
 from snnlab import lang
 
-ROOT = Path(__file__).resolve().parents[3]
+from experiments.archive.exp170.code import recipe
+from experiments.archive.exp170.code.analyse import validate
+from experiments.fixtures import fixture_path
+from experiments.recordings import file_sha256, selected_input
+
+ROOT = Path(__file__).resolve().parents[4]
 
 
 def evidence():
     identity = "exp170-r001-compute"
-    if not (run_root(ROOT / "experiments", identity)).exists():
+    if not (fixture_path(ROOT / "experiments", identity)).exists():
         pytest.skip("Migration evidence is not local")
-    return source_run(
+    return selected_input(
         ROOT / "experiments", identity, experiment="exp170", stage="compute"
     )
 
@@ -25,9 +25,9 @@ def evidence():
 def test_import_is_byte_identical():
     imported = evidence()
     pin = imported.details["inputs"]["retained"]
-    if not (run_root(ROOT / "experiments", pin["run_id"])).exists():
+    if not (fixture_path(ROOT / "experiments", pin["run_id"])).exists():
         pytest.skip("Historical migration source is not local")
-    original = source_run(
+    original = selected_input(
         ROOT / "experiments",
         pin["run_id"],
         experiment="exp169",
@@ -38,8 +38,8 @@ def test_import_is_byte_identical():
 
     def inventory(source):
         return {
-            p.relative_to(source.outputs): file_sha256(p)
-            for p in source.outputs.rglob("*")
+            p.relative_to(source.export): file_sha256(p)
+            for p in source.export.rglob("*")
             if p.is_file()
         }
 
@@ -88,8 +88,12 @@ def test_prehistory_default_and_validation():
 def test_native_prehistory_preserves_queue_and_fresh_neurons():
     import numpy as np
     import torch
-    from experiments.exp170.code.custom.prehistory import filtered_events, initial_state
     from snnlab.sim import GraphExecutor, plan_graph
+
+    from experiments.archive.exp170.code.custom.prehistory import (
+        filtered_events,
+        initial_state,
+    )
 
     cfg = recipe.configuration(prehistory_ms=0.3)
     cfg.update(n_e=3, n_i=2, n_input=4, n_output=2)
@@ -114,7 +118,8 @@ def test_native_prehistory_preserves_queue_and_fresh_neurons():
 
 def test_poisson_parameters_match_the_discrete_filter_moments():
     import numpy as np
-    from experiments.exp170.code.compute import (
+
+    from experiments.archive.exp170.code.compute import (
         poisson_expected_moments,
         poisson_parameters,
     )
@@ -134,8 +139,9 @@ def test_poisson_parameters_match_the_discrete_filter_moments():
 
 def test_poisson_counts_are_unconditioned_and_include_coincident_events():
     import numpy as np
-    from experiments.exp170.code.compute import fit_events
-    from experiments.exp170.code.custom.prehistory import filtered_events
+
+    from experiments.archive.exp170.code.compute import fit_events
+    from experiments.archive.exp170.code.custom.prehistory import filtered_events
 
     cfg = recipe.configuration()
     # Enough independent channels to check the count distribution without simulation.

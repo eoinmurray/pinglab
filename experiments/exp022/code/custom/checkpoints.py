@@ -12,7 +12,8 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import torch
-from pingstore.library import PingstoreError, file_sha256
+
+from experiments.recordings import file_sha256
 
 ROLES = {
     "best_validation": "weights.pth",
@@ -39,16 +40,14 @@ def checkpoint_tensors(path, training):
         "trainable_w_ii",
     ):
         if training.get(key, False) is not False:
-            raise PingstoreError(f"unsupported checkpoint dynamics: {key}")
+            raise ValueError(f"unsupported checkpoint dynamics: {key}")
     if training.get("dales_law") is not True:
-        raise PingstoreError("requires Dale-constrained bank weights")
+        raise ValueError("requires Dale-constrained bank weights")
     if training.get("hidden_sizes", [n_e]) != [n_e] or training["readout_mode"] not in (
         "mem-mean",
         "spike-count",
     ):
-        raise PingstoreError(
-            "requires one E/I layer with mean pre-reset voltage readout"
-        )
+        raise ValueError("requires one E/I layer with mean pre-reset voltage readout")
     shapes = {
         "W_ff.0": (n_in, n_e),
         "W_ff.1": (n_e, n_out),
@@ -59,7 +58,7 @@ def checkpoint_tensors(path, training):
     }
     state = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(state, dict) or set(state) != set(shapes):
-        raise PingstoreError("checkpoint must contain exactly six matrices")
+        raise ValueError("checkpoint must contain exactly six matrices")
     for key, shape in shapes.items():
         value = state[key]
         if (
@@ -68,11 +67,11 @@ def checkpoint_tensors(path, training):
             or tuple(value.shape) != shape
             or not torch.isfinite(value).all()
         ):
-            raise PingstoreError(f"invalid checkpoint tensor: {key}")
+            raise ValueError(f"invalid checkpoint tensor: {key}")
         if key in ("W_ee.1", "W_ii.1") and torch.count_nonzero(value):
-            raise PingstoreError(f"unsupported same-population recurrence: {key}")
+            raise ValueError(f"unsupported same-population recurrence: {key}")
         if key in ("W_ei.1", "W_ie.1") and (value < 0).any():
-            raise PingstoreError(f"negative recurrent weight: {key}")
+            raise ValueError(f"negative recurrent weight: {key}")
     return state
 
 

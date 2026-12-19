@@ -3,35 +3,40 @@
 Map phase locking between two coupled excitatory–inhibitory circuits using a delayed
 rate–conductance model, then inspect coupling onset and receiver susceptibility.
 
-## Run
+## Archived article
+
+Open [the article](../report/index.html) directly. To restore its figures from
+verified local evidence, run `uv run python experiments/archive/exp153/report/figures.py`.
+The [manifest](../report/assets/evidence.json) pins the publication archive and
+the original figure export. Missing inputs stop restoration.
+
+## New results
+
+Scientific stages replace `data/live/compute` and `data/live/analyse`. A new compute invalidates its prior analysis.
+Plot previews go to `.build/figures/exp153/` and leave the article unchanged.
 
 From the repository root, run these stages in order.
 Compute runs numerical integration and requires explicit authorisation.
 
 ```sh
-uv run python experiments/exp153/code/compute.py
-uv run python experiments/exp153/code/analyse.py --source COMPUTE_ID
-uv run python experiments/exp153/code/present.py --source ANALYSE_ID
+uv run python experiments/archive/exp153/code/compute.py
+uv run python experiments/archive/exp153/code/analyse.py --source exp153/live/compute
+uv run python experiments/archive/exp153/code/custom/plots.py --source exp153/live/analyse
 ```
 
-Replace `COMPUTE_ID` and `ANALYSE_ID` with the completed run IDs
-from the preceding stages.
-
-To add the susceptibility figure, use the same compute run and the presentation
-ID returned above:
+To add the susceptibility figure, use the same compute run and the previous plot directory. Snapshot the initial analysis before replacing it.
 
 ```sh
-uv run python experiments/exp153/code/analyse.py --susceptibility-only --source COMPUTE_ID
-uv run python experiments/exp153/code/present.py --fig3-only --source SUSCEPTIBILITY_ANALYSE_ID --preserve-source PRESENT_ID
+uv run python -c 'from pathlib import Path; import shutil; d=Path("experiments/archive/exp153/data"); shutil.copytree(d/"live", d/"archive"/"matched-grid")'
+uv run python experiments/archive/exp153/code/analyse.py --susceptibility-only --source exp153/live/compute
+uv run python experiments/archive/exp153/code/custom/plots.py --fig3-only --source exp153/live/analyse --preserve-source "$PWD/.build/figures/exp153"
 ```
 
-Replace `SUSCEPTIBILITY_ANALYSE_ID` with the new susceptibility analysis run ID
-and `PRESENT_ID` with the preceding presentation run ID.
 
 To run automated checks:
 
 ```sh
-uv run pytest experiments/exp153/code/test.py -q
+uv run pytest experiments/archive/exp153/code/test.py -q
 ```
 
 ## Folder guide
@@ -39,7 +44,7 @@ uv run pytest experiments/exp153/code/test.py -q
 1. `recipe.py` — configuration and model definition.
 2. `compute.py` — run computations and save evidence.
 3. `analyse.py` — calculate measurements from saved evidence.
-4. `present.py` — generate figures and report assets.
+4. `custom/plots.py` — preview new figures from an explicit analysis.
 5. `custom/` — experiment-specific models, helpers and execution tools.
-6. `../report/` — report, appendix and supporting components.
+6. `../report/` — Demolab Article, evidence manifest and figure restoration.
 7. `test.py` — automated checks.

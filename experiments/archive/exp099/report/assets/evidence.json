@@ -1,0 +1,28 @@
+{
+  "schema": "pinglab.report-evidence/v1",
+  "kind": "experiment",
+  "experiment": "exp099",
+  "analysis_run": "exp099/archive/publication/analyse",
+  "compute_runs": {
+    "compute": "exp099/archive/publication/compute"
+  },
+  "fingerprints": {
+    "compute": "abdd128a229921df3d974caf6d069d3532055bd7a027af0992ac159a3628f544",
+    "analyse": "8b0c7132040f6a459e8895be88002cb225876afd55f61f0c79da641aa7992b20"
+  },
+  "original_analysis": "exp099-r002-analyse",
+  "original_inputs": {
+    "compute": "exp099-r001-compute"
+  },
+  "unavailable_ancestors": [
+    "exp099-r010-present"
+  ],
+  "images": [
+    "network.svg",
+    "spike-raster.svg",
+    "susin-destexhe-2021-ping.png"
+  ],
+  "original_presentation": "exp099-r011-present",
+  "original_presentation_sha256": "f1402aa162a30bd690183c4035e5927818e7d66f877c58d93c448c01dbd2ed13",
+  "figure_source": "archive/publication/figures"
+}

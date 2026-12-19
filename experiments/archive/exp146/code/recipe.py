@@ -9,9 +9,10 @@ from dataclasses import asdict
 
 import numpy as np
 import torch
-from experiments.exp146.code.custom import dynamics
 from snnlab import extensions, lang
 from snnlab.sim import Performance
+
+from experiments.archive.exp146.code.custom import dynamics
 
 
 def configuration(*, duration_ms=50.0):

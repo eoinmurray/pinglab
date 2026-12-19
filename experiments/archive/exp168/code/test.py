@@ -1,10 +1,12 @@
 """Focused checks; no simulation or upstream stage execution."""
 
 import json
+from pathlib import Path
 
 import pytest
-from experiments.exp168.code import recipe
-from pingstore.library import Store
+
+from experiments.archive.exp168.code import recipe
+from experiments.recordings import selected_input
 
 
 def test_configuration_contract():
@@ -29,8 +31,17 @@ def test_configuration_contract():
             recipe.configuration(**bad)
 
 
-def test_native_on_evidence_contract():
-    origin = Store().get(recipe.SOURCES["on"]["run_id"])
+@pytest.fixture
+def publication():
+    experiment = Path(__file__).parents[1]
+    manifest = json.loads((experiment / "report/assets/evidence.json").read_text())
+    if not (experiment / "data").exists():
+        pytest.skip("Historical compute and analysis records are local")
+    return manifest
+
+
+def test_native_on_evidence_contract(publication):
+    origin = selected_input(Path("experiments"), recipe.SOURCES["on"]["run_id"])
     configurations = recipe.case_configuration(origin, "on")
     assert set(configurations) == {"AI", "PING"}
     for state in recipe.CONDITIONS:
@@ -41,15 +52,18 @@ def test_native_on_evidence_contract():
         assert {"E_to_E", "I_to_I"} <= projections
 
 
-def test_report_retains_comparisons_and_gain_transition():
+def test_report_retains_comparisons_and_gain_transition(publication):
     """Validate selected scientific evidence without running a simulation."""
-    store = Store()
-    presented = store.get(store.latest(recipe.SLUG, "present")["id"])
+
+    presented = selected_input(
+        Path("experiments"), publication["original_presentation"]
+    )
     comparison_reference = presented.details["inputs"].get("comparison_figures")
-    baseline = store.get(
+    baseline = selected_input(
+        Path("experiments"),
         comparison_reference["run_id"]
         if comparison_reference
-        else "exp168-r040-present"
+        else "exp168-r040-present",
     )
     numbers = json.loads(presented.file("numbers.json").read_text())
     original = json.loads(baseline.file("numbers.json").read_text())
@@ -75,8 +89,12 @@ def test_report_retains_comparisons_and_gain_transition():
     assert transition["metrics"]["baseline"]["E_median_cv"] is None
     assert transition["metrics"]["hold"]["E_rhythmicity"] > 0.99
     assert transition["metrics"]["hold"]["mean_correlation"] > 0.3
-    analysed = store.get(presented.details["inputs"]["analyse"]["run_id"])
-    computed = store.get(analysed.details["inputs"]["transition_compute"]["run_id"])
+    analysed = selected_input(
+        Path("experiments"), presented.details["inputs"]["analyse"]["run_id"]
+    )
+    computed = selected_input(
+        Path("experiments"), analysed.details["inputs"]["transition_compute"]["run_id"]
+    )
     graph = json.loads(
         recipe.transition_file(computed, "network.bundle", "graph.json").read_text()
     )

@@ -8,9 +8,11 @@ report's pinned historical evidence.
 import numpy as np
 import pytest
 import torch
-from experiments.exp133.code import analyse, recipe
-from experiments.exp133.code.present import edges
 from snnlab.sim import DenseArrayBinding, NetworkSnapshot, Performance, simulate
+
+from experiments.archive.exp133.code import analyse, recipe
+from experiments.archive.exp133.code.custom.plots import edges
+from experiments.recordings import selected_input
 
 
 def native(bundle, drives, coupling, state=None):
@@ -108,7 +110,7 @@ def test_complete_connectivity_keeps_private_inputs_without_attention():
 
 
 def test_current_protocols_omit_attention_while_historical_evidence_stays_distinct():
-    from experiments.exp133.code.custom import sender_receiver
+    from experiments.archive.exp133.code.custom import sender_receiver
 
     current = recipe.configuration()
     assert current["schema"] == "exp133.recipe/v3"
@@ -125,7 +127,7 @@ def test_current_protocols_omit_attention_while_historical_evidence_stays_distin
 
 
 def test_onset_view_uses_the_selected_column_and_continuous_grid_prefix(monkeypatch):
-    from experiments.exp133.code.custom import evidence
+    from experiments.archive.exp133.code.custom import evidence
 
     cfg = recipe.configuration()
     onset = recipe.analysis_configuration(cfg)["onset"]
@@ -155,7 +157,7 @@ def test_onset_view_uses_the_selected_column_and_continuous_grid_prefix(monkeypa
 def test_diagram_refresh_uses_analysis_instead_of_retaining_a_presentation(monkeypatch):
     from types import SimpleNamespace
 
-    from experiments.exp133.code import present
+    from experiments.archive.exp133.code.custom import plots as present
 
     previous = SimpleNamespace(
         details={"inputs": {"analysis": {"run_id": "analysis"}}},
@@ -169,7 +171,7 @@ def test_diagram_refresh_uses_analysis_instead_of_retaining_a_presentation(monke
     )
     monkeypatch.setattr(
         present,
-        "source_run",
+        "selected_input",
         lambda root, identity, **kwargs: previous if identity == "old" else analysis,
     )
     calls = []
@@ -228,18 +230,14 @@ def test_native_grid_survives_v4_storage_and_checks_actual_pairing(
     import subprocess
     from dataclasses import replace
 
-    from experiments.exp133.code import compute
-    from experiments.exp133.code.custom import evidence
-    from pingstore.library import PingstoreError, source_run
+    from experiments.archive.exp133.code import compute
+    from experiments.archive.exp133.code.custom import evidence
 
     monkeypatch.setattr(recipe, "INPUT_DIFFERENCES_HZ", np.array([-20.0, 20.0]))
     monkeypatch.setattr(recipe, "K_VALUES_US", np.array([0.0, 0.06]))
     monkeypatch.setattr(recipe, "COUPLING_ONSET_MS", 0.4)
     monkeypatch.setattr(recipe, "T_MS", 10.0)
     monkeypatch.setattr(compute, "REPO", tmp_path)
-    monkeypatch.setattr(
-        "pingstore.core.capture_code", lambda *args: {"git_commit": "fixture"}
-    )
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(
         [
@@ -257,11 +255,11 @@ def test_native_grid_survives_v4_storage_and_checks_actual_pairing(
         check=True,
     )
     identity = compute.compute()
-    source = source_run(tmp_path / "experiments", identity)
+    source = selected_input(tmp_path / "experiments", identity)
     assert evidence.compute_contract(source) == recipe.configuration()
     corrupted = copy.deepcopy(source.details)
     corrupted["execution"]["simulations"]["coupling-060"]["batches"] = 999
-    with pytest.raises(PingstoreError, match="coverage"):
+    with pytest.raises(ValueError, match="coverage"):
         evidence.compute_contract(replace(source, _details=corrupted))
     assert source.file("paired-ping.bundle/reports/circuit.svg").is_file()
     assert not list(source.export.rglob("end/snapshot.json"))
@@ -274,12 +272,12 @@ def test_native_grid_survives_v4_storage_and_checks_actual_pairing(
         evidence.compute_contract(source)
     metadata["request"]["input_bindings"][0]["value"]["sha256"] = "0" * 64
     path.write_text(json.dumps(metadata))
-    with pytest.raises(PingstoreError, match="paired inputs"):
+    with pytest.raises(ValueError, match="paired inputs"):
         evidence.compute_contract(source)
 
 
 def test_sender_receiver_reciprocal_coupling_switches_without_reset(monkeypatch):
-    from experiments.exp133.code.custom import sender_receiver
+    from experiments.archive.exp133.code.custom import sender_receiver
 
     torch.set_num_threads(1)
     monkeypatch.setattr(sender_receiver, "ONSET_MS", 10.0)
@@ -348,9 +346,8 @@ def test_input_expansion_preserves_recurrent_weights_and_summed_drive(
 ):
     import subprocess
 
-    from experiments.exp133.code import compute
-    from experiments.exp133.code.custom import evidence
-    from pingstore.library import source_run
+    from experiments.archive.exp133.code import compute
+    from experiments.archive.exp133.code.custom import evidence
 
     monkeypatch.setattr(recipe, "INPUT_DIFFERENCES_HZ", np.array([-4.0, 4.0]))
     monkeypatch.setattr(recipe, "K_VALUES_US", np.array([0.0, 0.09, 0.12]))
@@ -358,9 +355,6 @@ def test_input_expansion_preserves_recurrent_weights_and_summed_drive(
     monkeypatch.setattr(recipe, "T_MS", 10.0)
     monkeypatch.setattr(recipe, "N_INPUT", 128)
     monkeypatch.setattr(compute, "REPO", tmp_path)
-    monkeypatch.setattr(
-        "pingstore.core.capture_code", lambda *args: {"git_commit": "fixture"}
-    )
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(
         [
@@ -379,11 +373,11 @@ def test_input_expansion_preserves_recurrent_weights_and_summed_drive(
     )
     baseline = compute.compute()
     original = evidence.parameter_reference(
-        source_run(tmp_path / "experiments", baseline)
+        selected_input(tmp_path / "experiments", baseline)
     )
     monkeypatch.setattr(recipe, "N_INPUT", 1024)
     expanded = compute.compute(parameter_source=baseline)
-    current = source_run(tmp_path / "experiments", expanded)
+    current = selected_input(tmp_path / "experiments", expanded)
     evidence.compute_contract(current)
     values = {
         name: tensor.numpy()
@@ -404,11 +398,11 @@ def test_input_expansion_preserves_recurrent_weights_and_summed_drive(
         else:
             np.testing.assert_array_equal(values[key], value)
 
-    from experiments.exp133.code.custom import sender_receiver
+    from experiments.archive.exp133.code.custom import sender_receiver
 
     monkeypatch.setattr(sender_receiver, "DURATION_MS", 10.0)
     transferred = compute.compute(protocol="sender-receiver", parameter_source=expanded)
-    sr = source_run(tmp_path / "experiments", transferred)
+    sr = selected_input(tmp_path / "experiments", transferred)
     sender_receiver.compute_contract(sr)
     actual = {
         name: tensor.numpy()

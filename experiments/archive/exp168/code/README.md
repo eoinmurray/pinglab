@@ -3,22 +3,28 @@
 Compare asynchronous and rhythmic activity with and without excitatory and inhibitory
 self-recurrence. The conditions use selected single-seed network and input settings.
 
-## Run
+## Archived article
+
+Open [the article](../report/index.html) directly. To restore its figures from
+verified local evidence, run `uv run python experiments/archive/exp168/report/figures.py`.
+The [manifest](../report/assets/evidence.json) pins the publication archive and
+the original figure export. Missing inputs stop restoration.
+
+## New results
+
+Scientific stages replace `data/live/compute` and `data/live/analyse`. A new compute invalidates its prior analysis.
+Plot previews go to `.build/figures/exp168/` and leave the article unchanged.
 
 From the repository root, run these stages in order.
 Compute runs simulations and requires explicit authorisation.
 
 ```sh
-uv run python experiments/exp168/code/compute.py simulate
-uv run python experiments/exp168/code/analyse.py
-uv run python experiments/exp168/code/present.py --source ANALYSE_ID
+uv run python experiments/archive/exp168/code/compute.py simulate
+uv run python experiments/archive/exp168/code/analyse.py --comparison-source exp168/live/compute
+uv run python experiments/archive/exp168/code/custom/plots.py --source exp168/live/analyse
 ```
 
-Replace `ANALYSE_ID` with the completed analysis run ID.
-
-Analysis reads the byte-preserved Figure 1/2 evidence in the consolidated
-`exp168-r038-compute` run, with original configurations resolved by `recipe.py`.
-A new comparison simulation is not automatically analysed.
+The comparison uses the supplied EE/II-on result and the original EE/II-off result from `exp168-r038-compute`. Omit `--comparison-source` to analyse both historical conditions.
 
 ## Fixed-wiring transition
 
@@ -31,9 +37,9 @@ single-cell CV estimates. All retained evidence is independent of scratch files.
 To import an already completed trajectory, without simulating:
 
 ```sh
-uv run python experiments/exp168/code/compute.py import-transition COMPLETED_TRAJECTORY_DIRECTORY
-uv run python experiments/exp168/code/analyse.py --transition-source COMPUTE_ID
-uv run python experiments/exp168/code/present.py --source ANALYSE_ID --base-present exp168-r040-present
+uv run python experiments/archive/exp168/code/compute.py import-transition COMPLETED_TRAJECTORY_DIRECTORY
+uv run python experiments/archive/exp168/code/analyse.py --transition-source exp168/live/compute
+uv run python experiments/archive/exp168/code/custom/plots.py --source exp168/live/analyse --base-present exp168/archive/comparison/figures
 ```
 
 The import directory must contain the native bundle, start snapshot, events and
@@ -42,19 +48,18 @@ validates the graph and every sampled matrix against the scientific source.
 The optional `--base-present` preserves the earlier figures byte-for-byte after
 checking that their comparison configurations and metrics match the analysis.
 
-An explicitly authorised replay uses retained Pingstore evidence:
+An explicitly authorised replay uses retained recordings:
 
 ```sh
-uv run python experiments/exp168/code/compute.py transition --source COMPUTE_ID
+uv run python experiments/archive/exp168/code/compute.py transition --source exp168/live/compute
 ```
 
-Pass its new compute ID to analysis as above. Figures and results are selected
-through the new presentation run; report prose contains no selected run ID.
+Pass the live compute path to analysis as above. Review preview figures separately from the historical article.
 
 To run automated checks:
 
 ```sh
-uv run pytest experiments/exp168/code/test.py -q
+uv run pytest experiments/archive/exp168/code/test.py -q
 ```
 
 ## Folder guide
@@ -63,6 +68,6 @@ uv run pytest experiments/exp168/code/test.py -q
 2. `dataset.py` — input preparation and encoding.
 3. `compute.py` — run simulations and save evidence.
 4. `analyse.py` — calculate measurements from saved evidence.
-5. `present.py` — generate figures and report assets.
-6. `../report/` — report, appendix and supporting components.
+5. `custom/plots.py` — preview new figures from an explicit analysis.
+6. `../report/` — Demolab Article, evidence manifest and figure restoration.
 7. `test.py` — automated checks.

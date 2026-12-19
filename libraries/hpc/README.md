@@ -28,32 +28,27 @@ uv run python -m libraries.hpc deploy \
    submitted lock; dependency consistency is checked inside the allocation.
    Deployment sources take precedence over editable project paths in that environment.
    `--gpus 0` selects CPU execution within this same partition.
-4. Choose `--stage compute`, `--stage analyse` or `--stage present`. Arguments after
-   `--` are passed unchanged to that entrypoint. Scientific configuration remains
-   in each experiment; there is no experiment adapter or mandatory run-ID flag.
-   One deployment submits one stage. Stages are never inferred or chained.
-   For an explicit reserved `--run-id`, add `--reserved-run RUN_ID` before the
-   argument separator; the worker restores that exact reservation before compute.
-5. For source data, repeat `--input RUN_ID` for the explicit local completed runs.
-   The tool validates and uploads their full ancestry, preserves run metadata and files, then checks the input identities again on the worker. Pass the corresponding
-   experiment arguments too, for example `--stage analyse --input RUN_ID ... --
-   --source RUN_ID`. Datasets and other files outside Git/Pingstore are not
-   uploaded; provision them explicitly and pass the experiment's supported cache
-   arguments, or use `--dataset-cache /shared/cache` to export
-   `PINGLAB_DATASET_CACHE` inside the allocation. MNIST is not assumed for generic deployments.
-   For a compact, independently complete input export, add `--direct-inputs-only`
-   to transfer only the named runs. Their parent references remain intact; parent
-   payloads are not needed by the worker unless the experiment reads them. Never
-   use this to omit an input the stage actually consumes.
+4. Choose `--stage compute` or `--stage analyse`. Arguments after `--` go
+   directly to the script. Each deployment runs one stage.
+5. For analysis, for example, use `--stage analyse --input exp023/live/compute`
+   with experiment exp023 and pass `-- --source exp023/live/compute` last.
+   Repeat `--input` for each source. Ancestors are transferred unless you
+   specify `--direct-inputs-only`. Provision external datasets separately.
+   Use `--dataset-cache /shared/cache` to set `PINGLAB_DATASET_CACHE`.
 6. The receipt is created before any remote mutation and records the acknowledged
    job ID. Never retry a receipt after a failed or ambiguous response: inspect
    its status, destination and Slurm first. Use a fresh destination and receipt
    for a deliberately new job. No automatic resubmission or cleanup occurs.
 7. Use `ssh csd3 'squeue -j JOB_ID'` for a status check and retain at least
    120 seconds between recurring scheduler queries. Logs are in the deployment's
-   `logs/`; scientific outputs are under `repo/experiments/expXXX/data/`. Collection is manual:
-   follow the Pingstore rules to transfer and validate completed runs and ancestry
-   before using them locally or deleting remote data.
+   `logs/`; scientific outputs are under `repo/experiments/expXXX/data/` for active
+   experiments and `repo/experiments/archive/expXXX/data/` for archived ones.
+8. After successful completion, transfer the deployment's `completion.json`
+   and the experiment’s `data/live/` into a fresh local directory,
+   preserving the relative paths. Run
+   `uv run python -m libraries.hpc collect --receipt .scratch/hpc/exp141-first.json --directory PATH`.
+   Collection checks the job, stage, file sizes and original selections before
+   replacing live. Retry incomplete transfers in the same staging directory.
 
 The other modules preserve the existing experiment-specific array/collector
 adapters: `slurm_submit.py`, `slurm-stage.sbatch`, the Wilkes/MNIST shell helpers,

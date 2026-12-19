@@ -3,14 +3,10 @@
 import shutil
 
 import pytest
-from pingstore.core import run_root
-from pingstore.library import (
-    PingstoreError,
-    initialize_layout,
-    source_run,
-    write_json_atomic,
-)
 
+from experiments.fixtures import fixture_path, write_fixture_json
+from experiments.recordings import selected_input
+from libraries.atomic import write_json_atomic
 from libraries.modal_dispatcher import inputs as modal_inputs
 from libraries.modal_dispatcher import jobs as modal_jobs
 from libraries.modal_dispatcher.tests.test_jobs import (
@@ -21,11 +17,11 @@ from libraries.modal_dispatcher.tests.test_jobs import (
 
 
 def fixture_source(root, identity="exp998-r001-compute", inputs=None):
-    directory = run_root(root, identity)
-    initialize_layout(directory, identity.split("-")[0])
-    (directory / "export" / "data.json").write_text('{"sample": 1}')
+    directory = fixture_path(root, identity)
+    directory.mkdir(parents=True)
+    (directory / "data.json").write_text('{"sample": 1}')
     record = dict(
-        schema="pingstore.run/v4",
+        schema="pinglab.run/v4",
         run_id=identity,
         experiment=identity.split("-")[0],
         stage="compute",
@@ -37,10 +33,9 @@ def fixture_source(root, identity="exp998-r001-compute", inputs=None):
         execution={},
         provenance={},
     )
-    from pingstore.tests.fixtures import write_fixture_json
 
     write_fixture_json(directory / "details.json", record)
-    return source_run(root, identity)
+    return selected_input(root, identity)
 
 
 @pytest.mark.parametrize("include_ancestry", [True, False])
@@ -64,11 +59,16 @@ def test_prepare_and_restore_complete_pinned_ancestry(tmp_path, include_ancestry
         )
     restored = tmp_path / "worker"
     modal_inputs.restore_inputs(
-        restored, volume, [s.reference for s in sources.values()]
+        restored,
+        volume,
+        [
+            dict(s.reference, path=s.directory.relative_to(root.resolve()).as_posix())
+            for s in sources.values()
+        ],
     )
     for source in sources.values():
         assert (
-            source_run(
+            selected_input(
                 restored, source.details["run_id"], reference=source.reference
             ).reference
             == source.reference
@@ -82,9 +82,11 @@ def test_corrupt_transfer_never_becomes_visible(tmp_path):
     shutil.copytree(source.directory, cached)
     (cached / "run.json").write_text('{"id":"different"}')
     worker = tmp_path / "worker"
-    with pytest.raises(PingstoreError):
-        modal_inputs.restore_inputs(worker, volume, [source.reference])
-    assert not (run_root(worker, source.details["run_id"])).exists()
+    with pytest.raises(ValueError):
+        modal_inputs.restore_inputs(
+            worker, volume, [dict(source.reference, path="exp998/data/live/compute")]
+        )
+    assert not (fixture_path(worker, source.details["run_id"])).exists()
 
 
 @pytest.mark.parametrize("mismatch", [False, True])
@@ -94,7 +96,7 @@ def test_collection_requires_exact_submitted_dependencies(tmp_path, mismatch):
     receipt = submission(tmp_path, inputs)
     volume = completed_volume(tmp_path, receipt, {} if mismatch else inputs)
     if mismatch:
-        with pytest.raises(PingstoreError, match="does not match submitted"):
+        with pytest.raises(ValueError, match="does not match submitted"):
             modal_jobs.check(
                 tmp_path,
                 receipt["run_id"],
@@ -102,7 +104,7 @@ def test_collection_requires_exact_submitted_dependencies(tmp_path, mismatch):
                 volume=volume,
                 call_factory=no_call,
             )
-        assert not (run_root(tmp_path, receipt["run_id"])).exists()
+        assert not (fixture_path(tmp_path, receipt["run_id"])).exists()
     else:
         assert (
             modal_jobs.check(
@@ -122,7 +124,7 @@ def test_local_input_change_is_rejected_before_collection(tmp_path):
     receipt = submission(tmp_path, inputs)
     volume = completed_volume(tmp_path, receipt, inputs)
     write_json_atomic(source.directory / "run.json", {"id": "different"})
-    with pytest.raises(PingstoreError, match="run requires"):
+    with pytest.raises(ValueError, match="Missing input"):
         modal_jobs.check(
             tmp_path,
             receipt["run_id"],
@@ -130,4 +132,4 @@ def test_local_input_change_is_rejected_before_collection(tmp_path):
             volume=volume,
             call_factory=no_call,
         )
-    assert not (run_root(tmp_path, receipt["run_id"])).exists()
+    assert not (fixture_path(tmp_path, receipt["run_id"])).exists()

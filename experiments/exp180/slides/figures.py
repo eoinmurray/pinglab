@@ -11,6 +11,9 @@ from pathlib import Path
 import matplotlib as mpl
 
 mpl.use("Agg")
+
+import fcntl
+
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
@@ -18,13 +21,14 @@ from matplotlib import font_manager
 from matplotlib.axes import Axes
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.text import Text
-from pingstore.library import (
-    PingstoreError,
-    load_json,
-    operation_lock,
-    write_json_atomic,
-)
-from pingstore.live import read_stage, verify, workspace
+
+
+@contextmanager
+def operation_lock(directory):
+    with (directory / ".write.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        yield
+
 
 STYLE_DEFAULTS = {
     "axes.grid": False,
@@ -188,10 +192,10 @@ def load_coordinates(directory, *, json_name="coordinates.json"):
             if isinstance(value, dict) and set(value) == {"__array__"}:
                 key = value["__array__"]
                 if key not in archive:
-                    raise PingstoreError(f"Missing coordinate array: {key}")
+                    raise ValueError(f"Missing coordinate array: {key}")
                 result = archive[key].copy()
                 if result.dtype.kind not in "biuf" or np.isinf(result).any():
-                    raise PingstoreError(f"Invalid coordinate array: {key}")
+                    raise ValueError(f"Invalid coordinate array: {key}")
                 used.add(key)
                 return result
             if value == {"__float__": "nan"}:
@@ -201,12 +205,12 @@ def load_coordinates(directory, *, json_name="coordinates.json"):
             if isinstance(value, list):
                 return [unpack(item) for item in value]
             if isinstance(value, float) and not math.isfinite(value):
-                raise PingstoreError("Invalid coordinate scalar")
+                raise ValueError("Invalid coordinate scalar")
             return value
 
         result = unpack(load_json(directory / json_name))
         if used != set(archive.files):
-            raise PingstoreError("Unreferenced coordinate arrays")
+            raise ValueError("Unreferenced coordinate arrays")
     return result
 
 
@@ -1258,7 +1262,7 @@ def _adapt_exp117_figure2(
         or (not isinstance(criticality, dict))
         or (not isinstance(frequency_rows, list))
     ):
-        raise PingstoreError("incomplete exp117 Figure 2 coordinates")
+        raise ValueError("incomplete exp117 Figure 2 coordinates")
     results = []
     for row in rows:
         drive = row.get("I_ext_nA")
@@ -1274,14 +1278,14 @@ def _adapt_exp117_figure2(
                 for value in eigenvalues
             )
         ):
-            raise PingstoreError("invalid exp117 eigenvalue coordinates")
+            raise ValueError("invalid exp117 eigenvalue coordinates")
         results.append({"I_ext": float(drive), "eigs": eigenvalues})
     hopf = {
         "I_ext_star": hopf_source.get("I_ext_star_nA"),
         "omega_star": hopf_source.get("omega_Hopf_rad_per_ms"),
     }
     if not all(np.isfinite(value) for value in hopf.values()):
-        raise PingstoreError("invalid exp117 Hopf coordinates")
+        raise ValueError("invalid exp117 Hopf coordinates")
     relative_drive = criticality.get("relative_drive_nA")
     amplitude_up = criticality.get("amplitude_up_Hz")
     amplitude_down = criticality.get("amplitude_down_Hz")
@@ -1300,7 +1304,7 @@ def _adapt_exp117_figure2(
             )
         )
     ):
-        raise PingstoreError("invalid exp117 criticality coordinates")
+        raise ValueError("invalid exp117 criticality coordinates")
     absolute_drive = [hopf["I_ext_star"] + value for value in relative_drive]
     sweep = {
         "up": [
@@ -1321,10 +1325,10 @@ def _adapt_exp117_figure2(
             or not np.isfinite(frequency)
             or tau in frequency_by_tau
         ):
-            raise PingstoreError("invalid exp117 frequency coordinates")
+            raise ValueError("invalid exp117 frequency coordinates")
         frequency_by_tau[float(tau)] = float(frequency)
     if set(frequency_by_tau) != set(SHARED_TAU_GRID_MS):
-        raise PingstoreError("exp180 requires the exact shared inhibitory-decay grid")
+        raise ValueError("exp180 requires the exact shared inhibitory-decay grid")
     mean_field = [
         {"tau_gaba_ms": tau, "f_star_Hz": frequency_by_tau[tau]}
         for tau in SHARED_TAU_GRID_MS
@@ -1442,7 +1446,7 @@ def cycle_fraction_matrix(cycles):
         or np.any(matrix < 0)
         or not np.allclose(matrix.sum(axis=1), 1, atol=1e-12)
     ):
-        raise PingstoreError("Invalid equal-network cycle fractions")
+        raise ValueError("Invalid equal-network cycle fractions")
     return taus, matrix
 
 
@@ -2427,20 +2431,37 @@ def plot_grids(data, output_dir):
         plt.close(fig)
 
 
+def load_json(path):
+    return json.loads(path.read_text())
+
+
+def write_json_atomic(path, value):
+    from tempfile import NamedTemporaryFile
+
+    with NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
+        json.dump(value, stream, indent=2)
+        stream.write("\n")
+    Path(stream.name).replace(path)
+
+
 def read_evidence(analysis, compute):
-    cfg = analysis.details["execution"]["configuration"]
-    selection = load_json(compute.file("selection.json"))
+    analysis_details = load_json(analysis / "details.json")
+    compute_details = load_json(compute / "details.json")
+
+    cfg = analysis_details["execution"]["configuration"]
+    selection = load_json(compute / "selection.json")
     sources = cfg.get("sources", {})
     if (
         cfg["schema"] != "exp180.recipe/v20"
-        or cfg != compute.details["execution"]["configuration"]
+        or cfg != compute_details["execution"]["configuration"]
         or set(sources) != {"exp022", "exp054", "exp117"}
         or set(selection) != {i for pins in sources.values() for i in pins}
-        or compute.details["inputs"] != {i: {"run_id": i} for i in selection}
-        or analysis.details["inputs"] != {"compute": compute.reference}
+        or compute_details["inputs"] != {i: {"run_id": i} for i in selection}
+        or analysis_details["inputs"]
+        != {"compute": {"run_id": compute_details["run_id"]}}
     ):
-        raise PingstoreError("Unexpected exp180 analysis dependencies")
-    data = load_coordinates(analysis.export)
+        raise ValueError("Unexpected exp180 analysis dependencies")
+    data = load_coordinates(analysis)
     if data.get("schema") != "exp180.coordinates/v2" or set(data) != {
         "schema",
         "pool_reduction",
@@ -2456,24 +2477,29 @@ def read_evidence(analysis, compute):
         "timestep",
         "streams",
     }:
-        raise PingstoreError("Incomplete deck figure coordinates")
-    numbers = load_json(analysis.file("numbers.json"))
+        raise ValueError("Incomplete deck figure coordinates")
+    numbers = load_json(analysis / "numbers.json")
     if (
         numbers.get("schema") != "exp180.sources/v3"
         or numbers["sources"] != sources
         or set(numbers["tasks"]) != set(cfg["tasks"])
     ):
-        raise PingstoreError("Task manifest differs from configuration")
+        raise ValueError("Task manifest differs from configuration")
     return data, sources
 
 
 def render(archive=None):
-    slot = workspace(ROOT.parents[1], "exp180", archive)
+    import re
+
+    if archive is not None and (
+        not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", archive)
+        or re.fullmatch(r"run[0-9]+", archive)
+    ):
+        raise ValueError("invalid archive name")
+    slot = ROOT.parent / "data" / ("archive/" + archive if archive else "live")
     with operation_lock(ROOT.parent / "data"):
-        hashes = verify(slot)
-        data, sources = read_evidence(
-            read_stage(slot, "analyse"), read_stage(slot, "compute")
-        )
+        hashes = json.loads((slot / "fingerprints.json").read_text())
+        data, sources = read_evidence(slot / "analyse", slot / "compute")
         reference = f"exp180/{slot.relative_to(ROOT.parent / 'data')}"
         draw(data)
         write_json_atomic(
@@ -2513,7 +2539,7 @@ def draw(data):
                 if not (output / f"{stem}.{extension}").is_file()
             ]
             if missing:
-                raise PingstoreError(f"Incomplete deck exports: {missing}")
+                raise ValueError(f"Incomplete deck exports: {missing}")
         finally:
             plt.close("all")
 

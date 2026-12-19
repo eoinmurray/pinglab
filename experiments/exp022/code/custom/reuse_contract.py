@@ -11,8 +11,6 @@ import copy
 import json
 from pathlib import Path
 
-from pingstore.library import PingstoreError, SourceRun, file_sha256, source_run
-
 from experiments.exp022.code import compute as compute
 from experiments.exp022.code import recipe
 from experiments.exp022.code.custom.checkpoints import (
@@ -20,6 +18,7 @@ from experiments.exp022.code.custom.checkpoints import (
     public_provenance,
     resolve_checkpoint,
 )
+from experiments.recordings import Recording, file_sha256, selected_input
 
 SOURCE_REFERENCE = {
     "run_id": "exp022-r037-compute",
@@ -41,11 +40,11 @@ def replacement_cells() -> list[dict]:
         for seed in recipe.SEEDS_BASELINE
     }
     if len(cells) != 21 or names != expected:
-        raise PingstoreError("registry drift: expected all 21 COBA cells")
+        raise ValueError("registry drift: expected all 21 COBA cells")
     for cell in cells:
         settings = recipe.training_settings(cell, *recipe.cell_samples_epochs(cell))
         if settings["v_grad_dampen"] != 1000.0 or settings["ei_strength"] != 0.0:
-            raise PingstoreError(f"replacement COBA settings changed: {cell['name']}")
+            raise ValueError(f"replacement COBA settings changed: {cell['name']}")
     return cells
 
 
@@ -53,9 +52,9 @@ def _load_object(path: Path) -> dict:
     try:
         value = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
-        raise PingstoreError(f"cannot read retained cell metadata: {path}") from exc
+        raise ValueError(f"cannot read retained cell metadata: {path}") from exc
     if not isinstance(value, dict):
-        raise PingstoreError(f"retained cell metadata must be an object: {path}")
+        raise ValueError(f"retained cell metadata must be an object: {path}")
     return value
 
 
@@ -70,26 +69,26 @@ def _current_parameters(cell: dict) -> dict:
     )
 
 
-def _inspect_reused_cell(source: SourceRun, cell: dict) -> dict:
+def _inspect_reused_cell(source: Recording, cell: dict) -> dict:
     name = cell["name"]
     unit = source.unit(name)
     files = list(unit.iterdir())
     if {path.name for path in files} != set(CELL_FILES) or any(
         path.is_symlink() or not path.is_file() for path in files
     ):
-        raise PingstoreError(
+        raise ValueError(
             f"{name}: expected exactly the four operational checkpoint-role files"
         )
     config = _load_object(unit / "config.json")
     metrics = _load_object(unit / "metrics.json")
     nested = metrics.get("config")
     if not isinstance(nested, dict):
-        raise PingstoreError(f"{name}: missing metrics configuration")
+        raise ValueError(f"{name}: missing metrics configuration")
     for payload, label in ((config, "config"), (metrics, "metrics")):
         if payload.get("training_cell_name") != name:
-            raise PingstoreError(f"{name}: {label} cell identity mismatch")
+            raise ValueError(f"{name}: {label} cell identity mismatch")
         if payload.get("training_run_id") != cell["training_run_id"]:
-            raise PingstoreError(f"{name}: {label} training-run identity mismatch")
+            raise ValueError(f"{name}: {label} training-run identity mismatch")
     expected = compute._expected_config({"parameters": _current_parameters(cell)})
     for key, wanted in expected.items():
         actual = config.get(key, nested.get(key))
@@ -112,7 +111,7 @@ def _inspect_reused_cell(source: SourceRun, cell: dict) -> dict:
             ):
                 continue
         if not compute._same(actual, wanted):
-            raise PingstoreError(
+            raise ValueError(
                 f"{name}: saved {key}={actual!r} disagrees with {wanted!r}"
             )
     epochs = metrics.get("epochs")
@@ -125,15 +124,13 @@ def _inspect_reused_cell(source: SourceRun, cell: dict) -> dict:
             for index, row in enumerate(epochs, 1)
         )
     ):
-        raise PingstoreError(f"{name}: incomplete retained training history")
+        raise ValueError(f"{name}: incomplete retained training history")
     try:
         checkpoints = {
             role: public_provenance(resolve_checkpoint(unit, role)) for role in ROLES
         }
     except (RuntimeError, TypeError, ValueError, KeyError) as exc:
-        raise PingstoreError(
-            f"{name}: invalid retained checkpoint roles: {exc}"
-        ) from exc
+        raise ValueError(f"{name}: invalid retained checkpoint roles: {exc}") from exc
     return {
         "source_cell": name,
         "training_run_id": cell["training_run_id"],
@@ -148,25 +145,29 @@ def _inspect_reused_cell(source: SourceRun, cell: dict) -> dict:
     }
 
 
-def inspect_source(repo: Path) -> tuple[SourceRun, dict]:
+def inspect_source(repo: Path) -> tuple[Recording, dict]:
     """Validate the pinned bank and return the exact 81/21 assembly plan."""
     current = {cell["name"]: cell for cell in recipe.CANONICAL_CELLS}
     if len(current) != 102:
-        raise PingstoreError("current exp022 registry must contain 102 unique cells")
+        raise ValueError("current exp022 registry must contain 102 unique cells")
     replacements = {cell["name"] for cell in replacement_cells()}
     reused = sorted(set(current) - replacements)
     new = sorted(replacements)
     diagnostics = sorted(name for name, cell in current.items() if cell["seed"] == 42)
     if len(reused) != 81 or len(new) != 21 or len(diagnostics) != 34:
-        raise PingstoreError("registry drift: expected 81 reused, 21 new and 34 probes")
-    source = source_run(
+        raise ValueError("registry drift: expected 81 reused, 21 new and 34 probes")
+    source = selected_input(
         Path(repo) / "experiments",
         SOURCE_REFERENCE["run_id"],
         stage="compute",
         experiment="exp022",
         reference=SOURCE_REFERENCE,
     )
-    entries = list(source.export.iterdir())
+    entries = [
+        p
+        for p in source.export.iterdir()
+        if p.name not in {"details.json", "run.json", "README.md"}
+    ]
     units = [entry for entry in entries if entry.is_dir()]
     snapshots = [entry for entry in entries if entry.is_file()]
     expected_snapshots = {f"snapshots--{name}--recording.npz" for name in diagnostics}
@@ -175,7 +176,7 @@ def inspect_source(repo: Path) -> tuple[SourceRun, dict]:
         or {snapshot.name for snapshot in snapshots} != expected_snapshots
         or any(entry.is_symlink() for entry in entries)
     ):
-        raise PingstoreError(
+        raise ValueError(
             "retained bank must contain exactly 102 cells and 34 diagnostic snapshots"
         )
     records = {name: _inspect_reused_cell(source, current[name]) for name in reused}

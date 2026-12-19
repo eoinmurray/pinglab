@@ -10,9 +10,9 @@ REPO = Path(__file__).resolve().parents[5]
 import os
 
 import torch
-from pingstore.library import PingstoreError, load_json, write_json_atomic
 
 from experiments.exp180.code.custom.loop_strength import evidence, inputs, recipe
+from libraries.atomic import load_json, write_json_atomic
 
 
 def compute(identity, *, run_id=None):
@@ -64,7 +64,7 @@ def compute_rhythmicity(identity, *, run_id=None):
     )
     result = load_json(previous.file("results.json"))
     if result.get("schema") != "exp038.analysis/v2":
-        raise PingstoreError("Expected the retained rhythmicity analysis")
+        raise ValueError("Expected the retained rhythmicity analysis")
     pin = previous.details["inputs"]["compute"]
     computed = resolve(
         REPO / "experiments",
@@ -79,7 +79,7 @@ def compute_rhythmicity(identity, *, run_id=None):
         or envelope["training_contract"]["checkpoints"]
         != result["checkpoint_provenance"]
     ):
-        raise PingstoreError("Original checkpoint or recipe differs")
+        raise ValueError("Original checkpoint or recipe differs")
     bank_pin = computed.details["inputs"]["bank"]
     bank = resolve(
         REPO / "experiments",
@@ -94,7 +94,7 @@ def compute_rhythmicity(identity, *, run_id=None):
         cfg["seed"],
         cfg["sample_index"],
     ):
-        raise PingstoreError("Diagnostic seed or image differs")
+        raise ValueError("Diagnostic seed or image differs")
     jobs = [
         dict(
             template,

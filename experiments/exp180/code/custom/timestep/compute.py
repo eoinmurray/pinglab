@@ -12,11 +12,11 @@ REPO = Path(__file__).resolve().parents[5]
 import numpy as np
 import torch
 import torch.nn.functional as F
-from pingstore.library import PingstoreError, write_json_atomic
 from snnlab.sim import GraphExecutor, encode_images_poisson, load_dataset, plan_graph
 
 from experiments.exp180.code.custom.snapshots import model_execution
 from experiments.exp180.code.custom.timestep import evidence, inputs, recipe
+from libraries.atomic import write_json_atomic
 
 
 def _load_evaluation_checkpoint(*, train, checkpoint, common):
@@ -34,7 +34,7 @@ def _load_evaluation_checkpoint(*, train, checkpoint, common):
         "W_ii.1": (n_i, n_i),
     }
     if not isinstance(state, dict) or set(state) != set(shapes):
-        raise PingstoreError(
+        raise ValueError(
             "exp044 checkpoint must contain exactly the six audit matrices"
         )
     for name, shape in shapes.items():
@@ -45,15 +45,11 @@ def _load_evaluation_checkpoint(*, train, checkpoint, common):
             or tuple(value.shape) != shape
             or not torch.isfinite(value).all()
         ):
-            raise PingstoreError(f"invalid checkpoint matrix {name}")
+            raise ValueError(f"invalid checkpoint matrix {name}")
         if name in ("W_ee.1", "W_ii.1") and torch.count_nonzero(value):
-            raise PingstoreError(
-                f"exp044 requires zero same-population recurrence: {name}"
-            )
+            raise ValueError(f"exp044 requires zero same-population recurrence: {name}")
         if name in ("W_ei.1", "W_ie.1") and (value < 0).any():
-            raise PingstoreError(
-                f"exp044 requires nonnegative recurrent weights: {name}"
-            )
+            raise ValueError(f"exp044 requires nonnegative recurrent weights: {name}")
     return state, n_e, n_i
 
 
@@ -74,7 +70,7 @@ def evaluate_cell(
         or pixels.shape != (len(labels), common["n_in"])
         or not 0 < samples <= len(labels)
     ):
-        raise PingstoreError("invalid official-test partition or sample cap")
+        raise ValueError("invalid official-test partition or sample cap")
     selected = np.random.RandomState(cfg["evaluation_subset_seed"]).choice(
         len(labels), samples, replace=False
     )
@@ -103,9 +99,7 @@ def evaluate_cell(
         )
         parameters = model.parameter_map()
         if set(parameters) != set(recipe.CHECKPOINT_PARAMETERS):
-            raise PingstoreError(
-                "exp044 graph parameter roles disagree with the recipe"
-            )
+            raise ValueError("exp044 graph parameter roles disagree with the recipe")
         with torch.no_grad():
             for graph_name, checkpoint_name in recipe.CHECKPOINT_PARAMETERS.items():
                 # The trained forward pass clamps feedforward weights at zero.
@@ -115,9 +109,7 @@ def evaluate_cell(
                 if checkpoint_name.startswith("W_ff"):
                     value = value.clamp(min=0)
                 if parameters[graph_name].shape != value.shape:
-                    raise PingstoreError(
-                        f"graph/checkpoint shape mismatch: {graph_name}"
-                    )
+                    raise ValueError(f"graph/checkpoint shape mismatch: {graph_name}")
                 parameters[graph_name].copy_(value)
         model.to(device).eval()
         destination = export / mode / cell["cell_name"]
@@ -152,7 +144,7 @@ def evaluate_cell(
                     for name in ("spk_e", "spk_i")
                 }
                 if any(not np.isin(values, (0, 1)).all() for values in data.values()):
-                    raise PingstoreError("invalid graph raster spikes")
+                    raise ValueError("invalid graph raster spikes")
                 np.savez_compressed(
                     destination / "spikes.npz",
                     dt=dt,
@@ -178,7 +170,7 @@ def evaluate_cell(
                         scores.shape != (len(indices), common["n_out"])
                         or not torch.isfinite(scores).all()
                     ):
-                        raise PingstoreError("invalid graph class scores")
+                        raise ValueError("invalid graph class scores")
                     targets = torch.from_numpy(labels[indices])
                     ce_sum += float(
                         F.cross_entropy(scores, targets.to(device), reduction="sum")
@@ -193,7 +185,7 @@ def evaluate_cell(
                             or (values > steps).any()
                             or not torch.equal(values, values.floor())
                         ):
-                            raise PingstoreError("invalid graph spike-count reduction")
+                            raise ValueError("invalid graph spike-count reduction")
                         counts[label] += float(values.sum())
                 write_json_atomic(
                     destination / "metrics.json",

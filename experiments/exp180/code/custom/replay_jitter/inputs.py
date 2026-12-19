@@ -3,10 +3,10 @@
 import math
 from pathlib import Path
 
-from pingstore.library import PingstoreError, file_sha256, load_json
-
 from experiments.exp180.code.custom.context import component, resolve
 from experiments.exp180.code.custom.replay_jitter import recipe
+from experiments.recordings import file_sha256
+from libraries.atomic import load_json
 
 
 def source(repo, identity, stage, *, experiment=recipe.SLUG, reference=None):
@@ -35,7 +35,7 @@ def configuration(run):
             "checkpoint_policy",
         ):
             if key in current and cfg.get(key) != current[key]:
-                raise PingstoreError(f"Historical {key} differs")
+                raise ValueError(f"Historical {key} differs")
         return cfg
     if (
         not isinstance(cfg, dict)
@@ -44,7 +44,7 @@ def configuration(run):
         or cfg != recipe.configuration(smoke=cfg["profile"] == "smoke")
         or set(run.details["inputs"]) != {"bank"}
     ):
-        raise PingstoreError("inconsistent exp042 compute recipe or bank input")
+        raise ValueError("inconsistent exp042 compute recipe or bank input")
     return cfg
 
 
@@ -54,25 +54,23 @@ def bank_configuration(directory):
     name = directory.name
     seed = next((seed for seed in recipe.SEEDS if recipe.cell_name(seed) == name), None)
     if seed is None:
-        raise PingstoreError(f"unregistered training cell: {name}")
+        raise ValueError(f"unregistered training cell: {name}")
     expected = {**recipe.BANK_REQUIREMENTS, "training_cell_name": name, "seed": seed}
     for key, value in expected.items():
         if type(cfg.get(key)) is not type(value) or cfg[key] != value:
-            raise PingstoreError(f"{name}: expected {key}={value!r}")
+            raise ValueError(f"{name}: expected {key}={value!r}")
     for feature in recipe.UNSUPPORTED_BANK_DYNAMICS:
         if cfg.get(feature) is not False:
-            raise PingstoreError(f"{name}: unsupported bank dynamics: {feature}")
+            raise ValueError(f"{name}: unsupported bank dynamics: {feature}")
     for key in ("n_in", "n_hidden", "n_inh", "n_out", "epochs"):
         if type(cfg.get(key)) is not int or cfg[key] <= 0:
-            raise PingstoreError(f"{name}: invalid {key}")
+            raise ValueError(f"{name}: invalid {key}")
     if (
         cfg["n_in"] != 784
         or cfg["n_out"] != 10
         or cfg.get("hidden_sizes") != [cfg["n_hidden"]]
     ):
-        raise PingstoreError(
-            f"{name}: requires one hidden population and MNIST dimensions"
-        )
+        raise ValueError(f"{name}: requires one hidden population and MNIST dimensions")
     for key in (
         "dt",
         "t_ms",
@@ -89,14 +87,14 @@ def bank_configuration(directory):
             or not math.isfinite(value)
             or value <= 0
         ):
-            raise PingstoreError(f"{name}: invalid {key}")
+            raise ValueError(f"{name}: invalid {key}")
     for key, value in recipe.refractory_configuration().items():
         # These read-only bank inputs can predate explicit refractory metadata.
         # Missing metadata is allowed only at the original 0.1-ms timestep.
         if key not in cfg and cfg["dt"] == 0.1:
             continue
         if cfg.get(key) != value:
-            raise PingstoreError(f"{name}: inconsistent {key}")
+            raise ValueError(f"{name}: inconsistent {key}")
     return {
         key: cfg[key]
         for key in (
@@ -129,14 +127,14 @@ def final_checkpoint(directory, training):
         or metrics.get("config", {}).get("epochs") != training["epochs"]
         or metrics.get("training_cell_name", directory.name) != directory.name
     ):
-        raise PingstoreError(f"{directory.name}: invalid final checkpoint registration")
+        raise ValueError(f"{directory.name}: invalid final checkpoint registration")
     digest = row.get("sha256")
     if (
         not isinstance(digest, str)
         or len(digest) != 64
         or any(char not in "0123456789abcdef" for char in digest)
     ):
-        raise PingstoreError("invalid checkpoint SHA-256")
+        raise ValueError("invalid checkpoint SHA-256")
     filename = row["filename"]
     if Path(filename).name != filename:
         raise ValueError("Checkpoint filename must be a single path component")
@@ -159,7 +157,7 @@ def checkpoint_tensors(path, training):
     state = torch.load(path, map_location="cpu", weights_only=True)
     shapes = recipe.checkpoint_shapes(training)
     if not isinstance(state, dict) or set(state) != set(shapes):
-        raise PingstoreError("exp042 checkpoint must contain exactly six bank matrices")
+        raise ValueError("exp042 checkpoint must contain exactly six bank matrices")
     for key, shape in shapes.items():
         value = state[key]
         if (
@@ -168,11 +166,11 @@ def checkpoint_tensors(path, training):
             or tuple(value.shape) != shape
             or not torch.isfinite(value).all()
         ):
-            raise PingstoreError(f"invalid checkpoint tensor: {key}")
+            raise ValueError(f"invalid checkpoint tensor: {key}")
         if key in ("W_ee.1", "W_ii.1") and torch.count_nonzero(value):
-            raise PingstoreError(f"unsupported same-population recurrence: {key}")
+            raise ValueError(f"unsupported same-population recurrence: {key}")
         if key in ("W_ei.1", "W_ie.1") and (value < 0).any():
-            raise PingstoreError(f"negative recurrent weight: {key}")
+            raise ValueError(f"negative recurrent weight: {key}")
     return state
 
 
@@ -191,5 +189,5 @@ def bank_evidence(bank):
         for cfg in configs.values()
     ]
     if any(cfg != common[0] for cfg in common[1:]):
-        raise PingstoreError("TR-02 baseline cells disagree on scientific settings")
+        raise ValueError("TR-02 baseline cells disagree on scientific settings")
     return {"configurations": configs, "checkpoints": checkpoints}

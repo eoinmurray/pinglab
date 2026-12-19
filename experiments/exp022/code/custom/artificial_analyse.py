@@ -10,7 +10,6 @@ sys.path[:0] = [str(ROOT), str(ROOT / "libraries")]
 import numpy as np
 import torch
 import torch.nn.functional as F
-from pingstore.library import file_sha256, source_run
 from snnlab.sim import NetworkSnapshot, load_runtime_state, load_training_checkpoint
 
 from experiments.exp022.code import recipe
@@ -30,6 +29,7 @@ from experiments.exp022.code.custom.artificial_compute import (
     validate_poisson_parameters,
     validate_source_configuration,
 )
+from experiments.recordings import file_sha256, selected_input
 
 
 def summarise(scores, labels, rates):
@@ -488,7 +488,7 @@ def validate_native_raster(computed, cfg, parameters, *, dataset_source=None):
 def validate_cached_calibration(computed, cfg):
     if "calibration" in computed.details["inputs"]:
         cached_pin = computed.details["inputs"]["calibration"]
-        cached = source_run(
+        cached = selected_input(
             ROOT / "experiments",
             cached_pin["run_id"],
             experiment=recipe.SLUG,
@@ -658,7 +658,7 @@ def validate(computed):
         or pin["run_id"] != "exp022-r015-compute"
     ):
         raise ValueError("Scientific dependency boundary violated")
-    bank = source_run(
+    bank = selected_input(
         ROOT / "experiments",
         pin["run_id"],
         experiment="exp022",

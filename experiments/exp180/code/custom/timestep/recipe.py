@@ -135,13 +135,11 @@ def validate_network_settings(common: dict) -> None:
     """Validate the scientific quantities used by the native graph."""
     import math
 
-    from pingstore.library import PingstoreError
-
     for name in ("n_in", "n_hidden", "n_inh", "n_out"):
         if type(common[name]) is not int or common[name] <= 0:
-            raise PingstoreError(f"invalid exp044 population size: {name}")
+            raise ValueError(f"invalid exp044 population size: {name}")
     if common["n_in"] != 784 or common["n_out"] != 10:
-        raise PingstoreError("exp044 requires 784 MNIST inputs and ten class outputs")
+        raise ValueError("exp044 requires 784 MNIST inputs and ten class outputs")
     for name in (
         "tau_ampa_ms",
         "tau_gaba_ms",
@@ -156,7 +154,7 @@ def validate_network_settings(common: dict) -> None:
             or not math.isfinite(value)
             or value <= 0
         ):
-            raise PingstoreError(f"invalid exp044 {name}")
+            raise ValueError(f"invalid exp044 {name}")
 
 
 def author_network(cfg: dict, cell: dict, common: dict, *, traces: bool):

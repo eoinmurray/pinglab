@@ -77,7 +77,7 @@ def model_execution(
 
 
 def record_snapshot_policy(run):
-    """Declare native retention before Pingstore validates this stage's export."""
+    """Declare native retention before experiment validates this stage's export."""
     import json
 
     policies = run.details.setdefault("scientific_artifacts", {}).setdefault(
@@ -96,7 +96,7 @@ def copy_circuits(run):
     """Copy only circuit assets from this presentation's explicit compute ancestry."""
     import shutil
 
-    from pingstore.library import source_run
+    from experiments.recordings import selected_input
 
     seen = set()
     files = set()
@@ -106,7 +106,9 @@ def copy_circuits(run):
         if identity in seen:
             return
         seen.add(identity)
-        source = source_run(run.directory.parents[2], identity, reference=reference)
+        source = selected_input(
+            run.directory.parents[3] / "experiments", identity, reference=reference
+        )
         if source.details["experiment"] != run.details["experiment"]:
             return
         if source.details["stage"] == "compute":

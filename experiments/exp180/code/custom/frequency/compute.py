@@ -8,9 +8,8 @@ REPO = Path(__file__).resolve().parents[5]
 
 import os
 
-from pingstore.library import write_json_atomic
-
 from experiments.exp180.code.custom.frequency import evidence, inputs, recipe
+from libraries.atomic import write_json_atomic
 
 
 def compute(identity: str, *, run_id: str | None = None) -> str:

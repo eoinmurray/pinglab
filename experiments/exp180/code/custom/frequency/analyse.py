@@ -6,11 +6,11 @@ REPO = Path(__file__).resolve().parents[5]
 
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json, write_json_atomic
 from scipy import signal as sp_signal
 
 from experiments.exp180.code.custom.frequency import evidence, inputs, recipe
 from experiments.exp180.code.custom.frequency.recipe import F_GAMMA_BAND_HZ
+from libraries.atomic import load_json, write_json_atomic
 
 MEASUREMENT = {
     "schema": "exp041.measurement/v1",
@@ -43,9 +43,7 @@ def analyse(identity, *, run_id=None):
         ),
         "checkpoint_provenance": checkpoints,
     }:
-        raise PingstoreError(
-            "compute evidence disagrees with its pinned bank or recipe"
-        )
+        raise ValueError("compute evidence disagrees with its pinned bank or recipe")
     with inputs.execution(
         REPO,
         "analyse",

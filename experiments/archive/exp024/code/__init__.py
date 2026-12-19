@@ -4,6 +4,6 @@ This package exposes local scientific definitions for its independent stages.
 Importing it does not create runs, load scientific artifacts or launch execution.
 """
 
-from experiments.exp024.code.recipe import MODELS, SEEDS, cell_name
+from experiments.archive.exp024.code.recipe import MODELS, SEEDS, cell_name
 
 __all__ = ["MODELS", "SEEDS", "cell_name"]

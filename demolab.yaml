@@ -66,3 +66,176 @@ reports:
     date: 2026-12-17
     format: article
     publish: true
+
+  # Archived experiments
+  - id: exp023
+    path: experiments/archive/exp023/report
+    title: Turning the PING Loop On
+    description: 'PING stripped to its biophysical fundamentals: free-running activity, population spectra and rate responses
+      with the excitatory–inhibitory loop off and on.'
+    date: '2026-05-13'
+    format: article
+    publish: true
+  - id: exp024
+    path: experiments/archive/exp024/report
+    title: Accuracy Plateaus While Firing Rate Rises
+    description: Audits validation accuracy and firing-rate stability in unregularised PING and COBA training histories.
+    date: '2026-06-02'
+    format: article
+    publish: true
+  - id: exp047
+    path: experiments/archive/exp047/report
+    title: Pool Size and Synaptic Scaling
+    description: Paired controls separate fixed summed I→E coupling from fixed expected synaptic strength as the inhibitory
+      pool grows.
+    date: '2026-07-14'
+    format: article
+    publish: true
+  - id: exp080
+    path: experiments/archive/exp080/report
+    title: Decoder Accuracy Improves with Input Rate
+    description: Direct-simulation decoder calibration of the input-rate range for later variable-rate PING training.
+    date: '2026-08-10'
+    format: article
+    publish: true
+  - id: exp081
+    path: experiments/archive/exp081/report
+    title: How Pixel Features Respond to Input Rate
+    description: Direct simulations and a simpler theory test how sparse input events become average voltage features.
+    date: '2026-08-10'
+    format: article
+    publish: true
+  - id: exp099
+    path: experiments/archive/exp099/report
+    title: 'Susin (2021): Gamma vs Drive'
+    description: Independent excitatory afferent drive strengthens population bursting in a calibrated conductance-based E/I
+      network.
+    date: '2026-08-26'
+    format: article
+    publish: true
+  - id: exp124
+    path: experiments/archive/exp124/report
+    title: SHD
+    description: Full-data SHD training curves and matched two-layer inference rasters for COBA and PING.
+    date: '2026-10-14'
+    format: article
+    publish: true
+  - id: exp127
+    path: experiments/archive/exp127/report
+    title: Introduction to Spiking Neural Networks
+    description: A practical introduction to neurons, temporal computation, and learning for machine learning practitioners
+      and software developers.
+    date: '2026-10-14'
+    format: article
+    publish: true
+  - id: exp128
+    path: experiments/archive/exp128/report
+    title: Conductance-Based Synapses
+    description: Spikes open synaptic channels, which change the voltage of an attached neuron.
+    date: '2026-10-14'
+    format: article
+    publish: true
+  - id: exp129
+    path: experiments/archive/exp129/report
+    title: Introduction to Capacitors
+    description: Electrons separate onto two plates, creating a voltage and storing energy in an electric field.
+    date: '2026-10-14'
+    format: article
+    publish: true
+  - id: exp130
+    path: experiments/archive/exp130/report
+    title: Theta nested Gamma
+    description: A 5 Hz afferent-rate envelope compared with constant excitation of the same mean.
+    date: '2026-10-15'
+    format: article
+    publish: true
+  - id: exp133
+    path: experiments/archive/exp133/report
+    title: 'Lowet (2015): Spiking Arnold Tongue'
+    description: A gamma phase-locking map and coupling-onset demonstration inspired by Lowet et al. (2015).
+    date: '2026-10-15'
+    format: article
+    publish: true
+  - id: exp134
+    path: experiments/archive/exp134/report
+    title: 'PING: Leak and Capacitance'
+    description: Paired leak-conductance and membrane-capacitance sweeps in a frozen PING network trained on MNIST.
+    date: '2026-10-16'
+    format: article
+    publish: true
+  - id: exp141
+    path: experiments/archive/exp141/report
+    title: Scikit-learn Digits
+    description: Two spiking digit classifiers, with and without inhibitory feedback.
+    date: '2026-10-19'
+    format: article
+    publish: true
+  - id: exp142
+    path: experiments/archive/exp142/report
+    title: Continuous Time Scikit Digits
+    description: Frozen scikit digits classifiers replayed at 100 Hz with matching discrete output timesteps and a continuous
+      COBA-LIF output layer.
+    date: '2026-10-19'
+    format: article
+    publish: true
+  - id: exp145
+    path: experiments/archive/exp145/report
+    title: 'Renart (2010): Asynchronous Irregular State'
+    description: Irregular firing and asynchronous population activity in a shared-input conductance network, measured for 30
+      seconds after 50 ms burn-in.
+    date: '2026-10-21'
+    format: article
+    publish: true
+  - id: exp146
+    path: experiments/archive/exp146/report
+    title: NMT Single-Neuron Compatibility
+    description: SNNLab implementation of the Neuromorphic Toolbox's sigmoid-gated sodium/potassium neuron.
+    date: '2026-10-23'
+    format: article
+    publish: true
+  - id: exp147
+    path: experiments/archive/exp147/report
+    title: NMT Half-Centre Oscillator
+    description: Two ionic neurons with reciprocal voltage-driven inhibition, implementing Task 2 of the Neuromorphic Toolbox
+      proposal.
+    date: '2026-10-23'
+    format: article
+    publish: true
+  - id: exp148
+    path: experiments/archive/exp148/report
+    title: AI to PING transition
+    description: Reducing external excitation of inhibitory neurons produces population oscillations in a conductance network
+      derived from exp145 with fixed sparse input connectivity.
+    date: '2026-10-23'
+    format: article
+    publish: true
+  - id: exp152
+    path: experiments/archive/exp152/report
+    title: Streaming Control of a Rotary Joint
+    description: Joint control with one Elevate neuron per controller, reciprocal inhibition and excitatory sensory feedback
+      in ROS2 Humble.
+    date: '2026-10-24'
+    format: article
+    publish: true
+  - id: exp153
+    path: experiments/archive/exp153/report
+    title: Mean-field Arnold Tongue
+    description: A matched phase-locking map and E/I coupling-onset display for delayed mean-field circuits with a self-contained
+      neuronal reference.
+    date: '2026-10-25'
+    format: article
+    publish: true
+  - id: exp168
+    path: experiments/archive/exp168/report
+    title: AI and PING
+    description: AI/PING comparisons with and without EE/II recurrence, and a gain-only transition with fixed wiring.
+    date: '2026-11-02'
+    format: article
+    publish: true
+  - id: exp170
+    path: experiments/archive/exp170/report
+    title: COBA with Poisson Artificial Inhibition
+    description: Frozen COBA with independent Poisson inhibition fitted to PING conductance moments.
+    date: '2026-11-03'
+    format: article
+    publish: true

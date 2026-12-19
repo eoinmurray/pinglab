@@ -1,7 +1,5 @@
 """Frequency scientific adapter, based on exp041."""
 
-from pingstore.library import PingstoreError
-
 from experiments.exp180.code.custom.context import component, resolve
 from experiments.exp180.code.custom.frequency import recipe
 
@@ -31,5 +29,5 @@ def configuration(run):
         )
         or set(run.details["inputs"]) != {"bank"}
     ):
-        raise PingstoreError("inconsistent exp041 compute recipe or bank input")
+        raise ValueError("inconsistent exp041 compute recipe or bank input")
     return cfg

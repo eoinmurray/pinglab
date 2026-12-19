@@ -11,14 +11,23 @@ import argparse
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+import os
+import shutil
+
 import numpy as np
-from experiments.exp099.code import dataset, recipe
-from experiments.exp099.code.custom import inputs
-from pingstore.library import stage_run, write_json_atomic
 from scipy.signal import welch
 from snnlab.analysis import rhythmicity_metrics  # noqa: TID251
+
+from experiments.archive.exp099.code import dataset, recipe
+from experiments.archive.exp099.code.custom import inputs
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def activity_diagnostics(spikes, dt):
@@ -118,18 +127,25 @@ def measure(data, cfg):
 def analyse(identity, *, run_id=None):
     compute = inputs.source(REPO, identity, "compute")
     cfg = inputs.configuration(compute)
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs={"compute": compute},
-        run_id=run_id,
-        configuration=cfg,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"compute": compute}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "analyse", cfg, stage_inputs)
         arrays, summary = measure(inputs.recording(compute), cfg)
-        np.savez_compressed(run.export / "measurements.npz", **arrays)
+        np.savez_compressed(result_dir / "measurements.npz", **arrays)
         write_json_atomic(
-            run.export / "results.json",
+            result_dir / "results.json",
             {
                 "schema": "exp099.analysis/v2",
                 "parameters": cfg,
@@ -144,13 +160,23 @@ def analyse(identity, *, run_id=None):
                 "results": summary,
             },
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--source", required=True)
-    p.add_argument("--run-id")
+    p.add_argument(
+        "--source",
+        default="exp099/live/compute",
+    )
+    p.set_defaults(run_id=None)
     a = p.parse_args()
     analyse(a.source, run_id=a.run_id)
 

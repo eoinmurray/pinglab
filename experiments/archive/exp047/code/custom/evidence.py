@@ -7,12 +7,13 @@ this module does not start computation or select a scientific run.
 
 import math
 
-from experiments.exp047.code import recipe
-from experiments.exp047.code.recipe import (
+from experiments.archive.exp047.code import recipe
+from experiments.archive.exp047.code.recipe import (
     duration_configuration,
     refractory_execution_configuration,
 )
-from pingstore.library import PingstoreError, canonical_export_file, load_json
+from experiments.recordings import canonical_export_file
+from libraries.atomic import load_json
 
 
 def configuration(cfg):
@@ -26,13 +27,13 @@ def configuration(cfg):
             version=int(cfg["schema"].rsplit("v", 1)[1]),
         )
     ):
-        raise PingstoreError("exp047 scientific recipe differs")
+        raise ValueError("exp047 scientific recipe differs")
     return cfg
 
 
 def finite_rate(value):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-        raise PingstoreError("exp047 rate must be finite and nonnegative")
+        raise ValueError("exp047 rate must be finite and nonnegative")
     return float(value)
 
 
@@ -57,10 +58,10 @@ def metric(document, cfg, item):
         or document.get("model") != "ping"
         or document.get("config") != expected
     ):
-        raise PingstoreError(f"exp047 metrics configuration differs: {item['id']}")
+        raise ValueError(f"exp047 metrics configuration differs: {item['id']}")
     e, i = finite_rate(document["rate_e_hz"]), finite_rate(document["rate_i_hz"])
     if document.get("rates_hz") != {"hid": e, "inh": i}:
-        raise PingstoreError("exp047 population rate aliases disagree")
+        raise ValueError("exp047 population rate aliases disagree")
     return {
         "n_i": item["n_i"],
         "g_ie_total": item["g_ie_total"],
@@ -74,19 +75,23 @@ def metric(document, cfg, item):
 def compute_contract(run):
     cfg = configuration(run.details["execution"].get("configuration"))
     if run.details["inputs"]:
-        raise PingstoreError("exp047 initial compute must not have upstream inputs")
+        raise ValueError("exp047 initial compute must not have upstream inputs")
     expected = {"schema": "exp047.compute/v1", "recipe": cfg, "jobs": recipe.jobs(cfg)}
     if load_json(run.export / "evidence.json") != expected:
-        raise PingstoreError("exp047 compute evidence differs from the recipe")
+        raise ValueError("exp047 compute evidence differs from the recipe")
     expected_files = {
         "evidence.json",
         *(f"probe--{j['id']}--metrics.json" for j in recipe.jobs(cfg)),
     }
     actual_files = {
-        str(p.relative_to(run.export)) for p in run.export.rglob("*") if p.is_file()
+        str(p.relative_to(run.export))
+        for p in run.export.rglob("*")
+        if p.is_file()
+        and p.relative_to(run.export).as_posix()
+        not in {"run.json", "details.json", "README.md"}
     }
     if actual_files != expected_files:
-        raise PingstoreError("exp047 compute metric grid differs")
+        raise ValueError("exp047 compute metric grid differs")
     return cfg
 
 
@@ -112,7 +117,7 @@ def analysis(document, cfg):
         or document.get("config") != recipe.report_config(cfg)
         or document.get("definition") != recipe.DEFINITION
     ):
-        raise PingstoreError("exp047 analysis contract differs")
+        raise ValueError("exp047 analysis contract differs")
     controls = {
         "fixed_total": cfg["reference_g_ie"],
         "fixed_synapse": cfg["reference_j_ie"],
@@ -121,17 +126,17 @@ def analysis(document, cfg):
     for key in ("raw", "summary"):
         table = document.get(key, {})
         if set(table) != set(controls):
-            raise PingstoreError("exp047 analysis control grid differs")
+            raise ValueError("exp047 analysis control grid differs")
         for control, levels in controls.items():
             if set(table[control]) != {f"{level:.12g}" for level in levels}:
-                raise PingstoreError("exp047 analysis coupling grid differs")
+                raise ValueError("exp047 analysis coupling grid differs")
             for cells in table[control].values():
                 if set(cells) != {str(n) for n in cfg["n_i_sweep"]}:
-                    raise PingstoreError("exp047 analysis pool grid differs")
+                    raise ValueError("exp047 analysis pool grid differs")
     for control, level, n_i, g_ie in recipe.conditions(cfg):
         rows_ = document["raw"][control][level][str(n_i)]
         if len(rows_) != len(cfg["seeds"]):
-            raise PingstoreError("exp047 analysis seed grid differs")
+            raise ValueError("exp047 analysis seed grid differs")
         for row, seed in zip(rows_, cfg["seeds"], strict=True):
             expected = {
                 "n_i": n_i,
@@ -142,12 +147,12 @@ def analysis(document, cfg):
             if set(row) != {*expected, "r_e_hz", "r_i_hz"} or any(
                 row[k] != v for k, v in expected.items()
             ):
-                raise PingstoreError("exp047 analysis row identity differs")
+                raise ValueError("exp047 analysis row identity differs")
             finite_rate(row["r_e_hz"])
             finite_rate(row["r_i_hz"])
             identity = recipe.job(n_i, g_ie, seed)["id"]
             if identity in seen and seen[identity] != row:
-                raise PingstoreError("exp047 shared simulation rows disagree")
+                raise ValueError("exp047 shared simulation rows disagree")
             seen[identity] = row
         summary = document["summary"][control][level][str(n_i)]
         if set(summary) != {
@@ -155,7 +160,7 @@ def analysis(document, cfg):
             for metric_ in ("r_e_hz", "r_i_hz")
             for stat in ("mean", "sd")
         }:
-            raise PingstoreError("exp047 analysis summary fields differ")
+            raise ValueError("exp047 analysis summary fields differ")
         for value in summary.values():
             finite_rate(value)
     return document

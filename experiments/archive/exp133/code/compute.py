@@ -1,7 +1,7 @@
 """Execute the reported reciprocal-coupling map or its onset diagnostic.
 
 Run this CLI with an explicit parameter source when transferring saved weights.
-Each invocation writes one Pingstore compute run with binary inputs and spikes,
+Each invocation writes one local experiment compute run with binary inputs and spikes,
 one circuit diagram and native start snapshots; it launches no later stage."""
 
 import argparse
@@ -9,12 +9,10 @@ import sys
 from pathlib import Path
 from time import perf_counter
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 import numpy as np
 import torch
-from experiments.exp133.code import recipe
-from experiments.exp133.code.custom import evidence, inputs, sender_receiver
 from snnlab.sim import (
     DenseArrayBinding,
     Performance,
@@ -23,6 +21,9 @@ from snnlab.sim import (
     save_runtime_state,
     simulate,
 )
+
+from experiments.archive.exp133.code import recipe
+from experiments.archive.exp133.code.custom import evidence, inputs, sender_receiver
 
 
 def execute(run, bundle, drives, k, name, state=None, *, checkpoint=None):
@@ -229,7 +230,7 @@ def compute(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     parser.add_argument(
         "--parameter-source",
         help="Explicit grid compute reference for transferred or expanded weights",

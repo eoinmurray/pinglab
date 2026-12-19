@@ -14,7 +14,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-from pingstore.library import PingstoreError
 from snnlab import analysis as figure_metrics
 
 from experiments.exp022.code import compute as exp022
@@ -26,6 +25,7 @@ from experiments.exp022.code.analyse import (
 )
 from experiments.exp022.code.custom import bank as bank_io
 from experiments.exp022.code.custom import reuse, reuse_contract
+from experiments.recordings import metadata_hashes, read_recording
 
 CONCRETE_TIERS = (
     "standard",
@@ -878,10 +878,10 @@ def test_bank_composition_rejects_overlap_or_missing_cells():
     }
     result = bank_composition(record, {"old", "new"})
     assert result["reused_cells"] == result["new_cells"] == 1
-    with pytest.raises(PingstoreError, match="partition"):
+    with pytest.raises(ValueError, match="partition"):
         bank_composition(record, {"old", "new", "missing"})
     record["bank_reuse"]["plan"]["new_cells"].append("old")
-    with pytest.raises(PingstoreError, match="partition"):
+    with pytest.raises(ValueError, match="partition"):
         bank_composition(record, {"old", "new"})
 
 
@@ -1062,19 +1062,17 @@ def test_tr08_configuration_has_no_deleted_implicit_source():
 def test_complete_candidate_includes_all_students_before_publication(
     tmp_path, monkeypatch
 ):
-    from pingstore import live
 
     from experiments.exp022.code import analyse
     from experiments.exp022.code.custom import artificial_compute
 
     monkeypatch.setattr(exp022, "REPO", tmp_path)
-    monkeypatch.setattr(live, "capture_code", lambda root: {"git_commit": "fixture"})
-    slot = live.workspace(tmp_path / "experiments", "exp022")
+    slot = tmp_path / "experiments" / "exp022" / "data/live"
     for destination in (
         slot / "compute/export",
         slot.parent / "archive/test/compute/export",
     ):
-        with pytest.raises(PingstoreError):
+        with pytest.raises(ValueError):
             exp022._writable_compute_root(destination)
 
     def student(task, bank, pins, *, rate_target_hz):
@@ -1126,8 +1124,8 @@ def test_complete_candidate_includes_all_students_before_publication(
     monkeypatch.setattr(artificial_compute, "train_student", student)
     with exp022.bank_stage(recipe.configuration()) as run:
         fake_bank(run)
-    hashes = live.verify(slot)
-    rows = list(analyse.students(live.read_stage(slot, "compute")))
+    hashes = metadata_hashes(slot)
+    rows = list(analyse.students(read_recording(slot / "compute")))
     assert len(rows) == 6 and all(row["best_epoch"] == 3 for row, _, _ in rows)
 
     def fail(*args, **kwargs):
@@ -1139,4 +1137,4 @@ def test_complete_candidate_includes_all_students_before_publication(
         exp022.bank_stage(recipe.configuration()) as run,
     ):
         fake_bank(run)
-    assert live.verify(slot) == hashes
+    assert metadata_hashes(slot) == hashes

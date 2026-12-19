@@ -13,17 +13,10 @@ const { title, description, version } = Astro.props;
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="stylesheet" href="./assets/tokens.css" />
     <link rel="stylesheet" href="./assets/base.css" />
+    <link rel="stylesheet" href="./assets/catalogue.css" />
   </head>
   <body>
     <a class="skip-link" href="#reports">Skip to reports</a>
     <main><slot /></main>
   </body>
 </html>
-<style is:global>
-  body { background:var(--paper); }
-  main {
-    max-width:43rem; overflow-wrap:anywhere;
-    margin-inline:auto;
-    padding:clamp(1.7rem,6vw,4rem) clamp(1rem,5vw,2rem);
-  }
-</style>

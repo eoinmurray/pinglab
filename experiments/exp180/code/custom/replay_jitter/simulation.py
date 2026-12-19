@@ -13,7 +13,6 @@ import numpy as np
 import snnlab
 import torch
 import torch.nn.functional as F
-from pingstore.library import PingstoreError, file_sha256, load_json, write_json_atomic
 from snnlab.lang import duration_steps
 from snnlab.sim import (
     GraphExecutor,
@@ -28,6 +27,8 @@ from snnlab.sim import (
 
 from experiments.exp180.code.custom.replay_jitter import inputs, recipe, transforms
 from experiments.exp180.code.custom.snapshots import model_execution
+from experiments.recordings import file_sha256
+from libraries.atomic import load_json, write_json_atomic
 
 
 def _digest(value):
@@ -111,10 +112,10 @@ def load_evaluation(cfg):
         or (labels < 0).any()
         or (labels >= 10).any()
     ):
-        raise PingstoreError("invalid normalized official MNIST test partition")
+        raise ValueError("invalid normalized official MNIST test partition")
     samples = cfg["evaluation_samples"]
     if not 0 < samples <= len(labels):
-        raise PingstoreError("invalid evaluation sample count")
+        raise ValueError("invalid evaluation sample count")
     selected = np.random.RandomState(cfg["evaluation_subset_seed"]).choice(
         len(labels),
         samples,
@@ -144,7 +145,7 @@ def load_model(train_dir, cfg, protocol, bank_reference):
     )
     parameters = model.parameter_map()
     if set(parameters) != set(recipe.CHECKPOINT_PARAMETERS):
-        raise PingstoreError("graph parameter roles disagree with exp042 recipe")
+        raise ValueError("graph parameter roles disagree with exp042 recipe")
     with torch.no_grad():
         for name, source in recipe.CHECKPOINT_PARAMETERS.items():
             value = (
@@ -153,7 +154,7 @@ def load_model(train_dir, cfg, protocol, bank_reference):
                 else state[source]
             )
             if parameters[name].shape != value.shape:
-                raise PingstoreError(f"checkpoint/graph shape mismatch: {name}")
+                raise ValueError(f"checkpoint/graph shape mismatch: {name}")
             parameters[name].copy_(value)
     identity = {
         "schema": "exp042.native-request/v2",
@@ -208,19 +209,17 @@ def raster_bounds(rasters, dt_ms):
             or not np.issubdtype(value.dtype, np.integer)
             or int(value) <= 0
         ):
-            raise PingstoreError(
-                "inhibitory replay dimensions must be positive integers"
-            )
+            raise ValueError("inhibitory replay dimensions must be positive integers")
     trial = rasters["i_trial"]
     if trial.size > 1 and (trial[1:] < trial[:-1]).any():
-        raise PingstoreError("inhibitory raster must be ordered by trial")
+        raise ValueError("inhibitory raster must be ordered by trial")
     # Do not mask malformed coordinates away during native validation.
     if trial.size and ((trial < 0).any() or (trial >= trials).any()):
-        raise PingstoreError("invalid baseline inhibitory raster trial")
+        raise ValueError("invalid baseline inhibitory raster trial")
     try:
         replay_batch(rasters, dt_ms, 0, trials)
     except (ValueError, TypeError) as exc:
-        raise PingstoreError(str(exc)) from exc
+        raise ValueError(str(exc)) from exc
     return steps, cells, trials, np.searchsorted(trial, np.arange(trials + 1))
 
 
@@ -230,7 +229,7 @@ def infer_batches(model, training, cfg, data, *, recording, rasters=None, sample
     steps = duration_steps(training["t_ms"], training["dt"])
     indices = selected if sample is None else np.array([sample], dtype=np.int64)
     if sample is not None and not 0 <= sample < len(labels):
-        raise PingstoreError("snapshot index outside the official test partition")
+        raise ValueError("snapshot index outside the official test partition")
     generator = torch.Generator().manual_seed(
         training["seed"] if sample is not None else cfg["evaluation_seed"]
     )
@@ -238,7 +237,7 @@ def infer_batches(model, training, cfg, data, *, recording, rasters=None, sample
     if rasters is not None and tuple(
         int(rasters[k]) for k in ("T", "n_i", "n_trials")
     ) != (steps, training["n_inh"], len(indices)):
-        raise PingstoreError("inhibitory replay coverage mismatch")
+        raise ValueError("inhibitory replay coverage mismatch")
     correct, ce_sum, counts, events = 0, 0.0, {"e": 0, "i": 0}, []
     sparse_recording = (
         recipe.baseline_recording()
@@ -296,7 +295,7 @@ def infer_batches(model, training, cfg, data, *, recording, rasters=None, sample
                 scores.shape != (len(batch), training["n_out"])
                 or not torch.isfinite(scores).all()
             ):
-                raise PingstoreError("invalid mean pre-reset-voltage class scores")
+                raise ValueError("invalid mean pre-reset-voltage class scores")
             targets = torch.from_numpy(labels[batch]).to(scores.device)
             correct += int((scores.argmax(1) == targets).sum())
             ce_sum += float(F.cross_entropy(scores, targets, reduction="sum"))
@@ -309,7 +308,7 @@ def infer_batches(model, training, cfg, data, *, recording, rasters=None, sample
                     or (value > steps).any()
                     or not torch.equal(value, value.floor())
                 ):
-                    raise PingstoreError("invalid population spike-count reduction")
+                    raise ValueError("invalid population spike-count reduction")
                 counts[label] += int(value.sum())
             if sparse_recording is not None:
                 events.append(result.recorded_signals["I.spikes"].numpy())
@@ -350,7 +349,7 @@ def baseline(model, training, cfg, data, identity, root):
                 or record.get("rasters_sha256") != file_sha256(path)
                 or record.get("metrics_sha256") != _digest(record["metrics"])
             ):
-                raise PingstoreError("baseline scratch identity or payload changed")
+                raise ValueError("baseline scratch identity or payload changed")
             with np.load(path, allow_pickle=False) as archive:
                 rasters = {key: np.array(archive[key]) for key in archive.files}
         else:
@@ -373,7 +372,7 @@ def baseline(model, training, cfg, data, identity, root):
             training["n_inh"],
             cfg["evaluation_samples"],
         ):
-            raise PingstoreError("baseline scratch coverage mismatch")
+            raise ValueError("baseline scratch coverage mismatch")
         return rasters
 
 
@@ -427,7 +426,7 @@ def override_rasters(rasters, condition, generator, dt_ms, cfg):
         == result["i_t"].size
         == rasters["i_t"].size
     ):
-        raise PingstoreError("override serialization changed inhibitory spike count")
+        raise ValueError("override serialization changed inhibitory spike count")
     return result, diagnostics
 
 
@@ -442,7 +441,7 @@ def zero_replay(model, training, cfg, data, override, diagnostics, identity, roo
             if record.get("request") != identity or record.get(
                 "metrics_sha256"
             ) != _digest(record["metrics"]):
-                raise PingstoreError("zero-replay scratch identity or payload changed")
+                raise ValueError("zero-replay scratch identity or payload changed")
             return record["metrics"]
         metrics, _ = infer_batches(
             model, training, cfg, data, recording="none", rasters=override

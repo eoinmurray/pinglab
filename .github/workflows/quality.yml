@@ -81,20 +81,6 @@ jobs:
       - name: Install project
         run: uv sync --dev
 
-      - name: Setup Node for reporting integration tests
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Setup Bun for reporting dependencies
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Install reporting dependencies
-        run: bun install --frozen-lockfile
-        working-directory: site
-
       - name: Ruff
         run: uv run ruff check --output-format=github
 
@@ -108,12 +94,12 @@ jobs:
         if: github.event_name == 'push'
         run: >-
           uv run pytest -q -m "not slow"
-          libraries/pingstore/tests
+          libraries/tests libraries/hpc/tests libraries/modal_dispatcher/tests
           experiments
 
       - name: Full test suite
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: >-
           uv run pytest -q
-          libraries/pingstore/tests
+          libraries/tests libraries/hpc/tests libraries/modal_dispatcher/tests
           experiments

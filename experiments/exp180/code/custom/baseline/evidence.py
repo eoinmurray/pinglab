@@ -1,7 +1,6 @@
 """Baseline scientific adapter, based on exp025."""
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json
 
 from experiments.exp180.code.custom.bank_fields import TRAINING_COMMON_FIELDS
 from experiments.exp180.code.custom.baseline import recipe
@@ -13,6 +12,7 @@ from experiments.exp180.code.custom.checkpoints import (
     resolve_checkpoint,
 )
 from experiments.exp180.code.custom.validation import _same, finite
+from libraries.atomic import load_json
 
 
 def training_contract(bank):
@@ -49,26 +49,26 @@ def training_contract(bank):
         }
         for k, v in expected.items():
             if not _same(cfg.get(k), v):
-                raise PingstoreError(f"{name}: training {k} disagrees with recipe")
+                raise ValueError(f"{name}: training {k} disagrees with recipe")
         selected = {k: cfg[k] for k in TRAINING_COMMON_FIELDS if k not in varying}
         if common is None:
             common = selected
         elif not _same(common, selected):
-            raise PingstoreError(f"{name}: inconsistent common training recipe")
+            raise ValueError(f"{name}: inconsistent common training recipe")
         for key in ("n_hidden", "n_inh", "n_in", "n_out"):
             if type(cfg.get(key)) is not int or cfg[key] <= 0:
-                raise PingstoreError("invalid training population")
+                raise ValueError("invalid training population")
         split = cfg["dataset_split"]
         if (
             split.get("checkpoint_selection_partition") != "validation"
             or split.get("official_test_used_during_training") is not False
         ):
-            raise PingstoreError("training requires held-out checkpoint selection")
+            raise ValueError("training requires held-out checkpoint selection")
         checkpoint = public_provenance(
             resolve_checkpoint(bank / name, recipe.CHECKPOINT_ROLE)
         )
         if checkpoint["epoch"] != cfg["epochs"] or checkpoint["training_cell"] != name:
-            raise PingstoreError("checkpoint identity differs")
+            raise ValueError("checkpoint identity differs")
         configs[name] = cfg
         checkpoints.append(checkpoint)
     return {"cells": cells, "configs": configs, "checkpoints": checkpoints}
@@ -81,10 +81,10 @@ def histories(bank, contract):
         m = load_json(bank / name / "metrics.json")
         rows = m.get("epochs", [])
         if len(rows) != contract["configs"][name]["epochs"]:
-            raise PingstoreError("incomplete training history")
+            raise ValueError("incomplete training history")
         for i, row in enumerate(rows, 1):
             if row.get("ep") != i:
-                raise PingstoreError("training epochs must be contiguous")
+                raise ValueError("training epochs must be contiguous")
             finite(row.get("acc"), "validation accuracy", maximum=100)
             for preferred, fallback in (
                 ("test_rate_e", "rate_e"),
@@ -100,7 +100,7 @@ def histories(bank, contract):
         if type(m.get("best_epoch")) is not int or not 1 <= m["best_epoch"] <= len(
             rows
         ):
-            raise PingstoreError("invalid selected epoch")
+            raise ValueError("invalid selected epoch")
         result[name] = m
     return result
 
@@ -120,9 +120,9 @@ def metric(path, cfg, job):
         "evaluation_samples": job["samples"],
     }.items():
         if not _same(c.get(k), v):
-            raise PingstoreError(f"inference {k} differs")
+            raise ValueError(f"inference {k} differs")
     if type(m.get("n_total")) is not int or m["n_total"] != job["samples"]:
-        raise PingstoreError("incomplete sample count")
+        raise ValueError("incomplete sample count")
     acc = finite(m.get("best_acc"), "test accuracy", maximum=100)
     correct = m.get("n_correct")
     if (
@@ -130,7 +130,7 @@ def metric(path, cfg, job):
         or not 0 <= correct <= job["samples"]
         or not np.isclose(acc, 100 * correct / job["samples"])
     ):
-        raise PingstoreError("accuracy/count mismatch")
+        raise ValueError("accuracy/count mismatch")
     for key in ("hid", "inh"):
         finite(m.get("rates_hz", {}).get(key), key)
     if job["kind"] == "scale":
@@ -152,7 +152,7 @@ def recordings(directory, cfg, job):
             or not np.isfinite(rates).all()
             or np.any(rates < 0)
         ):
-            raise PingstoreError("invalid sample-wise rates")
+            raise ValueError("invalid sample-wise rates")
     if job["kind"] != "pfg" or not job["is_ping"]:
         return None
     with np.load(directory / "pop_traces.npz", allow_pickle=False) as data:
@@ -163,7 +163,7 @@ def recordings(directory, cfg, job):
             or np.any(p < 0)
             or not np.isclose(float(data["dt"]), cfg["dt"])
         ):
-            raise PingstoreError("invalid population traces")
+            raise ValueError("invalid population traces")
     with np.load(directory / "rasters.npz", allow_pickle=False) as r:
         for k, v in {
             "n_trials": job["samples"],
@@ -172,13 +172,13 @@ def recordings(directory, cfg, job):
             "n_i": cfg["n_inh"],
         }.items():
             if r[k].ndim != 0 or r[k].dtype.kind not in "iu" or int(r[k]) != v:
-                raise PingstoreError("raster dimensions differ")
+                raise ValueError("raster dimensions differ")
         if not np.isclose(float(r["dt"]), cfg["dt"]):
-            raise PingstoreError("raster timestep differs")
+            raise ValueError("raster timestep differs")
         for prefix, pop in (("e", cfg["n_hidden"]), ("i", cfg["n_inh"])):
             arrays = [r[f"{prefix}_{suffix}"] for suffix in ("trial", "t", "cell")]
             if len({a.size for a in arrays}) != 1:
-                raise PingstoreError("raster index lengths differ")
+                raise ValueError("raster index lengths differ")
             for a, limit in zip(arrays, (job["samples"], p.shape[1], pop), strict=True):
                 if (
                     a.ndim != 1
@@ -186,9 +186,9 @@ def recordings(directory, cfg, job):
                     or np.any(a < 0)
                     or np.any(a >= limit)
                 ):
-                    raise PingstoreError("invalid sparse index")
+                    raise ValueError("invalid sparse index")
             tr, ts, cell = [a.astype(np.int64) for a in arrays]
             linear = (tr * p.shape[1] + ts) * pop + cell
             if np.unique(linear).size != linear.size:
-                raise PingstoreError("duplicate sparse spikes")
+                raise ValueError("duplicate sparse spikes")
     return None

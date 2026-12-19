@@ -13,7 +13,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Durable Modal compute for any Pingstore experiment.",
+        description="Durable Modal compute for any Pinglab experiment.",
         allow_abbrev=False,
     )
     commands = parser.add_subparsers(dest="command", required=True)

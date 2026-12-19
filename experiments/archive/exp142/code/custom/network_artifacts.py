@@ -7,10 +7,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
-from pingstore.library import PingstoreError, file_sha256, load_json
 from snnlab import lang
 from snnlab.sim import SnapshotSpec
 from snnlab.sim.artifacts.snapshots import SnapshotSession
+
+from experiments.recordings import file_sha256
+from libraries.atomic import load_json
 
 
 def save_bundle(bundle, directory, *, visualise=False):
@@ -84,12 +86,12 @@ def snapshot_parameters(source, *parts):
     if metadata.get("schema") != "snnlab.run-snapshot/v1" or not metadata.get(
         "parameters_included"
     ):
-        raise PingstoreError("expected a native parameter snapshot")
+        raise ValueError("expected a native parameter snapshot")
     if not metadata["parameters"]:
         return {}
     path = source.file(*parts, "parameters.npz")
     if file_sha256(path) != metadata.get("parameter_file_sha256"):
-        raise PingstoreError("snapshot parameter checksum mismatch")
+        raise ValueError("snapshot parameter checksum mismatch")
     with np.load(path, allow_pickle=False) as arrays:
         values = {}
         for name, entry in metadata["parameters"].items():
@@ -98,10 +100,8 @@ def snapshot_parameters(source, *parts):
                 list(value.shape) != entry["shape"]
                 or str(value.dtype) != entry["storage_dtype"]
             ):
-                raise PingstoreError(
-                    f"snapshot parameter shape or dtype mismatch: {name}"
-                )
+                raise ValueError(f"snapshot parameter shape or dtype mismatch: {name}")
             if entry["dtype"] == "bfloat16":
-                raise PingstoreError("use SNNLab tensors to read bfloat16 parameters")
+                raise ValueError("use SNNLab tensors to read bfloat16 parameters")
             values[name] = value.copy()
     return values

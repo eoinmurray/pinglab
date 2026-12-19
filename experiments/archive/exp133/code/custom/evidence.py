@@ -6,9 +6,10 @@ presentation check the retained evidence before measuring or drawing the map."""
 import hashlib
 
 import numpy as np
-from experiments.exp133.code import recipe
-from pingstore.library import PingstoreError, load_json
 from snnlab.sim import NetworkSnapshot, load_runtime_state
+
+from experiments.archive.exp133.code import recipe
+from libraries.atomic import load_json
 
 from . import inputs
 
@@ -27,7 +28,7 @@ def parameter_reference(source):
     if {k: v for k, v in cfg.items() if k not in excluded} != {
         k: v for k, v in expected.items() if k not in excluded
     }:
-        raise PingstoreError("parameter reference differs beyond input channel count")
+        raise ValueError("parameter reference differs beyond input channel count")
     values = {
         name: tensor.numpy()
         for name, tensor in NetworkSnapshot.read(
@@ -42,7 +43,7 @@ def parameter_reference(source):
         values[f"PING_{name}_input_to_E.weight"].shape != (128, recipe.N_E)
         for name in ("A", "B")
     ):
-        raise PingstoreError("parameter reference must have 128 input channels")
+        raise ValueError("parameter reference must have 128 input channels")
     return values
 
 
@@ -53,14 +54,14 @@ def configuration(source):
         "exp133.recipe/v2",
         "exp133.recipe/v3",
     }:
-        raise PingstoreError("unsupported exp133 grid configuration")
+        raise ValueError("unsupported exp133 grid configuration")
     if cfg != recipe.configuration(
         legacy=cfg["schema"] == "exp133.recipe/v1",
         historical_attention_hz=cfg["attention"]["rate_hz"]
         if cfg["schema"] == "exp133.recipe/v2"
         else None,
     ):
-        raise PingstoreError("run does not match the committed Arnold-tongue recipe")
+        raise ValueError("run does not match the committed Arnold-tongue recipe")
     return cfg
 
 
@@ -73,7 +74,7 @@ def recording(source, name, steps):
         for pop, count in (("E", recipe.N_E), ("I", recipe.N_I))
     }
     if set(values) != set(expected):
-        raise PingstoreError("incomplete recorded populations")
+        raise ValueError("incomplete recorded populations")
     for key, shape in expected.items():
         value = values[key]
         if (
@@ -81,7 +82,7 @@ def recording(source, name, steps):
             or value.dtype != np.uint8
             or not ((value == 0) | (value == 1)).all()
         ):
-            raise PingstoreError(f"invalid spike array {name}/{key}")
+            raise ValueError(f"invalid spike array {name}/{key}")
     return values
 
 
@@ -114,20 +115,18 @@ def _check_reference_parameters(*, preserved, cross_names, k, values):
         for key, original in preserved.items():
             if key in cross_names:
                 if k > 0 and not np.array_equal(values[key] != 0, original != 0):
-                    raise PingstoreError("cross-network mask differs from reference")
+                    raise ValueError("cross-network mask differs from reference")
             elif key in {f"PING_{n}_input_to_E.weight" for n in ("A", "B")}:
                 factor = recipe.N_INPUT // original.shape[0]
                 target = np.tile(original, (factor, 1)) / factor
                 if values[key].shape != target.shape or not np.allclose(
                     values[key], target, atol=1e-9, rtol=1e-6
                 ):
-                    raise PingstoreError(
+                    raise ValueError(
                         "input weights do not preserve reference summed drive"
                     )
             elif not np.array_equal(values[key], original):
-                raise PingstoreError(
-                    "recurrent weights differ from parameter reference"
-                )
+                raise ValueError("recurrent weights differ from parameter reference")
 
 
 def _retained_input_descriptors(*, source, onset):
@@ -144,7 +143,7 @@ def _retained_input_descriptors(*, source, onset):
     )
     with np.load(source.export / "inputs.npz", allow_pickle=False) as raw:
         if set(raw.files) != set(channels):
-            raise PingstoreError("missing input trains")
+            raise ValueError("missing input trains")
         for key in raw.files:
             value = raw[key]
             if (
@@ -152,7 +151,7 @@ def _retained_input_descriptors(*, source, onset):
                 or value.dtype != np.uint8
                 or not ((value == 0) | (value == 1)).all()
             ):
-                raise PingstoreError("invalid retained input trains")
+                raise ValueError("invalid retained input trains")
             for part, selection in (
                 ("prefix", slice(None, onset)),
                 ("suffix", slice(onset, None)),
@@ -177,7 +176,7 @@ def _check_paired_couplings(*, source, mapping, onset, preserved):
     expected = {"prefix", *(recipe.label(k) for k in recipe.K_VALUES_US)}
     executions = source.details["execution"].get("simulations", {})
     if set(executions) != expected:
-        raise PingstoreError("incomplete coupling grid")
+        raise ValueError("incomplete coupling grid")
     reference_local = None
     reference_masks = None
     for name in sorted(expected):
@@ -198,9 +197,7 @@ def _check_paired_couplings(*, source, mapping, onset, preserved):
             or item.get("steps") != (onset if prefix else shape[0] - onset)
             or item.get("continued_from_prefix") != (not prefix)
         ):
-            raise PingstoreError(
-                "execution coverage disagrees with the scientific grid"
-            )
+            raise ValueError("execution coverage disagrees with the scientific grid")
         native = f"{name}-execution/start"
         metadata = load_json(source.export / mapping[f"{native}/snapshot.json"])
         request = metadata["request"]
@@ -212,7 +209,7 @@ def _check_paired_couplings(*, source, mapping, onset, preserved):
         ] or request["options"].get("inference_overrides", {}).get(
             "projection_scales"
         ) != recipe.coupling_scales(k):
-            raise PingstoreError(
+            raise ValueError(
                 "native request did not use the paired inputs and coupling scale"
             )
         values = {
@@ -234,18 +231,18 @@ def _check_paired_couplings(*, source, mapping, onset, preserved):
             not np.array_equal(value, reference_local[key])
             for key, value in local.items()
         ):
-            raise PingstoreError("local parameters changed between paired requests")
+            raise ValueError("local parameters changed between paired requests")
         masks = {}
         for key in cross_names:
             value = values[key]
             if not np.allclose(value.sum(axis=0), k, atol=1e-7, rtol=0):
-                raise PingstoreError(
+                raise ValueError(
                     "cross-network conductance differs from requested coupling"
                 )
             if k > 0:
                 masks[key] = value != 0
                 if not (masks[key].sum(axis=0) == 8).all():
-                    raise PingstoreError("cross-network fan-in is not exactly eight")
+                    raise ValueError("cross-network fan-in is not exactly eight")
         if k > 0:
             if reference_masks is None:
                 reference_masks = masks
@@ -253,31 +250,32 @@ def _check_paired_couplings(*, source, mapping, onset, preserved):
                 not np.array_equal(value, reference_masks[key])
                 for key, value in masks.items()
             ):
-                raise PingstoreError(
-                    "cross-network connectivity changed between requests"
-                )
+                raise ValueError("cross-network connectivity changed between requests")
 
 
 def compute_contract(source):
     cfg = configuration(source)
     pins = source.details["inputs"]
     if set(pins) not in (set(), {"parameter_reference"}):
-        raise PingstoreError("unexpected grid compute inputs")
+        raise ValueError("unexpected grid compute inputs")
     preserved = None
     if pins:
         pin = pins["parameter_reference"]
         reference = inputs.source(
-            source.directory.parents[3], pin["run_id"], "compute", reference=pin
+            next(p for p in source.directory.parents if p.name == "experiments").parent,
+            pin["run_id"],
+            "compute",
+            reference=pin,
         )
         preserved = parameter_reference(reference)
     mapping = source.details["scientific_artifacts"]["native_paths"]
     manifest = load_json(source.export / mapping["paired-ping.bundle/manifest.json"])
     if manifest["graph_digest"] != cfg["bundle_digest"]:
-        raise PingstoreError("retained network differs from recipe")
+        raise ValueError("retained network differs from recipe")
     onset = round(recipe.COUPLING_ONSET_MS / recipe.DT_MS)
     state = load_runtime_state(source.unit("prefix-state"))
     if state.completed_steps != onset:
-        raise PingstoreError("branch point has incorrect duration")
+        raise ValueError("branch point has incorrect duration")
     recording(source, "prefix", onset)
     _check_paired_couplings(
         source=source, mapping=mapping, onset=onset, preserved=preserved

@@ -9,9 +9,10 @@ from copy import deepcopy
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-from experiments.exp142.code import present as figures
-from experiments.exp142.code import recipe
-from experiments.exp142.code.analyse import (
+from scipy.integrate import quad
+
+from experiments.archive.exp142.code import recipe
+from experiments.archive.exp142.code.analyse import (
     add_model,
     check_anchor,
     compare,
@@ -21,9 +22,9 @@ from experiments.exp142.code.analyse import (
     refinement_check,
     validate,
 )
-from experiments.exp142.code.custom.continuous import simulate_continuous
-from experiments.exp142.code.custom.inputs import encode_sample, event_digest
-from scipy.integrate import quad
+from experiments.archive.exp142.code.custom import plots as figures
+from experiments.archive.exp142.code.custom.continuous import simulate_continuous
+from experiments.archive.exp142.code.custom.inputs import encode_sample, event_digest
 
 
 def simulate(*, out=0.5, dt=0.1, max_step=0.025, ni=0):
@@ -133,8 +134,8 @@ def test_configuration_is_independent():
 def test_native_delays_weights_and_snapshots(mode, tmp_path):
     import json
 
-    from experiments.exp142.code.analyse import validate
-    from experiments.exp142.code.custom.discrete import execute
+    from experiments.archive.exp142.code.analyse import validate
+    from experiments.archive.exp142.code.custom.discrete import execute
 
     cfg = recipe.configuration()
     cfg.update(n_input=1, n_e=1, n_i=1, n_output=1, duration_ns=8_000_000)
@@ -185,8 +186,8 @@ def test_native_delays_weights_and_snapshots(mode, tmp_path):
 
 @pytest.mark.parametrize("dt_ns", [100_000, 50_000, 25_000, 12_500])
 def test_physical_input_arrivals_are_identical_across_the_sweep(dt_ns, tmp_path):
-    from experiments.exp142.code.custom.discrete import execute
-    from experiments.exp142.code.custom.inputs import event_digest
+    from experiments.archive.exp142.code.custom.discrete import execute
+    from experiments.archive.exp142.code.custom.inputs import event_digest
 
     cfg = recipe.configuration()
     assert [row["dt_ns"] for row in cfg["cases"]] == [100_000, 50_000, 25_000, 12_500]
@@ -213,8 +214,8 @@ def test_physical_input_arrivals_are_identical_across_the_sweep(dt_ns, tmp_path)
 
 
 def test_native_anchor_retains_its_own_recording_clock(tmp_path):
-    from experiments.exp142.code.analyse import validate
-    from experiments.exp142.code.custom.discrete import execute
+    from experiments.archive.exp142.code.analyse import validate
+    from experiments.archive.exp142.code.custom.discrete import execute
 
     cfg = recipe.configuration()
     cfg.update(n_input=1, n_e=1, n_output=1, duration_ns=2_000_000)

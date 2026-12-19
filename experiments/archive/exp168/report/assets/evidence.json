@@ -1,0 +1,37 @@
+{
+  "schema": "pinglab.report-evidence/v1",
+  "kind": "experiment",
+  "experiment": "exp168",
+  "analysis_run": "exp168/archive/publication/analyse",
+  "compute_runs": {
+    "compute": "exp168/archive/publication/compute"
+  },
+  "fingerprints": {
+    "compute": "088c96b9faa689ef52677633916326b15bdead8094baeda296f040d6a7f3766f",
+    "analyse": "156efa8a6f68bbe14355396b40447fcab310fce1e2a78141cec8ed9d0202bd6e"
+  },
+  "original_analysis": "exp168-r20261112221238780009468917-analyse",
+  "original_inputs": {
+    "compute_on": "exp168-r038-compute",
+    "compute_off": "exp168-r038-compute",
+    "transition_compute": "exp168-r20261112221151093521344454-compute"
+  },
+  "comparison": {
+    "analysis_run": "exp168/archive/comparison/analyse",
+    "fingerprints": {
+      "compute": "6c89d08af7c13ea97949b9ae4aa5688429c9db1f485f023ca1f330959f0b192b",
+      "analyse": "2f96fa8722d7bfd42dd2e65b5463af7824305a6bdb523617b07adc68bc4c8b12"
+    }
+  },
+  "unavailable_ancestors": [],
+  "images": [
+    "gain-transition.svg",
+    "recurrence-off-circuit.svg",
+    "recurrence-off-rasters.svg",
+    "recurrence-on-circuit.svg",
+    "recurrence-on-rasters.svg"
+  ],
+  "original_presentation": "exp168-r20261112221302469390225818-present",
+  "original_presentation_sha256": "b46869ce5bcec8b33c423578d0e3f7ae5cef463885826ec410a5bb6a01b0b1b9",
+  "figure_source": "archive/publication/figures"
+}

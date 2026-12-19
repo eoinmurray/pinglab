@@ -1,9 +1,8 @@
 """Loop strength scientific adapter, based on exp038."""
 
-from pingstore.library import PingstoreError, load_json
-
 from experiments.exp180.code.custom.context import component, resolve
 from experiments.exp180.code.custom.loop_strength import recipe
+from libraries.atomic import load_json
 
 
 def source(repo, identity, stage, *, experiment=recipe.SLUG, reference=None):
@@ -31,7 +30,7 @@ def configuration(run):
         )
         or set(run.details["inputs"]) != {"bank"}
     ):
-        raise PingstoreError("inconsistent exp038 compute recipe or bank input")
+        raise ValueError("inconsistent exp038 compute recipe or bank input")
     return cfg
 
 
@@ -49,5 +48,5 @@ def compute_evidence(repo, run):
         "jobs": recipe.jobs(cfg),
     }
     if load_json(run.export / "evidence.json") != expected:
-        raise PingstoreError("compute evidence differs from the pinned bank/recipe")
+        raise ValueError("compute evidence differs from the pinned bank/recipe")
     return cfg, bank, contract

@@ -6,9 +6,9 @@ REPO = Path(__file__).resolve().parents[5]
 
 
 import numpy as np
-from pingstore.library import write_json_atomic
 
 from experiments.exp180.code.custom.recurrent_learning import evidence, inputs, recipe
+from libraries.atomic import write_json_atomic
 
 MEASUREMENT = {
     "schema": "exp049.measurement/v1",

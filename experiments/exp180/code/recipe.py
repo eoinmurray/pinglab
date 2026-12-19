@@ -73,7 +73,7 @@ def affected(requested):
     return [k for k in TASKS if k in chosen]
 
 
-# SHA-256 over Pingstore's complete immutable file inventory.
+# SHA-256 over the original input inventory (historical provenance).
 FINGERPRINTS = {
     "exp022-r001-compute": "afc8ba7e47803c915b187da10b168f994ff094bd0dc2deb2f2b155e4314d8f41",
     "exp022-r037-compute": "011820b1ca8c713125c862c91540b6a4097537b00433eb8f76a81e1c572bf389",

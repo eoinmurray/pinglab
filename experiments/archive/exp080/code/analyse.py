@@ -1,22 +1,23 @@
 """Aggregate explicit retained correctness; never simulate, train or publish.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
 from typing import Any
 
 import numpy as np
-from experiments.exp080.code import recipe
-from experiments.exp080.code.custom import evidence, inputs
-from pingstore.library import write_json_atomic
+
+from experiments.archive.exp080.code import recipe
+from experiments.archive.exp080.code.custom import evidence, inputs
+from libraries.atomic import write_json_atomic
 
 
 def analyse(identity: str, *, run_id: str | None = None) -> str:
@@ -65,11 +66,11 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--source", required=True, help="completed exp080 v4 compute run ID"
+        "--source",
+        default="exp080/live/compute",
+        help="completed exp080 v4 compute directory or provenance ID",
     )
-    parser.add_argument(
-        "--run-id", help="source-neutral identity reserved before dispatch"
-    )
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     analyse(args.source, run_id=args.run_id)
 

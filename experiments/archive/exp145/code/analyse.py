@@ -9,18 +9,27 @@ Sampled native conductances and voltages remain available in the source run.
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
+import os
+import shutil
 
 import numpy as np
-from experiments.exp145.code.custom.recording import read_recording
-from experiments.exp145.code.recipe import configuration
-from pingstore.library import source_run, stage_run, write_json_atomic
 from scipy.fft import irfft, next_fast_len, rfft
 from scipy.signal import lfilter
 from snnlab import analysis
+
+from experiments.archive.exp145.code.custom.recording import read_recording
+from experiments.archive.exp145.code.recipe import configuration
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def measure(spikes, cfg):
@@ -43,7 +52,7 @@ def measure(spikes, cfg):
 
 
 def analyse(args):
-    source = source_run(
+    source = selected_input(
         REPO / "experiments", args.source, experiment="exp145", stage="compute"
     )
     cfg = source.details["execution"]["configuration"]
@@ -66,15 +75,25 @@ def analyse(args):
     )
     if cfg != expected:
         raise ValueError("unsupported source recipe")
-    with stage_run(
-        REPO,
-        "exp145",
-        "analyse",
-        inputs={"compute": source},
-        configuration=cfg,
-        run_id=args.run_id,
-    ) as run:
-        recording = read_recording(source.unit("recording"), run.scratch / "reader")
+    target_dir = REPO / "experiments/archive" / "exp145" / "data/live"
+    stage_inputs = {"compute": source}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp145", "analyse", cfg, stage_inputs)
+        (result_dir / ".scratch").mkdir()
+        recording = read_recording(
+            source.unit("recording"), (result_dir / ".scratch") / "reader"
+        )
         summaries, traces, measured = {}, {}, {}
         start = round(cfg["burn_in_ms"] / cfg["dt_ms"])
         for population in ("E", "I"):
@@ -123,9 +142,9 @@ def analyse(args):
         current_summary, current_arrays = current_cancellation(recording.signals, cfg)
         traces.update(correlation_arrays)
         traces.update(current_arrays)
-        np.savez_compressed(run.export / "measurements.npz", **traces)
+        np.savez_compressed(result_dir / "measurements.npz", **traces)
         write_json_atomic(
-            run.export / "results.json",
+            result_dir / "results.json",
             dict(
                 populations=summaries,
                 burn_in_ms=cfg["burn_in_ms"],
@@ -136,13 +155,24 @@ def analyse(args):
                 correlation_estimator="Pearson counts in complete sliding windows; excludes constant cells",
             ),
         )
-    return run.run_id
+        shutil.rmtree(result_dir / ".scratch")
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.add_argument(
+        "--source",
+        default="exp145/live/compute",
+    )
+    parser.set_defaults(run_id=None)
     print(analyse(parser.parse_args()))
 
 

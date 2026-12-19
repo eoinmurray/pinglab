@@ -1,7 +1,7 @@
 """Generate paired recordings for frozen-network membrane interventions.
 
 Run compute.py --source TRAINING_RUN, optionally
-setting --images-per-digit, --batch-images and --run-id. Inputs are a validated
+setting --images-per-digit, --batch-images. Inputs are a validated
 training run and the official MNIST test split; the recipe resolves all scientific settings before execution.
 
 A custom batched loop reuses encodings and frozen weights across conditions.
@@ -16,15 +16,23 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+
 import numpy as np
 import torch
-from pingstore.library import file_sha256, load_json, source_run, stage_run
 from snnlab.sim import Performance, build, encode_images_poisson
 
-from experiments.exp134.code import recipe
-from experiments.exp134.code.custom.snapshots import snapshot_start
+from experiments.archive.exp134.code import recipe
+from experiments.archive.exp134.code.custom.snapshots import snapshot_start
+from experiments.recordings import (
+    describe_trial,
+    file_sha256,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 
 def training_input(source, cfg):
@@ -139,7 +147,7 @@ def compute(identity, *, run_id=None, images_per_digit=None, batch_images=None):
     cfg = recipe.configuration(
         images_per_digit=images_per_digit, batch_images=batch_images
     )
-    bank = source_run(
+    bank = selected_input(
         REPO / "experiments", identity, stage="compute", experiment="exp022"
     )
     weights, checkpoint = training_input(bank, cfg)
@@ -148,15 +156,13 @@ def compute(identity, *, run_id=None, images_per_digit=None, batch_images=None):
         images, images_per_digit=images_per_digit, batch_images=batch_images
     )
     torch.set_num_threads(cfg["torch_threads"])
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "compute",
-        inputs={"trained_network": bank},
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
-        run.details["execution"]["software"] = dict(
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"trained_network": bank}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "compute", cfg, stage_inputs)
+        trial_metadata["execution"]["software"] = dict(
             snnlab=version("snnlab"), torch=torch.__version__
         )
         encoded = {}
@@ -170,9 +176,9 @@ def compute(identity, *, run_id=None, images_per_digit=None, batch_images=None):
                 for b, seed in enumerate(cfg["seeds"])
             }
             # Encodings are generated once, then reused for every intervention.
-            unit = run.export / f"image{index:05d}"
+            unit = result_dir / f"image{index:05d}"
             unit.mkdir()
-        run.details["scientific_artifacts"] = {
+        trial_metadata["scientific_artifacts"] = {
             "snapshot_stages": {
                 f"{condition['condition_id']}-execution": ["start"]
                 for condition in cfg["conditions"]
@@ -182,11 +188,11 @@ def compute(identity, *, run_id=None, images_per_digit=None, batch_images=None):
         for condition_number, condition in enumerate(cfg["conditions"], start=1):
             name = condition["condition_id"]
             bundle, model, performance[name] = frozen_model(condition, weights, cfg)
-            bundle.write(run.export / f"{name}.bundle", visualise=False)
+            bundle.write(result_dir / f"{name}.bundle", visualise=False)
             # Parameter sweeps share one circuit topology.
             if name == "baseline":
-                bundle.visualise(run.export / "network.svg", view="circuit")
-            snapshot_start(model, bundle, run.export / f"{name}-execution", cfg)
+                bundle.visualise(result_dir / "network.svg", view="circuit")
+            snapshot_start(model, bundle, result_dir / f"{name}-execution", cfg)
             with torch.inference_mode():
                 for start in range(0, len(cfg["image_indices"]), cfg["batch_images"]):
                     indices = cfg["image_indices"][start : start + cfg["batch_images"]]
@@ -204,7 +210,7 @@ def compute(identity, *, run_id=None, images_per_digit=None, batch_images=None):
                             j * len(cfg["seeds"]), (j + 1) * len(cfg["seeds"])
                         )
                         np.savez_compressed(
-                            run.export / f"image{index:05d}" / f"{name}--spikes.npz",
+                            result_dir / f"image{index:05d}" / f"{name}--spikes.npz",
                             **{
                                 key: value[:, selection]
                                 for key, value in signals.items()
@@ -222,7 +228,7 @@ def compute(identity, *, run_id=None, images_per_digit=None, batch_images=None):
             del model, bundle
         if file_sha256(checkpoint) != cfg["checkpoint_sha256"]:
             raise ValueError("checkpoint changed")
-        run.details["execution"].update(
+        trial_metadata["execution"].update(
             encoding_sha256=hashes,
             performance=performance,
             observations=dict(
@@ -231,7 +237,14 @@ def compute(identity, *, run_id=None, images_per_digit=None, batch_images=None):
                 paired_across_both_sweeps=True,
             ),
         )
-        result = run.run_id
+        result = trial_metadata["run_id"]
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     print(result, flush=True)
     return result
 
@@ -239,7 +252,7 @@ def compute(identity, *, run_id=None, images_per_digit=None, batch_images=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     parser.add_argument("--images-per-digit", type=int)
     parser.add_argument("--batch-images", type=int)
     args = parser.parse_args()

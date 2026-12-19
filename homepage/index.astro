@@ -1,6 +1,7 @@
 ---
 import CatalogueLayout from './layouts/CatalogueLayout.astro';
 import ReportSection from './components/ReportSection.astro';
+import { archiveIds } from './archive';
 import type { Catalogue } from './catalogue';
 interface Props { catalogue: Catalogue; reportBase?: string }
 const { catalogue, reportBase } = Astro.props;
@@ -29,8 +30,11 @@ const reports = [...catalogue.reports].sort((a, b) => (b.date ?? '').localeCompa
     <slot name="intro"><p class="statement">{description}</p></slot>
   </header>
   <section id="reports" aria-labelledby="reports-heading">
-    <h2 id="reports-heading">Reports</h2>
-    <ReportSection reports={reports} reportBase={reportBase} />
+    <div class="catalogue-heading">
+      <h2 id="reports-heading">Reports</h2>
+      <a href="./archive.html">Archive</a>
+    </div>
+    <ReportSection reports={reports.filter(report => !archiveIds.has(report.id))} reportBase={reportBase} />
   </section>
   <slot name="footer" />
 </CatalogueLayout>
@@ -43,10 +47,4 @@ const reports = [...catalogue.reports].sort((a, b) => (b.date ?? '').localeCompa
   .byline span { text-wrap:balance; }
   .statement { margin:1.2rem 0 0; max-width:35em; line-height:1.55; text-wrap:pretty; }
   nav a { text-decoration-thickness:1px; }
-  h2 {
-    margin:clamp(1.75rem,5vw,2.4rem) 0 0;
-    padding-bottom:.5rem;
-    border-bottom:1px solid var(--ink);
-    font-size:1.35rem;
-  }
 </style>

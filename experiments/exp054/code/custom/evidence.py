@@ -8,9 +8,9 @@ this module does not start computation or select a scientific run.
 import math
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json, write_json_atomic
 
 from experiments.exp054.code import recipe
+from libraries.atomic import load_json, write_json_atomic
 
 
 def write(directory, document):
@@ -19,7 +19,7 @@ def write(directory, document):
     def pack(value):
         if isinstance(value, np.ndarray):
             if value.dtype.kind not in "biuf" or np.isinf(value).any():
-                raise PingstoreError("invalid exp054 numerical array")
+                raise ValueError("invalid exp054 numerical array")
             name = f"a{len(arrays):04d}"
             arrays[name] = value
             return {"__array__": name}
@@ -32,7 +32,7 @@ def write(directory, document):
         if isinstance(value, float) and math.isnan(value):
             return {"__float__": "nan"}
         if isinstance(value, float) and not math.isfinite(value):
-            raise PingstoreError("invalid exp054 scalar")
+            raise ValueError("invalid exp054 scalar")
         return value
 
     index = pack(document)
@@ -48,10 +48,10 @@ def read(directory):
             if isinstance(value, dict) and set(value) == {"__array__"}:
                 name = value["__array__"]
                 if name not in arrays:
-                    raise PingstoreError("missing exp054 array")
+                    raise ValueError("missing exp054 array")
                 a = arrays[name]
                 if a.dtype.kind not in "biuf" or np.isinf(a).any():
-                    raise PingstoreError("invalid exp054 numerical array")
+                    raise ValueError("invalid exp054 numerical array")
                 used.add(name)
                 return a
             if value == {"__float__": "nan"}:
@@ -61,12 +61,12 @@ def read(directory):
             if isinstance(value, list):
                 return [unpack(v) for v in value]
             if isinstance(value, float) and not math.isfinite(value):
-                raise PingstoreError("invalid exp054 scalar")
+                raise ValueError("invalid exp054 scalar")
             return value
 
         document = unpack(load_json(directory / "evidence.json"))
         if used != set(arrays.files):
-            raise PingstoreError("unreferenced exp054 arrays")
+            raise ValueError("unreferenced exp054 arrays")
     return document
 
 
@@ -82,7 +82,7 @@ def raster(path, cfg):
             fields -= {f"out_{field}" for field in ("trial", "t", "cell")}
             fields.add("recording_start_step")
         if len(archive.files) != len(fields) or set(archive.files) != fields:
-            raise PingstoreError("unexpected exp054 raster fields")
+            raise ValueError("unexpected exp054 raster fields")
         data = {key: archive[key] for key in fields}
     expected = {
         "dt": cfg["dt_ms"],
@@ -99,15 +99,15 @@ def raster(path, cfg):
             # Compare at the recording's precision: 0.1 is not exact in float32.
             value = np.asarray(value, dtype=a.dtype).item()
         if a.shape != () or a.dtype.kind not in "iuf" or a.item() != value:
-            raise PingstoreError("exp054 raster dimensions differ from recipe")
+            raise ValueError("exp054 raster dimensions differ from recipe")
     for prefix, width in (("e", cfg["n_e"]), ("i", cfg["n_i"]), ("out", None)):
         if compact and prefix == "out":
             continue
         trial, times, cells = (data[f"{prefix}_{k}"] for k in ("trial", "t", "cell"))
         if any(a.ndim != 1 or a.dtype.kind not in "iu" for a in (trial, times, cells)):
-            raise PingstoreError("exp054 sparse indices must be integer vectors")
+            raise ValueError("exp054 sparse indices must be integer vectors")
         if not (trial.shape == times.shape == cells.shape):
-            raise PingstoreError("exp054 sparse indices have unequal lengths")
+            raise ValueError("exp054 sparse indices have unequal lengths")
         if (
             np.any(trial != 0)
             or np.any(times < expected.get("recording_start_step", 0))
@@ -115,11 +115,11 @@ def raster(path, cfg):
             or np.any(cells < 0)
             or (width is not None and np.any(cells >= width))
         ):
-            raise PingstoreError("exp054 spike index outside recording")
+            raise ValueError("exp054 spike index outside recording")
         if len(
             set(zip(trial.tolist(), times.tolist(), cells.tolist(), strict=True))
         ) != len(times):
-            raise PingstoreError("duplicate exp054 spike index")
+            raise ValueError("duplicate exp054 spike index")
     return data
 
 
@@ -131,15 +131,15 @@ def compute_contract(source):
         "recipe": cfg,
         "jobs": recipe.jobs(cfg),
     }:
-        raise PingstoreError("incomplete exp054 probe inventory")
+        raise ValueError("incomplete exp054 probe inventory")
     expected = {item["id"] for item in recipe.jobs(cfg)}
     actual = {
         path.name.removeprefix("probe--").removesuffix("--rasters.npz")
-        for path in source.outputs.glob("probe--*--rasters.npz")
+        for path in source.export.glob("probe--*--rasters.npz")
     }
     if actual != expected:
-        raise PingstoreError("exp054 probe files differ from recipe")
+        raise ValueError("exp054 probe files differ from recipe")
     for item in recipe.jobs(cfg):
         if not source.file("probe", item["id"], "rasters.npz").is_file():
-            raise PingstoreError("unexpected exp054 probe payload")
+            raise ValueError("unexpected exp054 probe payload")
     return cfg

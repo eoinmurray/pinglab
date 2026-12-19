@@ -1,8 +1,7 @@
 # Modal dispatcher
 
-Run an experiment's compute stage on Modal, then check and collect its immutable
-Pingstore result. Run these commands from the repository root. Dispatch launches
-paid work; use only with authorization for the experiment, resources and inputs.
+Run an experiment's compute stage on Modal and collect it locally.
+Dispatch launches paid work and requires explicit authorisation.
 
 ## Commands
 
@@ -12,14 +11,14 @@ Authenticate once:
 uvx --from 'modal>=1.1,<2' modal setup
 ```
 
-Dispatch, then use the exact printed compute ID for collection:
+Dispatch, then use the exact printed job ID for collection:
 
 ```sh
 uv run --no-project --python 3.12 --with 'modal>=1.1,<2' \
   python -m libraries.modal_dispatcher dispatch --experiment exp141 --gpu H100
 
 uv run --no-project --python 3.12 --with 'modal>=1.1,<2' \
-  python -m libraries.modal_dispatcher check --run-id COMPUTE_ID --collect
+  python -m libraries.modal_dispatcher check --run-id JOB_ID --collect
 ```
 
 `dispatch --help` lists resource options. Defaults are one A10G, four CPUs,
@@ -35,41 +34,28 @@ Scientific configuration stays in the recipe; this tool adds no training knobs.
 compute entrypoint or recipe; others reject the request before dispatch.
 Check the experiment's help for its actual protocol names and supported arguments.
 
-## Source runs
+## Source directories
 
-For dependent experiments, declare each direct input as `--input ROLE=RUN_ID`
-and pass its run ID through the experiment's own CLI. Roles must exactly match
-those recorded by the experiment's `stage_run(inputs=...)` call:
+Declare each direct input with its experiment role and pass the same selection
+to the script. For example, with the required dataset available on the worker, use
 
 ```sh
 uv run --no-project --python 3.12 --with 'modal>=1.1,<2' \
   python -m libraries.modal_dispatcher dispatch --experiment exp134 \
   --gpu none --cpu 1 --timeout 21600 \
-  --input trained_network=exp022-r001-compute \
-  --input images=exp123-r068-compute \
-  -- --source exp022-r001-compute --image-source exp123-r068-compute
+  --input trained_network=exp022/archive/original-bank/compute \
+  -- --source exp022/archive/original-bank/compute
 ```
 
-Explicit inputs and their complete ancestry are validated, transferred using
-immutable run-ID volume paths, and restored before compute. Deleting inputs remains an explicit user decision; inspect dependant warnings before deletion. Use `--direct-inputs-only` for complete
-compact input exports whose parent payloads the experiment does not read; parent
-references remain recorded without transferring their payloads. Collection checks submitted identities, roles and execution metadata. Scientific consumers validate their own payloads. `--root PATH` selects a
-local Pingstore for both commands; the worker uses its isolated `experiments/expXXX/data/` directories.
-
-## Experiment contract and sources
-
-There is no experiment allowlist. The tool discovers
-`experiments/expXXX/code/compute.py`, checks its declared CLI flags without importing
-it, and supplies one reserved `--run-id`. The entrypoint must accept that option
-and complete that same Pingstore compute run. Arguments cannot override the
-reserved identity. Analysis and presentation remain independently invoked stages.
-An existing compute entrypoint is not a guarantee of Linux, CUDA, dependency or
-dataset compatibility: inspect the recipe and its input requirements first.
+The dispatcher transfers selected directories and their ancestors to an isolated
+worker. Use `--direct-inputs-only` only if no ancestor files are needed.
+`--root PATH` selects the local experiments directory. The worker runs the
+ordinary compute CLI. Check Linux compatibility and required datasets first.
 
 The image installs the submitted `uv.lock` and retains Git HEAD as its baseline.
 Current `experiments/`, `libraries/`, `pyproject.toml` and `uv.lock`, including local
 edits and deletions, replace that baseline on the worker. Local datasets,
-credentials and Pingstore are not uploaded wholesale; only explicit input runs
+credentials and scientific directories are not uploaded wholesale; only explicit input runs
 are transferred. Other data must be acquired by the experiment itself.
 
 HEAD normally must be fetchable from the public repository. An explicit
@@ -88,8 +74,8 @@ independently after acknowledged submission, following Modal's
 [asynchronous invocation durability](https://modal.com/docs/guide/function-invocation-methods#durability).
 The local process saves the receipt before spawning, then saves the acknowledged
 call ID. The receipt retains the exact command, environment, resources and input
-pins. Existing receipts and completed runs remain compatible with `check` after
-the move from experiment helpers.
+pins under `experiments/.jobs/JOB_ID/`. The job ID identifies a transfer.
+The experiment creates its own scientific identity.
 
 1. `pending`: the worker has not returned; checks use `get(timeout=0)`.
 2. `completed`: remote results are ready; `--collect` downloads and validates them.
@@ -98,11 +84,11 @@ the move from experiment helpers.
    exists. Investigate the saved app/dispatch rather than submitting again.
 
 Checks never load the training app, build images or restart work. Interrupted
-collection can be retried under the same reservation; concurrent collectors are
+collection can be retried under the same job ID; concurrent collectors are
 rejected. The worker commits validated results and a completion marker to the
 existing `pinglab-compute-results` volume before returning. Collection prefers
 that durable marker, including after call-result retention expires. Execution
-metadata is retained under `execution.modal` in the completed `run.json`.
+metadata is retained under `execution.modal` in the completed `details.json`.
 Remote errors propagate. There is no automatic retry or training resumption.
 
 The Mac needs connectivity for dispatch and collection, not throughout training.
@@ -114,7 +100,7 @@ while the Mac sleeps has no effect on remote execution.
 1. `__main__.py`: common dispatch/check CLI.
 2. `request.py`: experiment validation and frozen execution request.
 3. `app.py`: Modal image, detached submission and remote worker.
-4. `jobs.py`: durable reservations, receipts, status and collection.
+4. `jobs.py`: receipts, status and collection.
 5. `inputs.py`: validated source-run transfer and restoration.
 
 Run `uv run python -m pytest libraries/modal_dispatcher/tests -q` for local tests.

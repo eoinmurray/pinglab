@@ -7,9 +7,9 @@ from experiments.exp180.code.custom.context import component, resolve
 
 ROOT = Path(__file__).resolve().parents[5]
 import numpy as np
-from pingstore.library import write_json_atomic
 
 from experiments.exp180.code.custom.pool_size import recipe
+from libraries.atomic import write_json_atomic
 
 
 def summarize(counts, population_size, duration_ms):

@@ -15,13 +15,13 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT), str(ROOT / "libraries")]
 import numpy as np
 import torch
-from pingstore.library import file_sha256, source_run
 from scipy.signal import lfilter
 from sklearn.model_selection import train_test_split
 from snnlab import extensions, sim
 from torchvision.datasets import MNIST
 
 from experiments.exp022.code import recipe
+from experiments.recordings import file_sha256, selected_input
 
 
 def write_json(path, value):
@@ -703,7 +703,7 @@ def validate_source_configuration(conf, cfg):
 
 def source_bank(cfg, *, root=None):
     """Resolve a full bank or compact export and its original bank reference."""
-    bank = source_run(
+    bank = selected_input(
         (ROOT if root is None else root) / "experiments",
         cfg["source_run"],
         experiment="exp022",

@@ -1,14 +1,15 @@
 """Read the pinned exp141 diagnostic and its validation-selected weights.
 
 Validate the recorded recipe, sample and matrix inventory before replaying any
-network. The source is a validated Pingstore run; no exp141 code is imported.
+network. The source is a validated local experiment run; no exp141 code is imported.
 """
 
 import json
 
 import numpy as np
-from experiments.exp142.code.analyse import arrays
-from experiments.exp142.code.custom.network_artifacts import snapshot_parameters
+
+from experiments.archive.exp142.code.analyse import arrays
+from experiments.archive.exp142.code.custom.network_artifacts import snapshot_parameters
 
 
 def source_data(source, cfg):

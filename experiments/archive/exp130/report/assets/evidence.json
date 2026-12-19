@@ -1,0 +1,27 @@
+{
+  "schema": "pinglab.report-evidence/v1",
+  "kind": "experiment",
+  "experiment": "exp130",
+  "analysis_run": "exp130/archive/publication/analyse",
+  "compute_runs": {
+    "compute": "exp130/archive/publication/compute"
+  },
+  "fingerprints": {
+    "compute": "54348a2c34fccb957b2077b0c9712355ee34ffe8a90c0e54c7e3437ace0e9059",
+    "analyse": "caf5e08a15ea6765492882ca850607557f013709fb7fed1312d1e85c675c6343"
+  },
+  "original_analysis": "exp130-r025-analyse",
+  "original_inputs": {
+    "compute": "exp130-r024-compute"
+  },
+  "unavailable_ancestors": [
+    "exp130-r026-present"
+  ],
+  "images": [
+    "network.svg",
+    "spike-raster.png"
+  ],
+  "original_presentation": "exp130-r027-present",
+  "original_presentation_sha256": "2cacf92f9e93bda894d49126a3601a02a528778b4b7874e62ff7c1df46cc7152",
+  "figure_source": "archive/publication/figures"
+}

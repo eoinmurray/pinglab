@@ -7,8 +7,9 @@ report's pinned historical evidence.
 
 import numpy as np
 import torch
-from experiments.exp099.code import dataset, recipe
-from experiments.exp099.code.compute import build_model
+
+from experiments.archive.exp099.code import dataset, recipe
+from experiments.archive.exp099.code.compute import build_model
 
 
 def small_cfg():
@@ -88,7 +89,7 @@ def test_recording_contract():
 
 
 def test_pulse_schedule_and_epochs():
-    from experiments.exp099.code.analyse import measure
+    from experiments.archive.exp099.code.analyse import measure
 
     cfg = {**small_cfg(), "t_ms": recipe.DURATION_MS}
     e, i = dataset.source_rates(

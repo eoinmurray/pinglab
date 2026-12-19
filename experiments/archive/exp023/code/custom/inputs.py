@@ -7,14 +7,14 @@ this module does not start computation or select a scientific run.
 
 from pathlib import Path
 
-from experiments.exp023.code import recipe
-from pingstore.library import PingstoreError, SourceRun, source_run
+from experiments.archive.exp023.code import recipe
+from experiments.recordings import Recording, selected_input
 
 
 def source(
     repo: Path, identity: str, stage: str, *, reference: dict | None = None
-) -> SourceRun:
-    return source_run(
+) -> Recording:
+    return selected_input(
         repo / "experiments",
         identity,
         stage=stage,
@@ -23,18 +23,18 @@ def source(
     )
 
 
-def configuration(run: SourceRun) -> dict:
+def configuration(run: Recording) -> dict:
     cfg = run.details["execution"].get("configuration")
     if not isinstance(cfg, dict) or cfg.get("schema") not in (
         "exp023.recipe/v4",
         "exp023.recipe/v5",
     ):
-        raise PingstoreError("exp023 processing requires unified graph recipe v4 or v5")
+        raise ValueError("exp023 processing requires unified graph recipe v4 or v5")
     if cfg != recipe.configuration(
         smoke=cfg.get("profile") == "smoke",
         version=int(cfg["schema"].rsplit("v", 1)[1]),
     ):
-        raise PingstoreError("exp023 recipe differs from the explicit graph model")
+        raise ValueError("exp023 recipe differs from the explicit graph model")
     if run.details["inputs"]:
-        raise PingstoreError("exp023 initial compute must not have upstream inputs")
+        raise ValueError("exp023 initial compute must not have upstream inputs")
     return cfg

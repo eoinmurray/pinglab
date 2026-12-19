@@ -10,9 +10,9 @@ import torch
 REPO = Path(__file__).resolve().parents[5]
 
 import numpy as np
-from pingstore.library import write_json_atomic
 
 from experiments.exp180.code.custom.replay_jitter import inputs, recipe, simulation
+from libraries.atomic import write_json_atomic
 
 
 def _job_path(export, job):

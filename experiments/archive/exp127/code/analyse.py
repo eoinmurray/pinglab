@@ -8,14 +8,23 @@ or launching presentation.
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
+import os
+import shutil
 
 import numpy as np
-from experiments.exp127.code.recipe import SLUG
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
+
+from experiments.archive.exp127.code.recipe import SLUG
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 
 def measurements(spikes, labels, cfg):
@@ -90,7 +99,9 @@ def _measure_training_trace(*, source, cfg):
 
 
 def analyse(identity):
-    source = source_run(REPO / "experiments", identity, stage="compute", experiment=SLUG)
+    source = selected_input(
+        REPO / "experiments", identity, stage="compute", experiment=SLUG
+    )
     cfg = source.details["execution"]["configuration"]
     if cfg.get("schema") != "exp127.learning/v1":
         raise ValueError("unsupported recorded learning protocol")
@@ -152,18 +163,40 @@ def analyse(identity):
         "weight_change_l2": change,
         "training_trace": training_summary,
     }
-    with stage_run(
-        REPO, SLUG, "analyse", inputs={"compute": source}, configuration=cfg
-    ) as run:
-        write_json_atomic(run.export / "numbers.json", numbers)
-        run.details["execution"]["source_measurements"] = source.details["execution"][
-            "versions"
-        ]
-    print(run.run_id)
-    return run.run_id
+    target_dir = REPO / "experiments/archive" / SLUG / "data/live"
+    stage_inputs = {"compute": source}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(SLUG, "analyse", cfg, stage_inputs)
+        write_json_atomic(result_dir / "numbers.json", numbers)
+        trial_metadata["execution"]["source_measurements"] = source.details[
+            "execution"
+        ]["versions"]
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    print(trial_metadata["run_id"])
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
+    parser.add_argument(
+        "--source",
+        default="exp127/live/compute",
+    )
     analyse(parser.parse_args().source)

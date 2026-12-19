@@ -10,9 +10,9 @@ Run from the repository root. Only run compute with explicit authorisation.
 2. For the Figure 8 diagnostic, `uv run python experiments/exp022/code/compute.py --probe-student-zero` retains the bank and adds a CPU replay of the first validation zero at the selected no-penalty student checkpoint. This requires inference permission.
 3. `uv run python experiments/exp022/code/analyse.py` measures saved live evidence without simulation.
 4. `uv run python experiments/exp022/report/figures.py` renders the slides’ SVG, PDF and PNG figures from verified analysis. Pass `--archive NAME` to select a named snapshot. Review the text against the selected evidence after changing runs.
-5. `uv run python ~/demolab/demolab/tools/check_report.py experiments/exp022/report` checks the offline report.
+5. `uv run python .demolab/tools/check_report.py experiments/exp022/report` checks the offline report.
 
-Keep numbered inputs read-only. Exp180 still pins the original sources.
+Keep the named input archives read-only. Exp180 still pins the original sources.
 
 The default compute stage trains sequentially. Set `SNNLAB_DEVICE` and
 `PINGLAB_DATASET_CACHE` for the device and MNIST cache. For parallel training,

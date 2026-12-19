@@ -5,9 +5,8 @@ from statistics import fmean, stdev
 
 REPO = Path(__file__).resolve().parents[5]
 
-from pingstore.library import PingstoreError, load_json, write_json_atomic
-
 from experiments.exp180.code.custom.timestep import evidence, inputs
+from libraries.atomic import load_json, write_json_atomic
 
 MEASUREMENT = {
     "schema": "exp044.measurement/v2",
@@ -57,9 +56,7 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
         != [(c["cell_name"], c["dt_ms"]) for c in contract["cells"]]
         or retained.get("checkpoint_provenance") != checkpoints
     ):
-        raise PingstoreError(
-            "compute evidence disagrees with its pinned bank or recipe"
-        )
+        raise ValueError("compute evidence disagrees with its pinned bank or recipe")
     with inputs.execution(
         REPO,
         "analyse",

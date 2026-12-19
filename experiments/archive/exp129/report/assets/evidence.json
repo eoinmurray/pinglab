@@ -1,0 +1,5 @@
+{
+  "schema": "pinglab.report-evidence/v1",
+  "kind": "synthetic",
+  "description": "Illustrative teaching diagrams. No experimental measurements."
+}

@@ -1,25 +1,30 @@
 """Retain untrained-network native sparse rasters; never analyse or plot.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 import argparse
 import os
+import shutil
 import sys
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 
-from pingstore.library import operation_lock
-from pingstore.live import live_stage, workspace
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import numpy as np
 import torch
-from pingstore.library import PingstoreError, write_json_atomic
 from snnlab.lang import duration_steps
 from snnlab.sim import GraphExecutor, plan_graph, poisson_spikes
 
@@ -37,11 +42,11 @@ def simulate_probe(cfg, item, destination, device):
     parameters = model.parameter_map()
     values = recipe.initial_parameters(cfg, item)
     if set(parameters) != set(values):
-        raise PingstoreError("exp054 graph parameter roles differ from recipe")
+        raise ValueError("exp054 graph parameter roles differ from recipe")
     with torch.no_grad():
         for name, value in values.items():
             if parameters[name].shape != value.shape:
-                raise PingstoreError(f"exp054 graph matrix shape mismatch: {name}")
+                raise ValueError(f"exp054 graph matrix shape mismatch: {name}")
             parameters[name].copy_(value)
     model.to(device).eval()
     steps = duration_steps(cfg["sim_ms"], cfg["dt_ms"])
@@ -102,10 +107,22 @@ def compute():
             else "cpu"
         )
     )
+    target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
+    stage_inputs = {}
     with (
-        operation_lock(workspace(REPO / "experiments", recipe.SLUG).parent),
-        live_stage(REPO, recipe.SLUG, "compute", configuration=cfg) as run,
+        replacement(target_dir) as candidate,
     ):
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "compute", cfg, stage_inputs)
+        run = SimpleNamespace(
+            directory=result_dir,
+            export=result_dir,
+            scratch=result_dir / ".scratch",
+            details=trial_metadata,
+            run_id=trial_metadata["run_id"],
+        )
+        run.scratch.mkdir()
         run.details["execution"].update(
             environment={
                 "PINGLAB_SMOKE": "1" if cfg["profile"] == "smoke" else "0",
@@ -135,6 +152,14 @@ def compute():
             },
         )
         record_snapshot_policy(run)
+        shutil.rmtree(run.scratch, ignore_errors=False)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", run.details)
+        write_json_atomic(result_dir / "run.json", trial_summary(run.details))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     return run.run_id
 
 

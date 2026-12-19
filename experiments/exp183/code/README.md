@@ -10,7 +10,7 @@ uv run python -m pytest -q experiments/exp183/code/test.py
 uv run python experiments/exp183/report/figures.py
 ```
 
-The report reads `data/live/analyse/export/` and verifies both Pingstore stages.
+The report reads `data/live/analyse/` and checks both stage records.
 Keep the entire Git-ignored `data/live/` directory with the checkout.
 The stage records document an import of saved results. Their timestamps refer
 to the import. The compute export contains trial results, not full recordings.
@@ -23,7 +23,7 @@ The redraw needs neither a simulation nor scratch files.
 4. Figures 4 and 5 use `deck_inputs.npz` for receptive fields, input correlations
    and weighted spikes in 5 ms bins.
 5. Figures 7 and 8 use `moderate.csv`, `uniform_cells.csv` and `coupling.csv`.
-   The coupling lookup comes from `data/live/compute/export/uniform_trials.csv`.
+   The coupling lookup comes from `data/live/compute/uniform_trials.csv`.
    The tests compare the fixed-coupling slice and all 1,092 map means with the
    4,368 trial records.
 

@@ -3,18 +3,25 @@ Read selected analysis evidence; never compute new scientific measurements here.
 """
 
 import argparse
+import fcntl
 import json
 from contextlib import contextmanager
 from pathlib import Path
 
 import matplotlib as mpl
 import numpy as np
-from pingstore.library import operation_lock
-from pingstore.live import read_stage, verify, workspace
 
 mpl.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
+
+
+@contextmanager
+def operation_lock(directory):
+    with (directory / ".write.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        yield
+
 
 STYLE_DEFAULTS = {
     "axes.grid": False,
@@ -92,17 +99,25 @@ def save(fig, name):
 
 
 def render(archive=None):
-    slot = workspace(ROOT.parents[1], SLUG, archive)
+    import re
+
+    if archive is not None and (
+        not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", archive)
+        or re.fullmatch(r"run[0-9]+", archive)
+    ):
+        raise ValueError("invalid archive name")
+    slot = ROOT.parent / "data" / ("archive/" + archive if archive else "live")
     with operation_lock(slot.parent if not archive else slot.parent.parent):
-        fingerprints = verify(slot)
-        source = read_stage(slot, "analyse")
-        compute = read_stage(slot, "compute")
-        if source.details["inputs"]["compute"] != compute.reference or any(
-            run.details["experiment"] != SLUG for run in (source, compute)
+        fingerprints = json.loads((slot / "fingerprints.json").read_text())
+        analysis = json.loads((slot / "analyse/details.json").read_text())
+        compute = json.loads((slot / "compute/run.json").read_text())
+        if (
+            analysis["inputs"]["compute"]["run_id"] != compute["id"]
+            or compute["experiment"] != ROOT.parent.name
         ):
             raise ValueError("Analysis and compute provenance disagree")
         with style("slides"):
-            draw(source.export)
+            draw(slot / "analyse")
         ref = f"{SLUG}/" + (f"archive/{archive}" if archive else "live")
         manifest = dict(
             schema="pinglab.report-evidence/v1",

@@ -8,11 +8,17 @@ import ast
 import re
 from pathlib import Path
 
-from pingstore.core import REFERENCE_RE
-from pingstore.library import EXPERIMENT_RE, STAGE_ID_RE, operation_lock
+from experiments.recordings import experiment_dir
+from libraries.atomic import operation_lock
 
 from . import inputs as source_inputs
 from . import jobs
+
+EXPERIMENT_RE = re.compile(r"exp[0-9]{3}")
+STAGE_ID_RE = re.compile(r"exp[0-9]{3}-[a-zA-Z0-9_-]+-(compute|analyse)")
+REFERENCE_RE = re.compile(
+    r"exp[0-9]{3}/(live|archive/[a-z0-9][a-z0-9_-]*)/(compute|analyse)"
+)
 
 
 def execution_environment(gpu, cpu, smoke=False):
@@ -34,7 +40,9 @@ def execution_environment(gpu, cpu, smoke=False):
 def validate_request(repo, experiment, arguments, environment):
     if not isinstance(experiment, str) or not EXPERIMENT_RE.fullmatch(experiment):
         raise ValueError("experiment must be an expXXX identifier")
-    entrypoint = Path(repo) / "experiments" / experiment / "code" / "compute.py"
+    entrypoint = (
+        experiment_dir(Path(repo) / "experiments", experiment) / "code/compute.py"
+    )
     if not entrypoint.is_file():
         raise ValueError(f"missing experiment compute entrypoint: {entrypoint}")
     tree = ast.parse(entrypoint.read_text())
@@ -47,10 +55,6 @@ def validate_request(repo, experiment, arguments, environment):
         for arg in node.args
         if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
     }
-    if "--run-id" not in flags:
-        raise ValueError(
-            "compute entrypoint must accept the Pingstore --run-id contract"
-        )
     if not isinstance(arguments, list) or any(
         not isinstance(a, str) for a in arguments
     ):
@@ -107,10 +111,15 @@ def dispatch(
         timeout=timeout,
     )
     plan = {
-        "entrypoint": f"experiments/{experiment}/code/compute.py",
+        "entrypoint": (
+            experiment_dir(Path(repo) / "experiments", experiment) / "code/compute.py"
+        )
+        .relative_to(repo)
+        .as_posix(),
         "arguments": arguments,
         "environment": environment,
         "resources": options,
+        "selectors": inputs,
         "include_input_ancestry": not direct_inputs_only,
     }
     with operation_lock(root, exclusive=False):
@@ -128,7 +137,13 @@ def dispatch(
                 "arguments": arguments,
                 "environment": environment,
                 "input_refs": pins,
-                "input_runs": [source.reference for source in sources.values()],
+                "input_runs": [
+                    dict(
+                        source.reference,
+                        path=source.directory.relative_to(root.resolve()).as_posix(),
+                    )
+                    for source in sources.values()
+                ],
             },
             inputs=pins,
             plan=plan,

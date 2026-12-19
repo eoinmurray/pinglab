@@ -13,15 +13,18 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from pingstore.library import operation_lock
-from pingstore.live import live_stage, workspace
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import numpy as np
 import scipy
-from pingstore.library import write_json_atomic
 from snnlab import meanfield as mf
 
 from experiments.exp117.code import recipe
@@ -31,18 +34,22 @@ EXPORT_SCALE = np.array([0.001, 0.001, 1.0, 1.0])
 
 
 def compute():
+    target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
+    stage_inputs = {}
     with (
-        operation_lock(workspace(REPO / "experiments", recipe.SLUG).parent),
-        live_stage(
-            REPO, recipe.SLUG, "compute", configuration=recipe.configuration()
-        ) as run,
+        replacement(target_dir) as candidate,
     ):
-        cfg = recipe.validate(run.details["execution"]["configuration"])
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG, "compute", recipe.configuration(), stage_inputs
+        )
+        cfg = recipe.validate(trial_metadata["execution"]["configuration"])
         bundle = recipe.author_network(cfg)
-        bundle.write(run.export / "network.bundle", visualise=False)
-        bundle.visualise(run.export / "circuit.svg", view="circuit")
+        bundle.write(result_dir / "network.bundle", visualise=False)
+        bundle.visualise(result_dir / "circuit.svg", view="circuit")
         model = recipe.mean_field_model(cfg, bundle=bundle)
-        model.write(run.export / "mean-field-model.json")
+        model.write(result_dir / "mean-field-model.json")
         branch = continuation(model, cfg)
         hopf = refine_hopf(model, branch, cfg)
         ramps = criticality_ramps(model, hopf, cfg)
@@ -53,11 +60,11 @@ def compute():
                 sweep_hopf = hopf
             else:
                 swept = mf.substitute(model, {"I_to_E.tau": tau})
-                swept.write(run.export / f"tau-{tau:g}-model.json")
+                swept.write(result_dir / f"tau-{tau:g}-model.json")
                 sweep_hopf = refine_hopf(swept, continuation(swept, cfg), cfg)
             tau_sweep.append({"tau_GABA_ms": tau, "hopf": sweep_hopf})
         write_json_atomic(
-            run.export / "continuation.json",
+            result_dir / "continuation.json",
             {
                 "schema": "exp117.compute/v3",
                 "configuration": cfg,
@@ -66,15 +73,20 @@ def compute():
                 "tau_GABA_sweep": tau_sweep,
             },
         )
-        np.savez_compressed(run.export / "recording.npz", **ramps)
-        run.details["execution"]["backend"] = "snnlab.meanfield rate-conductance ODE"
-        run.details["execution"]["environment"] = {
+        np.savez_compressed(result_dir / "recording.npz", **ramps)
+        trial_metadata["execution"]["backend"] = "snnlab.meanfield rate-conductance ODE"
+        trial_metadata["execution"]["environment"] = {
             "python": platform.python_version(),
             "numpy": np.__version__,
             "scipy": scipy.__version__,
             "snnlab": version("snnlab"),
         }
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def continuation(model, configuration):

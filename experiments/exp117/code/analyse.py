@@ -1,42 +1,47 @@
 """Validate the exp117 Hopf crossing and sampled nonlinear criticality.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
 import sys
 from pathlib import Path
 
-from pingstore.library import operation_lock
-from pingstore.live import live_stage, read_stage, verify, workspace
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    read_recording,
+    trial_summary,
+)
+from libraries.atomic import load_json, operation_lock, replacement, write_json_atomic
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json, write_json_atomic
 
 from experiments.exp117.code import recipe
 
 
 def analyse():
-    slot = workspace(REPO / "experiments", recipe.SLUG)
+    slot = REPO / "experiments" / recipe.SLUG / "data/live"
     with operation_lock(slot.parent):
-        verify(slot)
-        compute = read_stage(slot, "compute")
+        compute = read_recording(slot / "compute")
         cfg = recipe.validate(
             compute.details["execution"]["configuration"], historical=True
         )
         if compute.details["inputs"]:
-            raise PingstoreError("exp117 compute must not have upstream inputs")
+            raise ValueError("exp117 compute must not have upstream inputs")
         raw = load_json(compute.export / "continuation.json")
         if raw.get("schema") != "exp117.compute/v3":
-            raise PingstoreError("unsupported exp117 compute payload")
+            raise ValueError("unsupported exp117 compute payload")
         if raw.get("configuration") != cfg:
-            raise PingstoreError("exp117 compute payload and recipe disagree")
+            raise ValueError("exp117 compute payload and recipe disagree")
         hopf = raw["hopf"]
         critical_real, critical_imag = hopf["critical_pair_per_ms"]
         threshold = cfg["numerical_protocol"]["complex_eigenvalue_threshold_per_ms"]
@@ -47,7 +52,7 @@ def analyse():
             "transverse_crossing": hopf["crossing_slope_per_ms_per_nA"] > 0,
         }
         if not all(checks.values()):
-            raise PingstoreError(f"exp117 Hopf criteria failed: {checks}")
+            raise ValueError(f"exp117 Hopf criteria failed: {checks}")
         ramp_cfg = cfg["numerical_protocol"]["criticality_ramp"]
         with np.load(compute.export / "recording.npz", allow_pickle=False) as recording:
             drives = np.asarray(recording["drives_nA"], dtype=float)
@@ -72,7 +77,7 @@ def analyse():
             or not np.isfinite(states_up).all()
             or not np.isfinite(states_down).all()
         ):
-            raise PingstoreError("invalid exp117 criticality recording")
+            raise ValueError("invalid exp117 criticality recording")
         amplitude_up = np.ptp(states_up[:, 0, :], axis=1)
         amplitude_down = np.ptp(states_down[:, 0, :], axis=1)
         branch_gap = float(np.max(np.abs(amplitude_up - amplitude_down)))
@@ -98,7 +103,7 @@ def analyse():
         )
         above = drives > hopf["I_ext_star_nA"] + 1e-9
         if np.count_nonzero(above) < 2:
-            raise PingstoreError("insufficient exp117 above-onset ramp points")
+            raise ValueError("insufficient exp117 above-onset ramp points")
         relative_drive = drives[above] - hopf["I_ext_star_nA"]
         amplitude_squared = amplitude_up[above] ** 2
         slope, intercept = np.polyfit(relative_drive, amplitude_squared, 1)
@@ -134,7 +139,7 @@ def analyse():
         expected_tau = cfg["mean_field_choices"]["tau_GABA_sweep_ms"]
         tau_rows = raw.get("tau_GABA_sweep", [])
         if [row.get("tau_GABA_ms") for row in tau_rows] != expected_tau:
-            raise PingstoreError("incomplete exp117 inhibitory-decay sweep")
+            raise ValueError("incomplete exp117 inhibitory-decay sweep")
         frequency_vs_tau = []
         for row in tau_rows:
             swept_hopf = row["hopf"]
@@ -146,7 +151,7 @@ def analyse():
                 "transverse_crossing": swept_hopf["crossing_slope_per_ms_per_nA"] > 0,
             }
             if not all(swept_checks.values()):
-                raise PingstoreError(
+                raise ValueError(
                     f"exp117 tau_GABA Hopf criteria failed: {swept_checks}"
                 )
             frequency_vs_tau.append(
@@ -214,12 +219,33 @@ def analyse():
             },
             "frequency_vs_tau_GABA": frequency_vs_tau,
         }
-        with live_stage(
-            REPO, recipe.SLUG, "analyse", compute=compute, configuration=cfg
-        ) as run:
-            write_json_atomic(run.export / "results.json", result)
-            write_json_atomic(run.export / "plot_coordinates.json", coordinates)
-    return run.run_id
+        target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
+        stage_inputs = {"compute": compute}
+        with replacement(target_dir) as candidate:
+            recording_input = stage_inputs["compute"]
+            recording_input.check_unchanged()
+            shutil.copytree(
+                recording_input.directory,
+                candidate / "compute",
+                copy_function=os.link
+                if recording_input.directory == target_dir / "compute"
+                else shutil.copy2,
+            )
+            result_dir = candidate / "analyse"
+            result_dir.mkdir(exist_ok=True)
+            trial_metadata = describe_trial(recipe.SLUG, "analyse", cfg, stage_inputs)
+            write_json_atomic(result_dir / "results.json", result)
+            write_json_atomic(result_dir / "plot_coordinates.json", coordinates)
+            if not any(result_dir.iterdir()):
+                raise ValueError("No results produced")
+            for input_record in stage_inputs.values():
+                input_record.check_unchanged()
+            write_json_atomic(result_dir / "details.json", trial_metadata)
+            write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+            write_json_atomic(
+                candidate / "fingerprints.json", metadata_hashes(candidate)
+            )
+    return trial_metadata["run_id"]
 
 
 def main():

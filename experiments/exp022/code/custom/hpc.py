@@ -16,18 +16,19 @@ REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 from hpc.slurm_submit import submit_pipeline
-from pingstore.library import PingstoreError, capture_code, load_json, write_json_atomic
 
 from experiments.exp022.code import compute as compute
 from experiments.exp022.code import recipe
+from libraries.atomic import load_json, write_json_atomic
+from libraries.hpc.provenance import capture_code
 
 
 def check_plan(plan):
     if plan.get("schema") != "exp022.hpc/v2" or plan.get("repo") != str(REPO):
-        raise PingstoreError("plan belongs to another schema or checkout")
+        raise ValueError("plan belongs to another schema or checkout")
     code = capture_code(REPO, REPO)
     if code.get("code_dirty") or code != plan["code"]:
-        raise PingstoreError("HPC execution requires the exact frozen plan source")
+        raise ValueError("HPC execution requires the exact frozen plan source")
     manifest_path = Path(plan["manifest"])
     manifest = compute._checked_bank_manifest(manifest_path)
     items = manifest["cells"]
@@ -36,22 +37,22 @@ def check_plan(plan):
         or plan.get("partitions") != [[cell["name"]] for cell in items]
         or manifest.get("campaign_id") != plan.get("campaign_id")
     ):
-        raise PingstoreError("HPC cell configuration or allocation changed")
+        raise ValueError("HPC cell configuration or allocation changed")
     if not (Path(plan["mnist_cache"]) / "MNIST").is_dir():
-        raise PingstoreError("persistent MNIST cache is missing")
+        raise ValueError("persistent MNIST cache is missing")
     if type(plan.get("concurrency")) is not int or plan["concurrency"] < 1:
-        raise PingstoreError("HPC concurrency must be a positive integer")
+        raise ValueError("HPC concurrency must be a positive integer")
     return manifest
 
 
 def prepare(args):
     if args.plan.exists():
-        raise PingstoreError("plan already exists; review it instead of overwriting")
+        raise ValueError("plan already exists; review it instead of overwriting")
     if args.root.exists():
-        raise PingstoreError("bank working root already exists")
+        raise ValueError("bank working root already exists")
     code = capture_code(REPO, REPO)
     if code.get("code_dirty"):
-        raise PingstoreError("commit execution code before preparing HPC work")
+        raise ValueError("commit execution code before preparing HPC work")
     args.root.mkdir(parents=True)
     command = [
         sys.executable,
@@ -148,7 +149,7 @@ def worker(args):
         try:
             cell_name = plan["partitions"][index][0]
         except (IndexError, TypeError) as exc:
-            raise PingstoreError(
+            raise ValueError(
                 "Slurm array index is outside the frozen allocation"
             ) from exc
         subprocess.run(
@@ -211,13 +212,7 @@ def main():
             "review": review,
             "worker": worker,
         }[args.action](args)
-    except (
-        KeyError,
-        OSError,
-        ValueError,
-        PingstoreError,
-        subprocess.CalledProcessError,
-    ) as exc:
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"exp022 HPC: {exc}\n")
 
 

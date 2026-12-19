@@ -10,12 +10,13 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import torch
-from experiments.exp146.code import recipe
-from experiments.exp146.code.analyse import compare_reference, validate_traces
-from experiments.exp146.code.custom import dynamics
-from experiments.exp146.code.custom.execution import execute
 from snnlab.extensions import NeuronContext, StateContext
 from snnlab.sim import GraphExecutor, NetworkSnapshot, plan_graph
+
+from experiments.archive.exp146.code import recipe
+from experiments.archive.exp146.code.analyse import compare_reference, validate_traces
+from experiments.archive.exp146.code.custom import dynamics
+from experiments.archive.exp146.code.custom.execution import execute
 
 
 def test_gate_first_step_and_no_reset():

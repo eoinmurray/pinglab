@@ -7,8 +7,6 @@ They do not launch the full 5,000-cell experiment or allocate scientific runs.
 import numpy as np
 import pytest
 import torch
-from experiments.exp145.code import dataset, recipe
-from experiments.exp145.code.compute import recording_signals
 from snnlab.sim import (
     DenseArrayBinding,
     NPZRecordingSink,
@@ -18,6 +16,11 @@ from snnlab.sim import (
     SnapshotSpec,
     simulate,
 )
+
+from experiments.archive.exp145.code import dataset, recipe
+from experiments.archive.exp145.code.compute import recording_signals
+from experiments.fixtures import plot_result
+from experiments.recordings import selected_input
 
 
 def test_recipe_and_area_conversion():
@@ -93,7 +96,7 @@ def test_native_conductance_recording(tmp_path):
         retain_runtime_state=False,
     )
     recording = RecordingData.read(tmp_path / "recording").select_batch(0)
-    from experiments.exp145.code.custom.recording import read_recording
+    from experiments.archive.exp145.code.custom.recording import read_recording
 
     compact = read_recording(tmp_path / "recording", tmp_path / "reader")
     assert compact.signals["E.spikes"].dtype == np.bool_
@@ -110,19 +113,12 @@ def test_native_conductance_recording(tmp_path):
 def test_stage_pipeline_in_isolated_store(tmp_path, monkeypatch):
     """Exercise real stage finalization and explicit ancestry on tiny populations."""
     from argparse import Namespace
-    from pathlib import Path
-    from shutil import copyfile
 
-    from experiments.exp145.code import analyse, compute, present
-    from pingstore import core
+    from experiments.archive.exp145.code import analyse, compute
+    from experiments.archive.exp145.code.custom import plots as present
+    from libraries import atomic as core
 
     cfg = recipe.configuration(n_e=4, n_i=2, n_external=4)
-    report = tmp_path / "experiments" / "exp145" / "report" / "report.mdx"
-    report.parent.mkdir(parents=True)
-    copyfile(Path(__file__).parent.parent / "report" / "report.mdx", report)
-    monkeypatch.setattr(
-        core, "capture_code", lambda *args: dict(git_commit="fixture", dirty=False)
-    )
     for module in (compute, analyse, present):
         monkeypatch.setattr(module, "REPO", tmp_path)
     monkeypatch.setattr(recipe, "configuration", lambda **kwargs: cfg)
@@ -131,15 +127,13 @@ def test_stage_pipeline_in_isolated_store(tmp_path, monkeypatch):
     )
     analysis_id = analyse.analyse(Namespace(source=compute_id, run_id=None))
     present_id = present.present(Namespace(source=analysis_id, run_id=None))
-    output = core.source_run(
-        tmp_path / "experiments", present_id, experiment="exp145", stage="present"
-    )
+    output = plot_result(present_id)
     assert output.file("onset.png").is_file()
     assert output.file("ai-diagnostics.png").is_file()
     # New geometry must retain every executed projection and its math annotation.
     import xml.etree.ElementTree as ET
 
-    computed = core.source_run(
+    computed = selected_input(
         tmp_path / "experiments", compute_id, experiment="exp145", stage="compute"
     )
     graph = core.load_json(computed.file("simulation", "start", "snapshot.json"))[
@@ -153,18 +147,19 @@ def test_stage_pipeline_in_isolated_store(tmp_path, monkeypatch):
         if element.tag.endswith("}svg")
     }
     assert expected <= labels
-    refreshed_id = present.redraw_networks(present_id)
-    refreshed = core.source_run(tmp_path / "experiments", refreshed_id, stage="present")
-    assert refreshed.details["inputs"]["figure_source"] == output.reference
-    assert refreshed.details["inputs"]["analyse"] == output.details["inputs"]["analyse"]
-    for name in ("onset.png", "ai-diagnostics.png", "numbers.json"):
-        assert refreshed.file(name).read_bytes() == output.file(name).read_bytes()
-    output.check_unchanged()
+    before = {
+        name: output.file(name).read_bytes()
+        for name in ("onset.png", "ai-diagnostics.png", "numbers.json")
+    }
+    refreshed = plot_result(present.present(Namespace(source=analysis_id, run_id=None)))
+    assert refreshed.details["inputs"] == output.details["inputs"]
+    for name in ("onset.png", "ai-diagnostics.png"):
+        assert refreshed.file(name).read_bytes() == before[name]
     assert output.details["inputs"]["compute"]["run_id"] == compute_id
 
 
 def test_pair_covariance_matches_direct_lagged_pairs():
-    from experiments.exp145.code.analyse import pair_covariance
+    from experiments.archive.exp145.code.analyse import pair_covariance
 
     rng = np.random.default_rng(7)
     a = rng.normal(size=(40, 4))
@@ -191,7 +186,7 @@ def test_pair_covariance_matches_direct_lagged_pairs():
 
 def test_sliding_correlations_match_direct_window_sums():
     """Check overlap, window endpoints and exclusion of constant-count cells."""
-    from experiments.exp145.code.analyse import pair_correlations
+    from experiments.archive.exp145.code.analyse import pair_correlations
 
     cfg = recipe.configuration(n_e=3, n_i=2, n_external=4)
     cfg["analysis"]["correlation_bins_ms"] = [0.2, 0.4, 0.6]
@@ -231,7 +226,7 @@ def test_sliding_correlations_match_direct_window_sums():
 
 
 def test_current_reconstruction_and_exact_cancellation():
-    from experiments.exp145.code.analyse import (
+    from experiments.archive.exp145.code.analyse import (
         current_cancellation,
         reconstruct_currents,
     )
@@ -265,8 +260,9 @@ def test_current_reconstruction_and_exact_cancellation():
 
 
 def test_population_scaling_independent_and_shared_activity():
-    from experiments.exp145.code.analyse import population_scaling
     from scipy.linalg import hadamard
+
+    from experiments.archive.exp145.code.analyse import population_scaling
 
     cfg = recipe.configuration(n_e=32, n_i=8, n_external=16)
     # Repeating the same train in every cell produces a plateau Q(K)=1.

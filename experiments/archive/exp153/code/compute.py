@@ -2,7 +2,7 @@
 
 All 143 grid trajectories share initial history and closure settings; each
 input difference has its own uncoupled calibration. Each invocation creates an
-immutable Pingstore run; analysis and presentation are invoked separately.
+immutable stage; analysis and presentation are invoked separately.
 """
 
 import argparse
@@ -11,16 +11,27 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+import shutil
+from types import SimpleNamespace
+
 import numpy as np
-from experiments.exp153.code import recipe
-from experiments.exp153.code.custom.initialization import capture_start
 from hpc.concurrent_compute import run_active_workers
-from pingstore.library import file_sha256, source_run, stage_run, write_json_atomic
 from snnlab import lang
 from snnlab import meanfield as mf
 from snnlab.sim import Performance, build
+
+from experiments.archive.exp153.code import recipe
+from experiments.archive.exp153.code.custom.initialization import capture_start
+from experiments.recordings import (
+    describe_trial,
+    file_sha256,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def ancestry(repo, identity, *, reference=None):
@@ -28,7 +39,7 @@ def ancestry(repo, identity, *, reference=None):
     found, visiting = {}, set()
 
     def visit(name, pin):
-        if not name.startswith(recipe.SLUG + "-"):
+        if not name.startswith((recipe.SLUG + "-", recipe.SLUG + "/")):
             raise ValueError("stage ancestry must stay within this experiment")
         if name in visiting:
             raise ValueError("cyclic source lineage")
@@ -36,7 +47,7 @@ def ancestry(repo, identity, *, reference=None):
             if pin is not None and found[name].reference != pin:
                 raise ValueError("conflicting source pins")
             return
-        item = source_run(
+        item = selected_input(
             repo / "experiments", name, experiment=recipe.SLUG, reference=pin
         )
         visiting.add(name)
@@ -88,7 +99,7 @@ def run_conditions(directory, item, worker_index, cfg):
     import torch
 
     torch.set_num_threads(1)
-    export = directory / "export"
+    export = directory
     bundle = lang.load_bundle(export / "network.bundle")
     for condition in item["conditions"]:
         model = recipe.build_model(
@@ -108,7 +119,7 @@ def run_conditions(directory, item, worker_index, cfg):
 
 
 def condition_inventory(directory, item, worker_index):
-    export = directory / "export"
+    export = directory
     return {
         f"{condition['label']}-{kind}.json": file_sha256(
             export / f"{condition['label']}-{kind}.json"
@@ -170,14 +181,22 @@ def compute(
         cross_delay_ms=cross_delay_ms,
         cross_tau_ms=cross_tau_ms,
     )
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "compute",
-        inputs={},
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "compute", cfg, stage_inputs)
+        run = SimpleNamespace(
+            directory=result_dir,
+            export=result_dir,
+            scratch=result_dir / ".scratch",
+            details=trial_metadata,
+            run_id=trial_metadata["run_id"],
+        )
+        run.scratch.mkdir()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        (result_dir / ".writer.lock").touch()
         bundle.write(run.export / "network.bundle", visualise=False)
         bundle.visualise(run.export / "circuit.svg", view="circuit")
         capture_start(bundle, initialized, cfg, run.export / recipe.SNAPSHOT)
@@ -213,6 +232,15 @@ def compute(
                 arguments=(cfg,),
                 inventory=condition_inventory,
             )
+        (result_dir / ".writer.lock").unlink()
+        shutil.rmtree(run.scratch)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", run.details)
+        write_json_atomic(result_dir / "run.json", trial_summary(run.details))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     return run.run_id
 
 
@@ -221,7 +249,7 @@ if __name__ == "__main__":
     parser.add_argument("--difference-hz", type=float, default=-4.0)
     parser.add_argument("--coupling-us", type=float, default=0.09)
     parser.add_argument("--parallel", type=int, default=1)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     parser.add_argument("--onset-only", action="store_true")
     parser.add_argument("--tau-rate-e-ms", type=float, default=5.0)
     parser.add_argument("--tau-rate-i-ms", type=float, default=5.0)

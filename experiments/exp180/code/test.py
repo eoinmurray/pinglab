@@ -4,9 +4,9 @@ import re
 
 import numpy as np
 import pytest
-from pingstore.library import PingstoreError
 
 from experiments.exp180.code import analyse, compute, recipe
+from experiments.recordings import metadata_hashes, read_recording
 
 
 def test_coordinate_archive_preserves_spikes_and_undefined_values(tmp_path):
@@ -21,12 +21,12 @@ def test_coordinate_archive_preserves_spikes_and_undefined_values(tmp_path):
 def test_coordinate_archive_rejects_unreferenced_arrays(tmp_path):
     analyse.save_coordinates(tmp_path, {"scalar": 1})
     np.savez(tmp_path / "arrays.npz", unreferenced=np.ones(2))
-    with pytest.raises(PingstoreError, match="Unreferenced"):
+    with pytest.raises(ValueError, match="Unreferenced"):
         analyse.load_coordinates(tmp_path)
 
 
 def test_coordinate_archive_rejects_infinity(tmp_path):
-    with pytest.raises(PingstoreError, match="numerical arrays"):
+    with pytest.raises(ValueError, match="numerical arrays"):
         analyse.save_coordinates(tmp_path, {"values": np.array([np.inf])})
 
 
@@ -34,7 +34,7 @@ def test_deck_contains_only_five_grids():
     root = analyse.REPO
     report = (root / "experiments/exp180/slides/index.html").read_text()
     slides = re.findall(r'<figure class="central-figure".*?</figure>', report, re.S)
-    assert report.count('<section class="slide ') == 6
+    assert report.count('<section class="slide ') == 7
     assert report.count("<figcaption") == 5
     assert all('<figcaption class="visually-hidden">' in slide for slide in slides)
     assert len(slides) == 5
@@ -103,7 +103,7 @@ def test_unknown_task_and_missing_input_fail_closed(tmp_path):
 
     with pytest.raises(ValueError):
         recipe.affected(["unknown"])
-    with working_set(tmp_path, {}), pytest.raises(PingstoreError, match="Undeclared"):
+    with working_set(tmp_path, {}), pytest.raises(ValueError, match="Undeclared"):
         resolve(tmp_path, "exp025-r015-compute")
 
 
@@ -135,32 +135,34 @@ def test_report_science(report_evidence):
 def test_numbered_archive_is_rejected_before_rendering():
     from experiments.exp180.slides import figures
 
-    with pytest.raises(PingstoreError, match="invalid archive name"):
+    with pytest.raises(ValueError, match="invalid archive name"):
         figures.render("run017")
 
 
 @pytest.fixture(scope="module")
 def report_evidence():
     """Use the report's selected workspace without reimporting its parents."""
-    from pingstore.library import operation_lock
-    from pingstore.live import read_stage, verify, workspace
-
     from experiments.exp180.slides import figures
+    from libraries.atomic import operation_lock
 
     manifest = figures.load_json(figures.ROOT / "assets/evidence.json")
     match = re.fullmatch(
         r"exp180/(?:live|archive/([a-z0-9_-]+))/analyse", manifest["analysis_run"]
     )
     assert match
-    slot = workspace(analyse.REPO / "experiments", "exp180", match.group(1))
+    slot = (
+        analyse.REPO
+        / "experiments/exp180/data"
+        / ("archive/" + match.group(1) if match.group(1) else "live")
+    )
     prefix = manifest["analysis_run"].rsplit("/", 1)[0]
     assert manifest["compute_runs"] == {"compute": f"{prefix}/compute"}
     if not slot.is_dir():
         pytest.skip("Pinned local scientific evidence is unavailable")
     with operation_lock(slot.parent):
-        assert verify(slot) == manifest["fingerprints"]
-        analysis = read_stage(slot, "analyse")
-        data, sources = figures.read_evidence(analysis, read_stage(slot, "compute"))
+        assert metadata_hashes(slot) == manifest["fingerprints"]
+        analysis = read_recording(slot / "analyse")
+        data, sources = figures.read_evidence(analysis.directory, slot / "compute")
         assert sources == manifest["scientific_sources"]
         return data, figures.load_json(analysis.file("numbers.json"))
 
@@ -831,14 +833,12 @@ def _check_panel_cell_geometry(axis, number, i):
 
 
 def test_task_transaction_reuse_and_rollback(tmp_path, monkeypatch):
-    """Use disposable scientific payloads and Pingstore's real atomic exchanges."""
-    from pingstore.live import read_stage, verify
+    """Use disposable scientific payloads and atomic directory exchanges."""
 
     from experiments.exp180.code import dataset
     from experiments.exp180.code.custom.context import component
 
     root = tmp_path.resolve()
-    monkeypatch.setattr("pingstore.live.capture_code", lambda repo: {})
     slot = root / "experiments" / "exp180" / "data" / "live"
     slot.parent.mkdir(parents=True)
     for module in (compute, analyse):
@@ -863,7 +863,7 @@ def test_task_transaction_reuse_and_rollback(tmp_path, monkeypatch):
     compute.compute(list(recipe.TASKS))
 
     def manifest():
-        return compute.load_json(read_stage(slot, "compute").file("tasks.json"))
+        return compute.load_json(read_recording(slot / "compute").file("tasks.json"))
 
     before = manifest()
     calls.clear()
@@ -876,29 +876,23 @@ def test_task_transaction_reuse_and_rollback(tmp_path, monkeypatch):
     assert after["participation"]["needs"]["frequency"] == [
         after["frequency"]["parts"][0]["record"]["id"]
     ]
-    fingerprints = verify(slot)
+    fingerprints = metadata_hashes(slot)
 
     def reject(*args):
-        raise PingstoreError("Failed candidate")
+        raise ValueError("Failed candidate")
 
     monkeypatch.setattr(analyse, "measure", reject)
-    with pytest.raises(PingstoreError, match="Failed candidate"):
+    with pytest.raises(ValueError, match="Failed candidate"):
         compute.compute(["artificial"])
-    assert verify(slot) == fingerprints
+    assert metadata_hashes(slot) == fingerprints
     assert manifest() == after
 
 
-def test_source_verification_rejects_changed_pin(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
+def test_source_selection_requires_exact_input(tmp_path, monkeypatch):
     from experiments.exp180.code import dataset
 
-    monkeypatch.setattr(
-        dataset,
-        "source_run",
-        lambda *a, **kw: SimpleNamespace(directory=tmp_path.resolve()),
-    )
-    with pytest.raises(PingstoreError, match="Scientific source changed"):
+    monkeypatch.setattr(dataset, "ROOT", tmp_path)
+    with pytest.raises(ValueError, match="Missing input"):
         dataset.sources()
 
 
@@ -910,10 +904,12 @@ def test_no_intermediate_imports():
     for p in root.rglob("*.py"):
         for node in ast.walk(ast.parse(p.read_text())):
             if isinstance(node, ast.ImportFrom):
-                assert not re.match(r"experiments\.exp(?!180)\d+", node.module or ""), p
+                assert not re.match(
+                    r"experiments\.(?:archive\.)?exp(?!180)\d+", node.module or ""
+                ), p
             elif isinstance(node, ast.Import):
                 assert not any(
-                    re.match(r"experiments\.exp(?!180)\d+", alias.name)
+                    re.match(r"experiments\.(?:archive\.)?exp(?!180)\d+", alias.name)
                     for alias in node.names
                 ), p
 
@@ -945,16 +941,15 @@ def test_adapter_contracts():
 @pytest.mark.regression
 def test_live_operational_lineage():
     """Only sources may be opened outside exp180 after the import."""
-    from pingstore.library import load_json, operation_lock
-    from pingstore.live import read_stage
+    from libraries.atomic import load_json, operation_lock
 
     slot = compute.SLOT
     if not slot.exists():
         pytest.skip("No local recordings")
     with operation_lock(slot.parent):
-        stage = read_stage(slot, "compute")
+        stage = read_recording(slot / "compute")
         assert set(stage.record["depends_on"]) == set(recipe.FINGERPRINTS)
-        assert read_stage(slot, "analyse").record["depends_on"] == [stage.run_id]
+        assert read_recording(slot / "analyse").record["depends_on"] == [stage.run_id]
         entries = load_json(stage.file("tasks.json"))
         assert set(entries) == set(recipe.TASKS)
         for name, task in recipe.TASKS.items():

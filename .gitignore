@@ -43,11 +43,10 @@ runs/
 # Scientific run payloads and shared dataset caches.
 /experiments/exp*/data/
 /experiments/archive/exp*/data/
-/experiments/index.json
 /experiments/.write.lock
 /.datasets/
 /.storage-history/
-.pingstore/
+/experiments/.jobs/
 .r2/
 # CLI scratch if the default artifact root is ever hit (normally writes to temp/)
 libraries/artifacts/
@@ -74,9 +73,6 @@ canvas-output/**/*.mp4
 /.publication/
 /.publication-previous/
 /astro-publication-*/
-
-# Local run-number allocation history, independent of scientific data deletion.
-/experiments/.allocations.json
 
 # Static report publisher build state.
 /.publishing.lock

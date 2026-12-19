@@ -2,25 +2,34 @@
 
 Run analyse.py --source COMPUTE_ID to validate input clocks, source controls and
 continuous refinement. Export per-population errors and classification summaries
-in a separate Pingstore analysis run, using the source's recorded configuration."""
+in a separate experiment analysis run, using the source's recorded configuration."""
 
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
+import os
+import shutil
 
 import numpy as np
-from experiments.exp142.code.custom.inputs import event_digest
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
+
+from experiments.archive.exp142.code.custom.inputs import event_digest
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 
 def analyse(identity, *, run_id=None):
-    from experiments.exp142.code.custom.source import source_recording
+    from experiments.archive.exp142.code.custom.source import source_recording
 
-    source = source_run(
+    source = selected_input(
         REPO / "experiments", identity, experiment="exp142", stage="compute"
     )
     # Interpret the evidence from its recorded recipe, including older retained runs.
@@ -44,7 +53,7 @@ def analyse(identity, *, run_id=None):
         raise ValueError("incomplete input replay audit")
     checks = load_json(source.file("checks.json"))
     trained_pin = source.details["inputs"]["trained"]
-    trained = source_run(
+    trained = selected_input(
         REPO / "experiments",
         trained_pin["run_id"],
         experiment="exp141",
@@ -121,22 +130,34 @@ def analyse(identity, *, run_id=None):
         add_model(
             plots, plot_arrays, mode, cfg, ni, models[mode], recordings, measurements
         )
-    with stage_run(
-        REPO,
-        "exp142",
-        "analyse",
-        inputs={"compute": source},
-        configuration={
-            "guard_ms": cfg["guard_ms"],
-            "reference": "continuous",
-            "schema": "exp142.measurement/v4",
-            "output_clock": "native graph timestep equals case timestep; CT includes output roots",
-            "pairing": "ordinal, equal nonzero counts; silent neurons ineligible",
-        },
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / "exp142" / "data/live"
+    stage_inputs = {"compute": source}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            "exp142",
+            "analyse",
+            {
+                "guard_ms": cfg["guard_ms"],
+                "reference": "continuous",
+                "schema": "exp142.measurement/v4",
+                "output_clock": "native graph timestep equals case timestep; CT includes output roots",
+                "pairing": "ordinal, equal nonzero counts; silent neurons ineligible",
+            },
+            stage_inputs,
+        )
         write_json_atomic(
-            run.export / "numbers.json",
+            result_dir / "numbers.json",
             dict(
                 configuration=cfg,
                 input=audit,
@@ -146,18 +167,25 @@ def analyse(identity, *, run_id=None):
                 plots=plots,
             ),
         )
-        np.savez_compressed(run.export / "comparison.npz", **traces)
-        np.savez_compressed(run.export / "plot-comparison.npz", **plot_arrays)
+        np.savez_compressed(result_dir / "comparison.npz", **traces)
+        np.savez_compressed(result_dir / "plot-comparison.npz", **plot_arrays)
         np.savez_compressed(
-            run.export / "input.npz", **arrays(source.file("input.npz"))
+            result_dir / "input.npz", **arrays(source.file("input.npz"))
         )
         for mode in cfg["models"]:
-            (run.export / f"{mode}-circuit.svg").write_bytes(
+            (result_dir / f"{mode}-circuit.svg").write_bytes(
                 source.file(
                     f"{mode}-{cfg['cases'][0]['id']}", "circuit.svg"
                 ).read_bytes()
             )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def arrays(path):
@@ -377,7 +405,7 @@ def check_anchor(recording, original, cfg, ni):
 
 def output_clock(source, mode, case, cfg):
     """Read the actual native graph clock; all COBA-LIF populations share it."""
-    from pingstore.library import load_json
+    from libraries.atomic import load_json
 
     if case.startswith("continuous"):
         diagnostics = source.details["execution"]["cases"][f"{mode}-{case}"]
@@ -478,7 +506,10 @@ def add_model(summary, destination, mode, cfg, ni, models, recordings, measureme
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.add_argument(
+        "--source",
+        default="exp142/live/compute",
+    )
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     analyse(args.source, run_id=args.run_id)

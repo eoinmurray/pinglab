@@ -7,14 +7,14 @@ this module does not start computation or select a scientific run.
 
 from pathlib import Path
 
-from experiments.exp081.code import recipe
-from pingstore.library import PingstoreError, SourceRun, source_run
+from experiments.archive.exp081.code import recipe
+from experiments.recordings import Recording, selected_input
 
 
 def source(
     repo: Path, identity: str, stage: str, *, reference: dict | None = None
-) -> SourceRun:
-    return source_run(
+) -> Recording:
+    return selected_input(
         repo / "experiments",
         identity,
         stage=stage,
@@ -23,8 +23,8 @@ def source(
     )
 
 
-def configuration(run: SourceRun) -> dict:
+def configuration(run: Recording) -> dict:
     cfg = run.details["execution"].get("configuration")
     if not isinstance(cfg, dict) or cfg.get("schema") != "exp081.recipe/v1":
-        raise PingstoreError("exp081 requires a retained scientific recipe")
+        raise ValueError("exp081 requires a retained scientific recipe")
     return cfg

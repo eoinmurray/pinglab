@@ -1,12 +1,10 @@
 """Focused unit tests for the standalone EXP080 empirical runner.
 
-Run with `uv run pytest experiments/exp080/code/test.py`. Fixtures use temporary stores;
+Run with `uv run pytest experiments/archive/exp080/code/test.py`. Fixtures use temporary stores;
 bounded native checks validate numerical behavior without production runs.
 """
 
 from __future__ import annotations
-
-from pingstore.core import run_root
 
 import os
 import subprocess
@@ -15,24 +13,26 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from experiments.exp080 import code as exp080
-from experiments.exp080.code import analyse, present, recipe
-from experiments.exp080.code import analyse as measurements
-from experiments.exp080.code import compute as compute
-from experiments.exp080.code.custom import inputs
-from pingstore import core
-from pingstore.library import (
-    PingstoreError,
-    canonical_export_file,
-    discover_runs,
-    file_sha256,
-    load_json,
-)
-from pingstore.tests.fixtures import (
+
+from experiments.archive.exp080 import code as exp080
+from experiments.archive.exp080.code import analyse, recipe
+from experiments.archive.exp080.code import analyse as measurements
+from experiments.archive.exp080.code import compute as compute
+from experiments.archive.exp080.code.custom import inputs
+from experiments.archive.exp080.code.custom import plots as present
+from experiments.fixtures import (
     payload_digest,
+    plot_result,
     read_details,
     write_fixture_json,
 )
+from experiments.recordings import (
+    canonical_export_file,
+    file_sha256,
+    metadata_hashes,
+)
+from libraries import atomic as core
+from libraries.atomic import load_json
 
 
 def test_registered_simulator_validations_pass() -> None:
@@ -113,12 +113,12 @@ def dataset_record(count, prefix):
 def repo(tmp_path, monkeypatch):
     for module in (compute, analyse, present):
         monkeypatch.setattr(module, "REPO", tmp_path)
-    monkeypatch.setattr(
-        core, "capture_code", lambda *a: {"git_commit": "fixture", "dirty": False}
-    )
     monkeypatch.setenv("PINGLAB_SMOKE", "1")
     monkeypatch.setenv("EXP080_DEVICE", "cpu")
     calls = []
+    monkeypatch.setattr(
+        recipe, "probe_single_spike", lambda time: 2.0 if time == 20 else 1.0
+    )
     monkeypatch.setattr(
         compute,
         "load_mnist_training",
@@ -140,7 +140,9 @@ def repo(tmp_path, monkeypatch):
 
     def train(images, labels, seed, output, cfg, *, state_cache):
         calls.append(seed)
-        assert not list((tmp_path / "experiments/exp080/data").glob("exp080-*-compute"))
+        assert not list(
+            (tmp_path / "experiments/archive/exp080/data").glob("exp080-*-compute")
+        )
         directory = output / "models" / f"seed-{seed}"
         directory.mkdir(parents=True)
         state_cache[seed] = {"fixture": seed}
@@ -188,7 +190,10 @@ def repo(tmp_path, monkeypatch):
 def resign(directory):
     record = load_json(directory / "details.json")
     record["payload_digest"] = payload_digest(directory)
-    write_fixture_json(directory / "details.json", record)
+    core.write_json_atomic(directory / "details.json", record)
+    core.write_json_atomic(
+        directory.parent / "fingerprints.json", metadata_hashes(directory.parent)
+    )
 
 
 def forbidden(*a, **k):
@@ -202,7 +207,7 @@ def test_stages_are_isolated_and_replay_only_explicit_evidence(repo, monkeypatch
     source = inputs.source(root, compute_id, "compute")
     before = source.reference
     assert source.details["inputs"] == {}
-    assert discover_runs(root / "experiments") == []
+    assert not list((root / "experiments").glob("archive/exp*/data/run[0-9]*"))
     for name in ("compute", "direct_features", "train_seed", "evaluate"):
         monkeypatch.setattr(compute, name, forbidden)
     monkeypatch.setattr(recipe, "validate_simulator", forbidden)
@@ -214,27 +219,27 @@ def test_stages_are_isolated_and_replay_only_explicit_evidence(repo, monkeypatch
     assert result["decision"]["r_train_hz"] == 0.5
     assert result["decision"]["rows"][2]["per_seed_accuracy"] == [0.6, 0.6, 0.6]
     assert not list(analysis.export.rglob("*.pt"))
-    assert discover_runs(root / "experiments") == []
+    assert not list((root / "experiments").glob("archive/exp*/data/run[0-9]*"))
     monkeypatch.setattr(measurements, "analyze", forbidden)
     monkeypatch.setattr(analyse, "analyse", forbidden)
     present_id = present.present(analysis_id)
-    output = inputs.source(root, present_id, "present")
+    output = plot_result(present_id)
     assert output.details["inputs"] == {
         "analysis": analysis.reference,
         "compute": source.reference,
     }
-    assert load_json(output.presentation / "numbers.json") == result
-    assert {p.name for p in output.presentation.iterdir()} >= {
+    assert load_json(output.directory / "numbers.json") == result
+    assert {p.name for p in output.directory.iterdir()} >= {
         "numbers.json",
         "decision.json",
         "feature_images.svg",
         "psychometric.svg",
         "training_history.svg",
     }
-    assert all(p.is_file() for p in output.presentation.iterdir())
+    assert all(p.is_file() for p in output.directory.iterdir())
     assert not (root / ".artifacts").exists()
     assert inputs.source(root, compute_id, "compute").reference == before
-    assert [r["id"] for r in discover_runs(root / "experiments")] == [present_id]
+    assert not list((root / "experiments").glob("archive/exp*/data/run[0-9]*"))
 
 
 @pytest.mark.parametrize("stage", ["compute", "analyse", "present"])
@@ -250,8 +255,8 @@ def test_failure_remains_hidden_and_preserves_prior_runs(repo, monkeypatch, stag
     if stage == "present":
         source_id = analyse.analyse(source_id)
     existing = {
-        p.name: file_sha256(p / "details.json")
-        for p in (root / "experiments/exp080/data").glob("exp080-*")
+        p.parent.name: file_sha256(p)
+        for p in (root / "experiments/archive/exp080/data").glob("live/*/details.json")
     }
     module, function = {
         "compute": (compute, "train_seed"),
@@ -265,10 +270,10 @@ def test_failure_remains_hidden_and_preserves_prior_runs(repo, monkeypatch, stag
         else:
             getattr({"analyse": analyse, "present": present}[stage], stage)(source_id)
     assert {
-        p.name: file_sha256(p / "details.json")
-        for p in (root / "experiments/exp080/data").glob("exp080-*")
+        p.parent.name: file_sha256(p)
+        for p in (root / "experiments/archive/exp080/data").glob("live/*/details.json")
     } == existing
-    assert len(list((root / "experiments/exp080/data").glob(f".exp080-*-{stage}.tmp"))) == 1
+    assert not list((root / "experiments/archive/exp080/data").glob(".stage-*"))
 
 
 @pytest.mark.parametrize(
@@ -296,12 +301,12 @@ def test_invalid_sources_fail_closed(repo, change):
         if change == "manifest":
             record["inputs"] = {"unexpected": source.reference}
         elif change == "schema":
-            record["schema"] = "pingstore.run/v2"
+            record["schema"] = "pinglab.run/v2"
         elif change == "stage":
             record["stage"] = "analyse"
         else:
             record["execution"]["configuration"]["test_count"] = 51
-        write_fixture_json(source.directory / "details.json", record)
+        core.write_json_atomic(source.directory / "details.json", record)
     else:
         document = load_json(source.export / "evidence.json")
         if change == "checkpoint":
@@ -323,12 +328,12 @@ def test_invalid_sources_fail_closed(repo, change):
             document["evaluation"]["arrays_sha256"] = file_sha256(path)
         write_fixture_json(source.export / "evidence.json", document)
         resign(source.directory)
-    with pytest.raises((PingstoreError, OSError)):
+    with pytest.raises((ValueError, OSError)):
         analyse.analyse(identity)
-    assert not list((root / "experiments/exp080/data").glob("exp080-*-analyse"))
+    assert not list((root / "experiments/archive/exp080/data").glob("exp080-*-analyse"))
 
 
-def test_presentation_allows_transitive_metadata_amendment_during_execution(
+def test_presentation_rejects_transitive_metadata_amendment_during_execution(
     repo, monkeypatch
 ):
     root, _ = repo
@@ -341,26 +346,16 @@ def test_presentation_allows_transitive_metadata_amendment_during_execution(
         original(*args)
         record = load_json(source.directory / "details.json")
         record["execution"]["command"] = ["changed"]
-        write_fixture_json(source.directory / "details.json", record)
+        core.write_json_atomic(source.directory / "details.json", record)
 
     monkeypatch.setattr(present, "plot_training", mutate)
-    presentation_id = present.present(analysis_id)
-    assert (run_root(root / "experiments", presentation_id)).is_dir()
+    with pytest.raises(ValueError):
+        present.present(analysis_id)
 
 
-def test_reservations_are_source_neutral_atomic_and_not_reusable(repo):
-    root, _ = repo
-    identity = core.reserve_stage(
-        root / "experiments", "exp080", "compute", origin="slurm"
-    )
-    assert identity == "exp080-r001-compute"
-    assert not (run_root(root / "experiments", identity)).exists()
-    assert compute.compute(run_id=identity) == identity
-    source = inputs.source(root, identity, "compute")
-    assert source.details["origin"] == "slurm"
-    assert not list((root / "experiments/exp080/data").glob(".*.tmp"))
-    with pytest.raises(PingstoreError, match="unused reserved"):
-        compute.compute(run_id=identity)
+def test_live_rejects_reserved_ids(repo):
+    with pytest.raises(ValueError, match="assign their own"):
+        compute.compute(run_id="exp080-r001-compute")
 
 
 @pytest.mark.parametrize("memory_only", [False, True])
@@ -410,31 +405,34 @@ def test_cpu_checkpoint_keeps_selected_epoch_weights(
 
 def test_atomic_rename_only_exposes_a_valid_complete_run(repo, monkeypatch):
     root, _ = repo
-    rename = os.rename
+    rename = Path.rename
     seen = []
 
     def checked_rename(source, destination):
-        if Path(destination).name.startswith("exp080-"):
+        if Path(destination).name == "live":
+            source = Path(source) / "compute"
             record = read_details(source)
             assert record["stage"] == "compute"
             assert not Path(destination).exists()
-            assert (Path(source) / "export/evidence.json").is_file()
+            assert (Path(source) / "evidence.json").is_file()
             seen.append(record["run_id"])
-        return rename(source, destination)
+        return rename(
+            source.parent if Path(destination).name == "live" else source, destination
+        )
 
-    monkeypatch.setattr(core.os, "rename", checked_rename)
+    monkeypatch.setattr(Path, "rename", checked_rename)
     identity = compute.compute()
     assert seen == [identity]
-    assert (run_root(root / "experiments", identity)).is_dir()
+    assert (root / "experiments/archive/exp080/data/live/compute").is_dir()
 
 
 def test_importing_package_has_no_execution_or_plotting_side_effects(tmp_path):
-    root = Path(__file__).resolve().parents[3]
+    root = Path(__file__).resolve().parents[4]
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import sys; from experiments.exp080 import code as exp080; "
+            "import sys; from experiments.archive.exp080 import code as exp080; "
             "assert 'torch' not in sys.modules; assert 'matplotlib.pyplot' not in sys.modules",
         ],
         cwd=tmp_path,
@@ -484,13 +482,13 @@ def test_historical_illustration_is_carried_without_simulation(repo, monkeypatch
     record = load_json(source.directory / "details.json")
     record["execution"]["operation"] = "historical-import"
     record["historical_import"] = {"producer": {"campaign_id": "fixture"}}
-    write_fixture_json(source.directory / "details.json", record)
+    core.write_json_atomic(source.directory / "details.json", record)
     resign(source.directory)
     monkeypatch.setattr(compute, "direct_features", forbidden)
     monkeypatch.setattr(present, "plot_feature_images", forbidden)
     analysis_id = analyse.analyse(identity)
     presentation_id = present.present(analysis_id)
-    presentation = inputs.source(root, presentation_id, "present")
+    presentation = plot_result(presentation_id)
     assert (presentation.export / "feature_images.png").read_bytes() == original
     assert (
         presentation.details["retained_figures"]["feature_images.png"]["regenerated"]

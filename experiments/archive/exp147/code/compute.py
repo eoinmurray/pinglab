@@ -1,6 +1,6 @@
 """Run the proposal's 200 ms Task 2 protocol for one HCO on CPU.
 
-Run compute.py [--run-id RESERVED_ID] from the repository root. A new Pingstore
+Run compute.py from the repository root. A new experiment
 run retains native network evidence, complete float64 state/conductance traces,
 and execution metrics. No batch benchmark or downstream stage is launched.
 """
@@ -10,34 +10,46 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+
 
 import numpy as np
 import torch
-from experiments.exp147.code import recipe
-from experiments.exp147.code.custom.execution import execute
-from pingstore.library import stage_run, write_json_atomic
+
+from experiments.archive.exp147.code import recipe
+from experiments.archive.exp147.code.custom.execution import execute
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def compute(*, run_id=None):
     cfg = recipe.configuration()
     torch.set_num_threads(cfg["torch_threads"])
     bundle = recipe.author_network(cfg)
-    with stage_run(REPO, "exp147", "compute", configuration=cfg, run_id=run_id) as run:
-        run.details["scientific_artifacts"] = dict(
+    target_dir = REPO / "experiments/archive" / "exp147" / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp147", "compute", cfg, stage_inputs)
+        trial_metadata["scientific_artifacts"] = dict(
             snapshot_stages={"simulation": ["start"]}
         )
-        run.details["execution"].update(
+        trial_metadata["execution"].update(
             snnlab_version=version("snnlab"), device=cfg["device"], dtype=cfg["dtype"]
         )
-        bundle.write(run.export / "simulation" / "network.bundle", visualise=False)
-        bundle.visualise(run.export / "circuit.svg", view="circuit")
+        bundle.write(result_dir / "simulation" / "network.bundle", visualise=False)
+        bundle.visualise(result_dir / "circuit.svg", view="circuit")
         result, elapsed = execute(
             bundle,
             recipe.clock(cfg),
             cfg,
-            snapshot_path=run.export / "simulation" / "start",
+            snapshot_path=result_dir / "simulation" / "start",
         )
         arrays = {
             name: values[:, 0].copy()
@@ -46,19 +58,24 @@ def compute(*, run_id=None):
         steps = round(cfg["duration_ms"] / cfg["dt_ms"])
         arrays["input_time_ms"] = np.arange(steps) * cfg["dt_ms"]
         arrays["time_ms"] = (np.arange(steps) + 1) * cfg["dt_ms"]
-        np.savez_compressed(run.export / "traces.npz", **arrays)
-        result.write_metrics(run.export / "metrics.json")
+        np.savez_compressed(result_dir / "traces.npz", **arrays)
+        result.write_metrics(result_dir / "metrics.json")
         write_json_atomic(
-            run.export / "timing.json",
+            result_dir / "timing.json",
             dict(
                 execution_seconds=elapsed,
                 scope="Single HCO GraphExecutor call; excludes build, snapshot and export",
             ),
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     compute(**vars(parser.parse_args()))

@@ -1,11 +1,13 @@
 # Ruff configuration for pinglab.
-# Python includes Pingstore and experiment runners; the SNN library is external.
+# Python includes the compute adapters and experiment scripts; the SNN library is external.
 
 target-version = "py310"
 line-length = 88
 
 extend-exclude = [
-    "experiments/archive",
+    "experiments/exp*/data",
+    "experiments/archive/exp*/data",
+    ".storage-history",
     ".venv",
     "artifacts",
     "temp",

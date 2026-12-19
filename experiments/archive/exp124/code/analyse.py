@@ -1,7 +1,7 @@
 """Validate paired SHD measurements and extract the executed model settings.
 
-Run `uv run python experiments/exp124/code/analyse.py --source <compute-run-id>`
-against an explicit, validated Pingstore compute run. Split inventories, matched
+Run `uv run python experiments/archive/exp124/code/analyse.py --source <compute-run-id>`
+against an explicit, validated experiment compute run. Split inventories, matched
 initialization, finite learned weights and unchanged feedback are checked before
 interpreting native epoch measurements and one held-out diagnostic response.
 
@@ -16,13 +16,23 @@ import argparse
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+import os
+import shutil
+
 import numpy as np
-from experiments.exp124.code import recipe
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
 from snnlab.analysis import spike_autocorrelogram
 from snnlab.sim import NetworkSnapshot, TrainingHistory
+
+from experiments.archive.exp124.code import recipe
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 
 def parameters(source, model, stage):
@@ -282,7 +292,7 @@ def measurements(source):
 
 
 def analyse(identity):
-    source = source_run(
+    source = selected_input(
         REPO / "experiments",
         identity,
         stage="compute",
@@ -290,22 +300,47 @@ def analyse(identity):
     )
     results, sample = measurements(source), raster_measurements(source)
     execution = source.details["execution"]
-    with stage_run(
-        REPO,
-        source.details["experiment"],
-        "analyse",
-        inputs={"compute": source},
-        configuration=execution["configuration"],
-    ) as run:
-        write_json_atomic(run.export / "results.json", results)
-        write_json_atomic(run.export / "raster_measurements.json", sample)
-        run.details["execution"]["source_measurements"] = {
+    target_dir = (
+        REPO / "experiments/archive" / source.details["experiment"] / "data/live"
+    )
+    stage_inputs = {"compute": source}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            source.details["experiment"],
+            "analyse",
+            execution["configuration"],
+            stage_inputs,
+        )
+        write_json_atomic(result_dir / "results.json", results)
+        write_json_atomic(result_dir / "raster_measurements.json", sample)
+        trial_metadata["execution"]["source_measurements"] = {
             "models": execution["models"]
         }
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
+    parser.add_argument(
+        "--source",
+        default="exp124/live/compute",
+    )
     analyse(parser.parse_args().source)

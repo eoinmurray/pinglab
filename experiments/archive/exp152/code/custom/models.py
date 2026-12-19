@@ -9,8 +9,9 @@ import math
 import time
 
 import numpy as np
-from experiments.exp152.code.custom.snapshot import capture_start
-from experiments.exp152.code.recipe import SIDES, author_network, configuration
+
+from experiments.archive.exp152.code.custom.snapshot import capture_start
+from experiments.archive.exp152.code.recipe import SIDES, author_network, configuration
 
 
 class SpikeWindowInbox:

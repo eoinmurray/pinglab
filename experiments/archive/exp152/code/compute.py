@@ -1,4 +1,4 @@
-"""Acquire the report’s three-node ROS joint-control diagnostics into immutable Pingstore.
+"""Acquire the report’s three-node ROS joint-control diagnostics into immutable experiment.
 
 Flexor, extensor and plant run as three independent ROS processes on separate
 CPUs in the experiment image. Every node retains its own 1 ms spike-window
@@ -17,12 +17,17 @@ import time
 import traceback
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 import contextlib
 
-from experiments.exp152.code.recipe import SIDES, configuration
-from pingstore.library import stage_run, write_json_atomic
+from experiments.archive.exp152.code.recipe import SIDES, configuration
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 NODES = ("flexor", "extensor", "plant")
 TOPICS = tuple(
@@ -88,7 +93,7 @@ def _launch_ros_nodes(*, args, output, children, logs):
                     str(args.cpu_allocation[name]),
                     sys.executable,
                     "-m",
-                    "experiments.exp152.code.custom.node_" + name,
+                    "experiments.archive.exp152.code.custom.node_" + name,
                 ],
                 cwd=REPO,
                 env={
@@ -227,19 +232,29 @@ def run_ros(args):
 
 def compute(*, run_id=None, **overrides):
     cfg = configuration(**overrides)
-    with stage_run(REPO, "exp152", "compute", run_id=run_id, configuration=cfg) as run:
-        args = argparse.Namespace(**cfg, output_dir=run.export)
+    target_dir = REPO / "experiments/archive" / "exp152" / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp152", "compute", cfg, stage_inputs)
+        args = argparse.Namespace(**cfg, output_dir=result_dir)
         error = run_ros(args)
         # Completed acquisition may contain a failed behaviour/timing verdict.
         # Preserve it for independent analysis instead of losing the diagnostics.
-        run.details["execution"]["acquisition_error"] = error
+        trial_metadata["execution"]["acquisition_error"] = error
         snapshots = {}
-        for path in run.export.rglob("snapshot.json"):
-            snapshots[path.parent.parent.relative_to(run.export).as_posix()] = ["start"]
-        run.details.setdefault("scientific_artifacts", {})["snapshot_stages"] = (
+        for path in result_dir.rglob("snapshot.json"):
+            snapshots[path.parent.parent.relative_to(result_dir).as_posix()] = ["start"]
+        trial_metadata.setdefault("scientific_artifacts", {})["snapshot_stages"] = (
             snapshots
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main(argv=None):
@@ -256,7 +271,7 @@ def main(argv=None):
         default=defaults["compile_mode"],
         help="Use the report's compiled SNNLab execution (default)",
     )
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     print(compute(**vars(parser.parse_args(argv))), flush=True)
 
 

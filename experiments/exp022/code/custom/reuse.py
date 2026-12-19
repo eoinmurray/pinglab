@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from pingstore.library import load_json, write_json_atomic
+from libraries.atomic import load_json, write_json_atomic
 
 
 def _project_new_cell(trained: Path, target: Path) -> dict:

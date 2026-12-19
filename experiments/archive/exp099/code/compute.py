@@ -1,7 +1,7 @@
 """Execute the private-afferent protocol with SNNSIM's delayed graph executor.
 
 Invoke this stage independently through its CLI; it records configuration,
-provenance and scientific outputs in Pingstore. Importing the module does not
+provenance and scientific outputs in experiment. Importing the module does not
 launch computation or another stage.
 """
 
@@ -12,14 +12,21 @@ import sys
 from pathlib import Path
 from time import perf_counter
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+
 import numpy as np
 import torch
-from experiments.exp099.code import dataset, recipe
-from experiments.exp099.code.custom.network_artifacts import model_execution
-from pingstore.library import stage_run
 from snnlab.sim import Performance, build  # noqa: TID251
+
+from experiments.archive.exp099.code import dataset, recipe
+from experiments.archive.exp099.code.custom.network_artifacts import model_execution
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def build_model(cfg, execution=None):
@@ -91,34 +98,44 @@ def simulate(cfg, *, artifacts, chunk_steps=1000, execution=None):
 
 def compute(*, run_id=None):
     cfg = recipe.configuration()
-    with stage_run(
-        REPO, recipe.SLUG, "compute", run_id=run_id, configuration=cfg
-    ) as run:
-        run.details["scientific_artifacts"] = {
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "compute", cfg, stage_inputs)
+        trial_metadata["scientific_artifacts"] = {
             "snapshot_stages": {"simulation": ["start"]}
         }
         bundle = recipe.author_network(cfg)
-        bundle.visualise(run.export / "network.svg", view="circuit")
+        bundle.visualise(result_dir / "network.svg", view="circuit")
         simulation_start = perf_counter()
         bundle, recording, weights = simulate(
-            cfg, artifacts=run.export / "simulation", execution=run.details["execution"]
+            cfg,
+            artifacts=result_dir / "simulation",
+            execution=trial_metadata["execution"],
         )
         simulation_seconds = perf_counter() - simulation_start
-        run.details["execution"]["simulation_seconds"] = simulation_seconds
+        trial_metadata["execution"]["simulation_seconds"] = simulation_seconds
         print(f"Simulation wall time: {simulation_seconds:.3f} s", flush=True)
-        bundle.write(run.export / "network.bundle", visualise=False)
-        np.savez_compressed(run.export / "recording.npz", **recording)
-        np.savez_compressed(run.export / "weights.npz", **weights)
-        run.details["execution"]["executor"] = "snnsim.GraphExecutor"
-        run.details["execution"]["parameter_binding"] = (
+        bundle.write(result_dir / "network.bundle", visualise=False)
+        np.savez_compressed(result_dir / "recording.npz", **recording)
+        np.savez_compressed(result_dir / "weights.npz", **weights)
+        trial_metadata["execution"]["executor"] = "snnsim.GraphExecutor"
+        trial_metadata["execution"]["parameter_binding"] = (
             "weights.npz contains all actual execution matrices; diagonal external projections replace zero placeholders in network.bundle"
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--run-id")
+    p.set_defaults(run_id=None)
     a = p.parse_args()
     compute(run_id=a.run_id)
 

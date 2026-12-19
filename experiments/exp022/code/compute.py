@@ -1,7 +1,7 @@
 """Run the independent compute stage for exp022.
 
 Invoke this CLI from the repository root. The experiment-local implementation
-owns argument validation, explicit source pins and Pingstore stage completion.
+owns argument validation, explicit source pins and experiment stage completion.
 """
 
 from __future__ import annotations
@@ -34,14 +34,6 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
-from pingstore.library import (
-    PingstoreError,
-    SourceRun,
-    file_sha256,
-    operation_lock,
-    write_json_atomic,
-)
-from pingstore.live import live_stage, workspace
 from snnlab.analysis import (
     active_fraction,
     firing_rate,
@@ -70,6 +62,15 @@ from experiments.exp022.code.custom.network_artifacts import (
     model_execution,
     record_snapshot_policy,
 )
+from experiments.recordings import (
+    Recording,
+    describe_trial,
+    file_sha256,
+    metadata_hashes,
+    read_recording,
+    trial_summary,
+)
+from libraries.atomic import operation_lock, replacement, write_json_atomic
 
 SCHEMA = "pinglab.exp022.bank"
 SCHEMA_VERSION = 2
@@ -1119,18 +1120,18 @@ def _writable_compute_root(directory: Path) -> None:
     if resolved in {runs, REPO.resolve()} or (
         runs in resolved.parents and len(resolved.relative_to(runs).parts) < 3
     ):
-        raise PingstoreError("compute output must be a dedicated working directory")
+        raise ValueError("compute output must be a dedicated working directory")
     if runs in resolved.parents:
         parts = resolved.relative_to(runs).parts
         if parts[1] != "data":
-            raise PingstoreError("compute output cannot modify experiment source")
+            raise ValueError("compute output cannot modify experiment source")
         identity = parts[2]
         if not (
             parts[0] == recipe.SLUG
             and identity.startswith(".stage-")
             and parts[3:6] == ("candidate", "compute", "export")
         ):
-            raise PingstoreError("compute cannot modify a completed Pingstore run")
+            raise ValueError("compute cannot modify a completed stage")
 
 
 def generate_snapshots(bank: Path, output: Path) -> None:
@@ -1142,7 +1143,7 @@ def generate_snapshots(bank: Path, output: Path) -> None:
         if path.is_dir() and (path / "config.json").is_file()
     }
     if actual != expected:
-        raise PingstoreError(
+        raise ValueError(
             "diagnostics require the current 102-cell bank with the exact-refractory timestep grid; "
             "preserve historical diagnostics until the replacement bank is available"
         )
@@ -1153,7 +1154,7 @@ def generate_snapshots(bank: Path, output: Path) -> None:
         checkpoint = resolve_checkpoint(trained, recipe.RESULT_CHECKPOINT_ROLE)
         destination = output / cell["name"]
         if destination.exists():
-            raise PingstoreError(f"probe output already exists: {destination}")
+            raise ValueError(f"probe output already exists: {destination}")
 
         training = json.loads((trained / "config.json").read_text())
         request = recipe.diagnostic_request(training, cell)
@@ -1184,14 +1185,14 @@ def promote_cells(export: Path) -> None:
     for source in sorted(cells.iterdir()):
         target = export / source.name
         if target.exists():
-            raise PingstoreError(f"cell export already exists: {target}")
+            raise ValueError(f"cell export already exists: {target}")
         source.rename(target)
     cells.rmdir()
 
 
 def _copy_native_bank_units(*, bank, destination, expected, inventory):
     """Retain the native training units associated with selected cells."""
-    from pingstore.library import file_sha256
+    from experiments.recordings import file_sha256
 
     for unit in sorted(bank.iterdir()):
         if not unit.is_dir() or unit.name in expected:
@@ -1200,7 +1201,7 @@ def _copy_native_bank_units(*, bank, destination, expected, inventory):
             continue
         for path in sorted(unit.iterdir()):
             if not path.is_file() or path.is_symlink():
-                raise PingstoreError(f"invalid native bank artifact: {path}")
+                raise ValueError(f"invalid native bank artifact: {path}")
             relative = path.relative_to(bank)
             target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1216,7 +1217,7 @@ def _copy_native_bank_units(*, bank, destination, expected, inventory):
 
 def copy_bank(bank: Path, destination: Path) -> list[dict]:
     """Copy scientific evidence without restamping configs or checkpoint roles."""
-    from pingstore.library import file_sha256
+    from experiments.recordings import file_sha256
 
     actual = {
         path.name
@@ -1226,7 +1227,7 @@ def copy_bank(bank: Path, destination: Path) -> list[dict]:
     try:
         cells = recipe.cells_for_names(actual)
     except ValueError as exc:
-        raise PingstoreError(str(exc)) from exc
+        raise ValueError(str(exc)) from exc
     expected = {cell["name"] for cell in cells}
     inventory = []
     for name in sorted(expected):
@@ -1238,12 +1239,12 @@ def copy_bank(bank: Path, destination: Path) -> list[dict]:
             "weights_final.pth",
         ):
             if not (cell / required).is_file():
-                raise PingstoreError(f"missing scientific payload: {cell / required}")
+                raise ValueError(f"missing scientific payload: {cell / required}")
         for role in ("best_validation", "final_epoch"):
             resolve_checkpoint(cell, role)
         for path in sorted(cell.rglob("*")):
             if path.is_symlink() or not (path.is_file() or path.is_dir()):
-                raise PingstoreError(f"unsupported bank entry: {path}")
+                raise ValueError(f"unsupported bank entry: {path}")
             if not path.is_file():
                 continue
             if path.name == "attempt.json":
@@ -1254,7 +1255,7 @@ def copy_bank(bank: Path, destination: Path) -> list[dict]:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target)
             if file_sha256(target) != digest:
-                raise PingstoreError(f"import checksum mismatch: {relative}")
+                raise ValueError(f"import checksum mismatch: {relative}")
             inventory.append(
                 {
                     "path": relative.as_posix(),
@@ -1300,7 +1301,7 @@ def _finalize_bank(manifest_path: Path, manifest: dict, status: dict) -> str:
         attempts[name] = attempt
     reserved = manifest.get("campaign_id")
     if not reserved:
-        raise PingstoreError("bank manifest has no campaign identifier")
+        raise ValueError("bank manifest has no campaign identifier")
     bank = Path(manifest["bank_root"]) / "cells"
     with bank_stage(
         configuration=recipe.configuration(
@@ -1320,7 +1321,7 @@ def _finalize_bank(manifest_path: Path, manifest: dict, status: dict) -> str:
         record_snapshot_policy(run)
         final = summarize_status(_checked_bank_manifest(manifest_path))
         if any(not row["valid"] for row in final["cells"]):
-            raise PingstoreError("bank changed during compute finalization")
+            raise ValueError("bank changed during compute finalization")
         (run.directory / "README.md").write_text(
             "# Exp022 compute — parallel model bank\n\n"
             f"Completed `{reserved}` from the validated exp022 bank manifest "
@@ -1337,11 +1338,22 @@ def bank_stage(configuration):
     from experiments.exp022.code.custom import artificial_compute
     from experiments.exp022.code.custom.checkpoints import public_provenance
 
-    slot = workspace(REPO / "experiments", recipe.SLUG)
-    with (
-        operation_lock(slot.parent),
-        live_stage(REPO, recipe.SLUG, "compute", configuration=configuration) as run,
-    ):
+    target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG, "compute", configuration, stage_inputs
+        )
+        run = SimpleNamespace(
+            directory=result_dir,
+            export=result_dir,
+            scratch=result_dir / ".scratch",
+            details=trial_metadata,
+            run_id=trial_metadata["run_id"],
+        )
+        run.scratch.mkdir()
         yield run
         pins = {}
         for cell in recipe.CANONICAL_CELLS:
@@ -1352,7 +1364,7 @@ def bank_stage(configuration):
                         resolve_checkpoint(directory, "final_epoch")
                     )
                 }
-        bank = SourceRun(run.directory, {"id": run.run_id}, run.details)
+        bank = Recording(run.directory, {"id": run.run_id}, run.details)
         run.details["students"] = {}
         run.details["student_executions"] = {}
         for i, target in enumerate(recipe.ARTIFICIAL_RATE_TARGETS_HZ):
@@ -1369,18 +1381,25 @@ def bank_stage(configuration):
             )
             run.details["students"][key] = cfg
             run.details["student_executions"][key] = task.details
+        shutil.rmtree(run.scratch)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", run.details)
+        write_json_atomic(result_dir / "run.json", trial_summary(run.details))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
 
 
 def probe_student():
     """Add one TR-08 digit-zero diagnostic while retaining all existing training."""
-    from pingstore.live import read_stage, verify
 
     from experiments.exp022.code.custom import artificial_compute as ac
 
-    slot = workspace(REPO / "experiments", recipe.SLUG)
+    slot = REPO / "experiments" / recipe.SLUG / "data/live"
     with operation_lock(slot.parent):
-        fingerprints = verify(slot)
-        source = read_stage(slot, "compute")
+        fingerprints = metadata_hashes(slot)
+        source = read_recording(slot / "compute")
         if "digit_zero_off" in source.details:
             print(source.details["digit_zero_off"])
             return
@@ -1413,9 +1432,15 @@ def probe_student():
             parent_run=source.run_id,
             parent_sha256=fingerprints["compute"],
         )
-        with live_stage(
-            REPO, recipe.SLUG, "compute", configuration={"digit_zero_off": probe}
-        ) as run:
+        target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
+        stage_inputs = {}
+        with replacement(target_dir) as candidate:
+            result_dir = candidate / "compute"
+            result_dir.mkdir(exist_ok=True)
+            trial_metadata = describe_trial(
+                recipe.SLUG, "compute", {"digit_zero_off": probe}, stage_inputs
+            )
+            (result_dir / ".scratch").mkdir()
             for field in (
                 "students",
                 "bank_reuse",
@@ -1424,9 +1449,9 @@ def probe_student():
                 "imported_from",
             ):
                 if field in source.details:
-                    run.details[field] = source.details[field]
+                    trial_metadata[field] = source.details[field]
             bundle = recipe.artificial_author_network(cfg, record_spikes=True)
-            checkpoint = run.scratch / "selected.pt"
+            checkpoint = (result_dir / ".scratch") / "selected.pt"
             ac.parameter_file(bundle, selected.parameters, cfg, checkpoint)
             encoder = ac.dataset_encoder(bundle, {**cfg, "final_training_draw": 0})
             binding = ac.dataset_binding(dataset, encoder, "validation", [index])
@@ -1449,11 +1474,19 @@ def probe_student():
                 raise ValueError("Unexpected student spike recording")
             probe["predicted"] = int(result.outputs["scores"][0].argmax())
             shutil.copytree(
-                source.export, run.export, copy_function=os.link, dirs_exist_ok=True
+                source.export, result_dir, copy_function=os.link, dirs_exist_ok=True
             )
-            with (run.export / "student-zero-off.npz").open("xb") as output:
+            with (result_dir / "student-zero-off.npz").open("xb") as output:
                 np.savez_compressed(output, spk_e=e, spk_i=i, dt=cfg["dt_ms"], label=0)
-            run.details["digit_zero_off"] = probe
+            trial_metadata["digit_zero_off"] = probe
+            shutil.rmtree(result_dir / ".scratch")
+            if not any(result_dir.iterdir()):
+                raise ValueError("No results produced")
+            write_json_atomic(result_dir / "details.json", trial_metadata)
+            write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+            write_json_atomic(
+                candidate / "fingerprints.json", metadata_hashes(candidate)
+            )
         print(probe)
 
 
@@ -1499,7 +1532,7 @@ def bind_model(bundle, training, state, *, scale=1.0, fresh_loop=None, device=No
     )
     parameters = model.parameter_map()
     if set(parameters) != set(PARAMETERS):
-        raise PingstoreError("graph parameter roles differ from checkpoint contract")
+        raise ValueError("graph parameter roles differ from checkpoint contract")
     with torch.no_grad():
         for name, key in PARAMETERS.items():
             value = state[key].clamp(min=0) if key.startswith("W_ff") else state[key]
@@ -1508,7 +1541,7 @@ def bind_model(bundle, training, state, *, scale=1.0, fresh_loop=None, device=No
             if name == "input_to_E.weight":
                 value = value * scale
             if parameters[name].shape != value.shape:
-                raise PingstoreError(f"graph/checkpoint shape mismatch: {name}")
+                raise ValueError(f"graph/checkpoint shape mismatch: {name}")
             parameters[name].copy_(value)
     return model.to(device or resolve_device("auto")).eval()
 
@@ -1590,7 +1623,7 @@ def _run_inference_batches(
                     or (value > steps).any()
                     or not torch.equal(value, value.floor())
                 ):
-                    raise PingstoreError("invalid population count reduction")
+                    raise ValueError("invalid population count reduction")
                 counts[label].append(
                     result.outputs[f"spk_{label}_count"].detach().cpu().numpy()
                 )
@@ -1617,7 +1650,7 @@ def _run_inference_batches(
                     scores.shape != (len(indices), training["n_out"])
                     or not torch.isfinite(scores).all()
                 ):
-                    raise PingstoreError("invalid class score reduction")
+                    raise ValueError("invalid class score reduction")
                 targets = torch.from_numpy(labels[indices]).to(device)
                 correct += int((scores.argmax(1) == targets).sum())
                 ce_sum += float(F.cross_entropy(scores, targets, reduction="sum"))
@@ -1644,14 +1677,14 @@ def _select_inference_inputs(*, training, request, cursor, device):
             or (pixels < 0).any()
             or (pixels > 1).any()
         ):
-            raise PingstoreError("invalid official MNIST test partition")
+            raise ValueError("invalid official MNIST test partition")
         if snapshot:
             index = request.get("sample_index")
             if index is None:
                 indices = np.flatnonzero(labels == request["digit"])
                 index = int(indices[request["sample"]])
             if not 0 <= index < len(labels):
-                raise PingstoreError("snapshot index out of range")
+                raise ValueError("snapshot index out of range")
             selected = np.array([index])
             # Historical snapshots encode on the device stream after CPU
             # initialization; non-CPU initialization consumes no device draws.
@@ -1834,7 +1867,7 @@ def run_inference(
             },
         )
         if file_sha256(checkpoint["path"]) != checkpoint["sha256"]:
-            raise PingstoreError("checkpoint changed during inference")
+            raise ValueError("checkpoint changed during inference")
         return metrics
 
 

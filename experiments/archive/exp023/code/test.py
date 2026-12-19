@@ -1,14 +1,19 @@
 """Validate exp023 scientific and execution contracts.
 
-Run with `uv run pytest experiments/exp023/code/test.py`. Fixtures use temporary stores;
+Run with `uv run pytest experiments/archive/exp023/code/test.py`. Fixtures use temporary stores;
 bounded native checks validate numerical behavior without production runs.
 """
 
 from __future__ import annotations
 
-from pingstore.core import run_root
-
-from pingstore.tests.fixtures import payload_digest, write_fixture_json
+from experiments.fixtures import (
+    fixture_path,
+    payload_digest,
+    plot_result,
+    write_fixture_json,
+)
+from experiments.recordings import metadata_hashes
+from libraries.atomic import write_json_atomic
 
 """Pipeline fixtures and bounded graph/kernel numerical conformance checks."""
 
@@ -17,24 +22,17 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from experiments.exp023.code import analyse, compute, present, recipe
-from experiments.exp023.code.custom import inputs
-from pingstore import core
-from pingstore.library import (
-    PingstoreError,
-    discover_runs,
-    initialize_layout,
-    load_json,
-)
+
+from experiments.archive.exp023.code import analyse, compute, recipe
+from experiments.archive.exp023.code.custom import inputs
+from experiments.archive.exp023.code.custom import plots as present
+from libraries.atomic import load_json
 
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     for module in (compute, analyse, present):
         monkeypatch.setattr(module, "REPO", tmp_path)
-    monkeypatch.setattr(
-        core, "capture_code", lambda *args: {"git_commit": "fixture", "dirty": False}
-    )
     monkeypatch.setattr(recipe, "N_E", 4)
     monkeypatch.setattr(recipe, "N_I", 2)
     monkeypatch.setenv("PINGLAB_SMOKE", "1")
@@ -87,7 +85,10 @@ def repo(tmp_path, monkeypatch):
 def resign(directory):
     record = load_json(directory / "details.json")
     record["payload_digest"] = payload_digest(directory)
-    write_fixture_json(directory / "details.json", record)
+    write_json_atomic(directory / "details.json", record)
+    write_json_atomic(
+        directory.parent / "fingerprints.json", metadata_hashes(directory.parent)
+    )
 
 
 def test_independent_v4_stages_preserve_measurements_and_never_publish(
@@ -118,7 +119,7 @@ def test_independent_v4_stages_preserve_measurements_and_never_publish(
     with np.load(analysis.export / "traces.npz") as data:
         np.testing.assert_allclose(data["ping__ii_e"], -0.4)
         np.testing.assert_allclose(data["ping__ie_e"], 0.6)
-    assert discover_runs(root / "experiments") == []
+    assert not list((root / "experiments").glob("archive/exp*/data/run[0-9]*"))
     monkeypatch.setattr(
         analyse, "population_psd", lambda *a: pytest.fail("presentation remeasurement")
     )
@@ -126,7 +127,7 @@ def test_independent_v4_stages_preserve_measurements_and_never_publish(
         analyse, "select_traces", lambda *a: pytest.fail("presentation selection")
     )
     presentation_id = present.present(analysis_id)
-    output = inputs.source(root, presentation_id, "present")
+    output = plot_result(presentation_id)
     assert output.details["inputs"] == {
         "analysis": analysis.reference,
         "compute": before,
@@ -140,9 +141,7 @@ def test_independent_v4_stages_preserve_measurements_and_never_publish(
     assert not (output.directory / "presentation").exists()
     assert not (root / ".artifacts").exists()
     assert inputs.source(root, compute_id, "compute").reference == before
-    assert [row["id"] for row in discover_runs(root / "experiments")] == [
-        presentation_id
-    ]
+    assert not list((root / "experiments").glob("archive/exp*/data/run[0-9]*"))
 
 
 def test_failure_leaves_hidden_run_and_never_runs_downstream(repo, monkeypatch):
@@ -154,24 +153,25 @@ def test_failure_leaves_hidden_run_and_never_runs_downstream(repo, monkeypatch):
     monkeypatch.setattr(compute, "simulate", fail)
     with pytest.raises(RuntimeError, match="fixture failure"):
         compute.compute()
-    assert not list((root / "experiments/exp023/data").glob("exp023-*"))
-    assert len(list((root / "experiments/exp023/data").glob(".exp023-*.tmp"))) == 1
-    with pytest.raises(PingstoreError):
+    assert not list((root / "experiments/archive/exp023/data").glob("exp023-*"))
+    assert not (root / "experiments/archive/exp023/data/live").exists()
+    with pytest.raises(ValueError):
         analyse.analyse(".exp023-r001-compute-local.tmp")
 
 
 def test_sources_and_authoritative_pins_are_validated(repo):
     root, _ = repo
     identity = compute.compute()
-    with pytest.raises(PingstoreError, match="not a analyse"):
+    with pytest.raises(ValueError, match="Input does not match"):
         present.present(identity)
     analysis_id = analyse.analyse(identity)
     source = inputs.source(root, identity, "compute")
     record_path = source.directory / "details.json"
     record = load_json(record_path)
-    record["execution"]["note"] = "changed manifest, unchanged payload"
-    write_fixture_json(record_path, record)
-    assert present.present(analysis_id).startswith("exp023-")
+    record["run_id"] = "exp023-conflicting-compute"
+    write_json_atomic(record_path, record)
+    with pytest.raises(ValueError, match="Inconsistent input"):
+        present.present(analysis_id)
 
 
 def test_missing_or_corrupt_snapshot_is_not_silently_recomputed(repo):
@@ -190,12 +190,12 @@ def test_missing_or_corrupt_snapshot_is_not_silently_recomputed(repo):
 def test_unsupported_schema_is_rejected_before_scientific_consumption(repo):
     root, _ = repo
     identity = "exp023-r001-compute"
-    directory = run_root(root / "experiments", identity)
-    initialize_layout(directory, "exp023")
+    directory = fixture_path(root / "experiments", identity)
+    directory.mkdir(parents=True)
     write_fixture_json(
         directory / "details.json",
         {
-            "schema": "pingstore.run/v3",
+            "schema": "pinglab.run/v3",
             "run_id": identity,
             "experiment": "exp023",
             "stage": "compute",
@@ -208,7 +208,7 @@ def test_unsupported_schema_is_rejected_before_scientific_consumption(repo):
             "payload_digest": payload_digest(directory),
         },
     )
-    with pytest.raises(PingstoreError, match="migrate old records"):
+    with pytest.raises(ValueError, match="migrate old records"):
         analyse.analyse(identity)
 
 
@@ -265,11 +265,11 @@ def test_native_compact_recordings_preserve_trace_selection_and_rates(tmp_path, 
     np.savez_compressed(
         tmp_path / "dense.npz", dt=0.1, T=100, n_e=4, n_i=2, spk_e=e, spk_i=i
     )
-    with pytest.raises(PingstoreError, match="unsupported native recording fields"):
+    with pytest.raises(ValueError, match="unsupported native recording fields"):
         analyse.snapshot(tmp_path / "dense.npz", cfg, point)
     scope.pop("v_e_selected")
     np.savez_compressed(tmp_path / "missing.npz", **scope)
-    with pytest.raises(PingstoreError, match="unsupported native recording fields"):
+    with pytest.raises(ValueError, match="unsupported native recording fields"):
         analyse.snapshot(tmp_path / "missing.npz", cfg, point, traces=True)
 
 
@@ -299,15 +299,19 @@ def test_old_recipes_are_rejected_before_downstream_run_creation(repo, schema):
     source = inputs.source(root, identity, "compute")
     record = load_json(source.directory / "details.json")
     record["execution"]["configuration"]["schema"] = schema
-    write_fixture_json(source.directory / "details.json", record)
-    before = set((root / "experiments/exp023/data").iterdir())
+    write_json_atomic(source.directory / "details.json", record)
+    write_json_atomic(
+        source.directory.parent / "fingerprints.json",
+        metadata_hashes(source.directory.parent),
+    )
+    before = set((root / "experiments/archive/exp023/data").iterdir())
     for action, argument in (
         (analyse.analyse, identity),
         (present.present, analysis_id),
     ):
-        with pytest.raises(PingstoreError, match="requires unified graph recipe v4"):
+        with pytest.raises(ValueError, match="requires unified graph recipe v4"):
             action(argument)
-    assert set((root / "experiments/exp023/data").iterdir()) == before
+    assert set((root / "experiments/archive/exp023/data").iterdir()) == before
 
 
 @pytest.mark.parametrize("cell", recipe.CELLS)
@@ -480,6 +484,10 @@ def test_new_recipe_drift_is_rejected(repo):
     run = inputs.source(root, identity, "compute")
     record = load_json(run.directory / "details.json")
     record["execution"]["configuration"]["biophysics"]["tau_gaba_ms"] = 9.0
-    write_fixture_json(run.directory / "details.json", record)
-    with pytest.raises(PingstoreError, match="recipe differs"):
+    write_json_atomic(run.directory / "details.json", record)
+    write_json_atomic(
+        run.directory.parent / "fingerprints.json",
+        metadata_hashes(run.directory.parent),
+    )
+    with pytest.raises(ValueError, match="recipe differs"):
         analyse.analyse(identity)

@@ -3,7 +3,6 @@
 import math
 
 import numpy as np
-from pingstore.library import PingstoreError
 
 
 def finite(value, label: str, *, minimum=0.0, maximum=None) -> float:
@@ -14,7 +13,7 @@ def finite(value, label: str, *, minimum=0.0, maximum=None) -> float:
         or value < minimum
         or (maximum is not None and value > maximum)
     ):
-        raise PingstoreError(f"invalid or missing {label}")
+        raise ValueError(f"invalid or missing {label}")
     return float(value)
 
 

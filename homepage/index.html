@@ -1,0 +1,75 @@
+{% import "archive.jinja" as archive %}
+{% set current = reports | rejectattr('id', 'in', archive.ids) | list %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{ catalogue.description }}">
+  <meta name="demolab-version" content="{{ catalogue.demolab_version }}">
+  <title>{{ catalogue.title }}</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./assets/tokens.css">
+  <link rel="stylesheet" href="./assets/base.css">
+  <link rel="stylesheet" href="./assets/catalogue.css">
+  <style>
+  .masthead { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+  svg { width:clamp(3.5rem,9vw,5rem); color:var(--red); flex:none; }
+  h1 { margin:0; font-size:clamp(1.9rem,5vw,2.65rem); letter-spacing:-.03em; }
+  .byline, nav { display:flex; flex-wrap:wrap; align-items:baseline; gap:.2rem .85rem; }
+  .byline { margin-top:.45rem; color:var(--muted); font:.86rem/1.55 var(--font-ui),sans-serif; }
+  .byline span { text-wrap:balance; }
+  .statement { margin:1.2rem 0 0; max-width:35em; line-height:1.55; text-wrap:pretty; }
+  nav a { text-decoration-thickness:1px; }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#reports">Skip to reports</a>
+  <main>
+  <header>
+    <div class="masthead">
+      <h1>{{ catalogue.title }}</h1>
+      <svg aria-hidden="true" viewBox="0 0 124 48" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+        <path d="M2 24h8c6 0 6-4 10-4s5 12 10 12 5-23 10-23 5 36 10 36 5-42 10-42 5 42 10 42 5-36 10-36 5 23 10 23 6-12 10-12 4 4 10 4h12"/>
+      </svg>
+    </div>
+    {% set profile = catalogue.get('profile') or {} %}
+    {% set attribution = [profile.get('name'), profile.get('affiliation')] | select | join(' · ') %}
+    {% if attribution or profile.get('links') %}
+    <div class="byline">
+      {% if attribution %}<span>{{ attribution }}</span>{% endif %}
+      {% if profile.get('links') %}
+      <nav aria-label="Researcher links">
+        {% for link in profile.links %}
+        <a href="{{ link.url }}">{{ link.label }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+    </div>
+    {% endif %}
+    <p class="statement">{{ catalogue.description }}</p>
+  </header>
+  <section id="reports" aria-labelledby="reports-heading">
+    <div class="catalogue-heading">
+      <h2 id="reports-heading">Reports</h2>
+      <a href="./archive.html">Archive</a>
+    </div>
+    {% if current %}
+    <ol class="report-list" aria-label="Reports">
+      {% for report in current %}
+      <li>
+        <a href="{{ report_base }}{{ report.id }}/" title="{{ report.description or '' }}">{{ report.title }}</a>
+        <div class="details">
+          #{{ report.id[3:] if report.id.startswith('exp') and report.id[3:].isdigit() else report.id }} ·
+          {% if report.date %}<time datetime="{{ report.date }}">{{ report.date | month_year }}</time>{% else %}Undated{% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p>No reports have been selected for publication yet.</p>
+    {% endif %}
+  </section>
+  </main>
+</body>
+</html>

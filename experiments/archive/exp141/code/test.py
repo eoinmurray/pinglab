@@ -13,11 +13,6 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
-from experiments.exp141.code import dataset, recipe
-from experiments.exp141.code.analyse import training_history
-from experiments.exp141.code.compute import record_sample
-from experiments.exp141.code.custom.network_artifacts import snapshot_parameters
-from pingstore.library import load_json
 from snnlab.sim import (
     CheckpointSelection,
     DatasetPartition,
@@ -33,6 +28,14 @@ from snnlab.sim import (
     train,
 )
 from snnlab.sim import TestSpec as HeldOutTestSpec
+
+from experiments.archive.exp141.code import dataset, recipe
+from experiments.archive.exp141.code.analyse import training_history
+from experiments.archive.exp141.code.compute import record_sample
+from experiments.archive.exp141.code.custom.network_artifacts import snapshot_parameters
+from experiments.fixtures import plot_result
+from experiments.recordings import selected_input
+from libraries.atomic import load_json
 
 
 @pytest.fixture
@@ -365,17 +368,14 @@ def test_native_test_dataset_is_only_resolved_at_completion(digits_case, tmp_pat
 def test_compute_analyse_present_preserve_selected_test(
     digits_case, tmp_path, monkeypatch
 ):
-    from experiments.exp141.code import analyse, compute, present
-    from pingstore import core
+
+    from experiments.archive.exp141.code import analyse, compute
+    from experiments.archive.exp141.code.custom import plots as present
 
     cfg, digits = digits_case
     repo = tmp_path / "repo"
-    report = repo / "experiments" / "exp141" / "report" / "report.mdx"
-    report.parent.mkdir(parents=True)
-    report.write_text("---\nid: exp141\ncollection: datasets\n---\n")
     # Source-control capture is separate from the native artifacts and real
-    # Pingstore lifecycle exercised here; no test run enters the working store.
-    monkeypatch.setattr(core, "capture_code", lambda *_: {"git_commit": "test"})
+    # local experiment lifecycle exercised here; no test run enters the working store.
     for module in (compute, analyse, present):
         monkeypatch.setattr(module, "REPO", repo)
     monkeypatch.setattr(recipe, "configuration", lambda: cfg)
@@ -399,9 +399,13 @@ def test_compute_analyse_present_preserve_selected_test(
 
     monkeypatch.setattr(compute, "train", retain_training_result)
     computed = compute.compute()
-    computation = core.source_run(repo / "experiments", computed, stage="compute")
+    computation = selected_input(repo / "experiments", computed, stage="compute")
     assert not (computation.directory / ".scratch").exists()
-    assert {path.name for path in computation.export.iterdir()} == {
+    assert {
+        path.name
+        for path in computation.export.iterdir()
+        if path.name not in {"details.json", "run.json"}
+    } == {
         "results.json",
         "recording.npz",
         *(
@@ -434,7 +438,7 @@ def test_compute_analyse_present_preserve_selected_test(
                 np.testing.assert_array_equal(saved[name], parameter.numpy())
     analysed = analyse.analyse(computed)
     presented = present.present(analysed)
-    source = core.source_run(repo / "experiments", presented, stage="present")
+    source = plot_result(presented)
     numbers = load_json(source.file("numbers.json"))
     assert numbers["configuration"] == cfg
     assert "final_training" not in numbers

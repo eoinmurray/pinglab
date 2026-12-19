@@ -6,10 +6,11 @@ and presentation validate its binary recordings and saved native start parameter
 import hashlib
 
 import numpy as np
-from experiments.exp133.code import recipe
-from pingstore.library import PingstoreError, load_json
 from snnlab import lang as snn
 from snnlab.sim import NetworkSnapshot
+
+from experiments.archive.exp133.code import recipe
+from libraries.atomic import load_json
 
 from . import evidence, inputs
 
@@ -167,7 +168,7 @@ def recording(source):
         or not ((value == 0) | (value == 1)).all()
         for key, value in values.items()
     ):
-        raise PingstoreError("incomplete sender–receiver spike recording")
+        raise ValueError("incomplete sender–receiver spike recording")
     return values
 
 
@@ -209,14 +210,14 @@ def transferred_parameters(source):
         values[f"PING_{n}_input_to_E.weight"].shape != (N_INPUT, recipe.N_E)
         for n in ("S", "R")
     ):
-        raise PingstoreError("sender–receiver parameter source has wrong input count")
+        raise ValueError("sender–receiver parameter source has wrong input count")
     return values
 
 
 def compute_contract(source):
     recorded = source.details["execution"].get("configuration", {})
     if recorded.get("schema") not in {SCHEMA, HISTORICAL_SCHEMA, LEGACY_SCHEMA}:
-        raise PingstoreError("unsupported sender–receiver configuration")
+        raise ValueError("unsupported sender–receiver configuration")
     legacy = recorded["schema"] == LEGACY_SCHEMA
     cfg = configuration(
         legacy=legacy,
@@ -231,12 +232,15 @@ def compute_contract(source):
         source.details["execution"].get("configuration") != cfg
         or set(pins) != expected_pins
     ):
-        raise PingstoreError("sender–receiver compute recipe mismatch")
+        raise ValueError("sender–receiver compute recipe mismatch")
     transferred = None
     if pins:
         pin = pins["parameter_reference"]
         reference = inputs.source(
-            source.directory.parents[3], pin["run_id"], "compute", reference=pin
+            next(p for p in source.directory.parents if p.name == "experiments").parent,
+            pin["run_id"],
+            "compute",
+            reference=pin,
         )
         reference_cfg = evidence.configuration(reference)
         expected_grid = {
@@ -247,13 +251,11 @@ def compute_contract(source):
         if reference_cfg["schema"] != expected_grid or reference_cfg.get(
             "attention"
         ) != cfg.get("attention"):
-            raise PingstoreError(
-                "onset topology or attention differs from its source grid"
-            )
+            raise ValueError("onset topology or attention differs from its source grid")
         transferred = transferred_parameters(reference)
     manifest = load_json(source.file("sender-receiver.bundle", "manifest.json"))
     if manifest["graph_digest"] != cfg["bundle_digest"]:
-        raise PingstoreError("sender–receiver bundle differs from recipe")
+        raise ValueError("sender–receiver bundle differs from recipe")
     recording(source)
     expected_inputs = make_inputs(
         historical_attention_hz=recorded["attention"]["rate_hz"]
@@ -265,7 +267,7 @@ def compute_contract(source):
             not np.array_equal(raw[key], value)
             for key, value in expected_inputs.items()
         ):
-            raise PingstoreError("sender–receiver inputs differ from recipe")
+            raise ValueError("sender–receiver inputs differ from recipe")
     descriptors = {
         key: dict(
             shape=list(value.shape),
@@ -287,7 +289,7 @@ def compute_contract(source):
         .get("projection_scales")
         != input_scales()
     ):
-        raise PingstoreError("native sender–receiver inputs or input gains mismatch")
+        raise ValueError("native sender–receiver inputs or input gains mismatch")
     values = {
         name: tensor.numpy()
         for name, tensor in NetworkSnapshot.read(
@@ -303,7 +305,7 @@ def compute_contract(source):
             for key, value in transferred.items()
         )
     ):
-        raise PingstoreError(
+        raise ValueError(
             "sender–receiver parameters differ from selected grid matrices"
         )
     for origin, target in (("S", "R"), ("R", "S")):
@@ -313,7 +315,5 @@ def compute_contract(source):
                 not np.allclose(weights.sum(axis=0), COUPLING_US, rtol=0, atol=1e-7)
                 or not ((weights != 0).sum(axis=0) == 8).all()
             ):
-                raise PingstoreError(
-                    "sender–receiver coupling weight or fan-in mismatch"
-                )
+                raise ValueError("sender–receiver coupling weight or fan-in mismatch")
     return cfg

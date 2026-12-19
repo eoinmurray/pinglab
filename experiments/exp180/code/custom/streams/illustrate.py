@@ -6,14 +6,13 @@ import numpy as np
 import torch
 
 REPO = Path(__file__).resolve().parents[4]
-from pingstore.library import write_json_atomic
-
 from experiments.exp180.code.custom.streams import evidence, recipe
 from experiments.exp180.code.custom.streams.compute import (
     Inference,
     encode_stream,
     pick_digits,
 )
+from libraries.atomic import write_json_atomic
 
 
 def _dense(raw, steps) -> dict[str, np.ndarray]:

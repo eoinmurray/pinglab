@@ -1,9 +1,8 @@
 """Participation scientific adapter, based on exp046."""
 
-from pingstore.library import PingstoreError, load_json
-
 from experiments.exp180.code.custom.context import component, resolve
 from experiments.exp180.code.custom.participation import recipe
+from libraries.atomic import load_json
 
 
 def source(repo, identity, stage, *, experiment=recipe.SLUG, reference=None):
@@ -31,7 +30,7 @@ def configuration(run):
         )
         or set(run.details["inputs"]) != {"bank"}
     ):
-        raise PingstoreError("inconsistent exp046 compute recipe or bank input")
+        raise ValueError("inconsistent exp046 compute recipe or bank input")
     return cfg
 
 
@@ -56,7 +55,7 @@ def compute_evidence(repo, compute):
         ),
         "checkpoint_provenance": checkpoints,
     }:
-        raise PingstoreError("exp046 compute evidence differs from its pinned bank")
+        raise ValueError("exp046 compute evidence differs from its pinned bank")
     return cfg, bank, contract, checkpoints
 
 
@@ -67,7 +66,7 @@ def frequency_evidence(repo, frequencies, bank, cfg, checkpoints):
 
     refs = frequencies.details["inputs"]
     if set(refs) != {"compute", "bank"} or refs["bank"] != bank.reference:
-        raise PingstoreError(
+        raise ValueError(
             "exp041 frequencies and exp046 require the same pinned training bank"
         )
     upstream = source(
@@ -83,9 +82,7 @@ def frequency_evidence(repo, frequencies, bank, cfg, checkpoints):
         or upstream_cfg["profile"] != cfg["profile"]
         or upstream_cfg["evaluation_samples"] != cfg["evaluation_samples"]
     ):
-        raise PingstoreError(
-            "exp041 and exp046 evaluation profiles or bank pins differ"
-        )
+        raise ValueError("exp041 and exp046 evaluation profiles or bank pins differ")
     result = load_json(frequencies.export / "results.json")
     if (
         result.get("schema") != "exp041.analysis/v1"
@@ -94,7 +91,7 @@ def frequency_evidence(repo, frequencies, bank, cfg, checkpoints):
         or frequencies.details["execution"].get("configuration") != MEASUREMENT
         or result.get("checkpoint_provenance") != checkpoints
     ):
-        raise PingstoreError("inconsistent exp041 frequency or checkpoint evidence")
+        raise ValueError("inconsistent exp041 frequency or checkpoint evidence")
     found = {}
     expected = {
         (tau, seed) for tau in recipe.TAU_GABA_SWEEP_MS for seed in recipe.SEEDS
@@ -106,11 +103,11 @@ def frequency_evidence(repo, frequencies, bank, cfg, checkpoints):
             or key in found
             or row.get("n_total") != cfg["evaluation_samples"]
         ):
-            raise PingstoreError("incomplete or duplicate exp041 frequency grid")
+            raise ValueError("incomplete or duplicate exp041 frequency grid")
         value = finite(row.get("f_gamma_hz"), "upstream gamma frequency")
         if value <= 0:
-            raise PingstoreError("upstream gamma frequency must be positive")
+            raise ValueError("upstream gamma frequency must be positive")
         found[key] = value
     if set(found) != expected:
-        raise PingstoreError("incomplete exp041 frequency grid")
+        raise ValueError("incomplete exp041 frequency grid")
     return found

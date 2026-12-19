@@ -1,7 +1,7 @@
 """Measure explicit full recordings; never simulate or publish.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 import sys
@@ -11,10 +11,10 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
+import os
+import shutil
 
 import numpy as np
-from pingstore.library import PingstoreError, operation_lock, write_json_atomic
-from pingstore.live import live_stage, read_stage, verify, workspace
 from snnlab.analysis import (
     iei_histogram,
     population_event_times,
@@ -24,25 +24,52 @@ from snnlab.analysis import (
 
 from experiments.exp054.code import recipe
 from experiments.exp054.code.custom import evidence
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    read_recording,
+    trial_summary,
+)
+from libraries.atomic import operation_lock, replacement, write_json_atomic
 
 
 def analyse():
-    slot = workspace(REPO / "experiments", recipe.SLUG)
+    slot = REPO / "experiments" / recipe.SLUG / "data/live"
     with operation_lock(slot.parent):
-        verify(slot)
-        source = read_stage(slot, "compute")
+        source = read_recording(slot / "compute")
         cfg = evidence.compute_contract(source)
         if source.details["inputs"]:
-            raise PingstoreError("native exp054 compute must not have upstream inputs")
-        with live_stage(
-            REPO, recipe.SLUG, "analyse", compute=source, configuration=cfg
-        ) as run:
+            raise ValueError("native exp054 compute must not have upstream inputs")
+        target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
+        stage_inputs = {"compute": source}
+        with replacement(target_dir) as candidate:
+            recording_input = stage_inputs["compute"]
+            recording_input.check_unchanged()
+            shutil.copytree(
+                recording_input.directory,
+                candidate / "compute",
+                copy_function=os.link
+                if recording_input.directory == target_dir / "compute"
+                else shutil.copy2,
+            )
+            result_dir = candidate / "analyse"
+            result_dir.mkdir(exist_ok=True)
+            trial_metadata = describe_trial(recipe.SLUG, "analyse", cfg, stage_inputs)
             coords = recordings(source, cfg)
             numbers = summary(coords, cfg)
             coords.update(schema="exp054.analysis/v2", recipe=cfg)
-            write_json_atomic(run.export / "results.json", numbers)
-            evidence.write(run.export, coords)
-    return run.run_id
+            write_json_atomic(result_dir / "results.json", numbers)
+            evidence.write(result_dir, coords)
+            if not any(result_dir.iterdir()):
+                raise ValueError("No results produced")
+            for input_record in stage_inputs.values():
+                input_record.check_unchanged()
+            write_json_atomic(result_dir / "details.json", trial_metadata)
+            write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+            write_json_atomic(
+                candidate / "fingerprints.json", metadata_hashes(candidate)
+            )
+    return trial_metadata["run_id"]
 
 
 def main():

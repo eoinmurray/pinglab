@@ -1,7 +1,7 @@
 """Generate independent finite-window samples; never analyse, draw or publish.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 from __future__ import annotations
@@ -14,13 +14,21 @@ import sys
 from pathlib import Path
 from typing import Any
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "experiments"), str(REPO / "libraries")]
 
+import shutil
+
 import numpy as np
-from experiments.exp081.code import recipe
-from experiments.exp081.code.custom.external_artifacts import external_execution
-from pingstore.library import stage_run, write_json_atomic
+
+from experiments.archive.exp081.code import recipe
+from experiments.archive.exp081.code.custom.external_artifacts import external_execution
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def torch_device() -> Any:
@@ -85,17 +93,21 @@ def compute(*, run_id: str | None = None) -> str:
     import torch
 
     cfg = recipe.configuration(smoke=os.environ.get("PINGLAB_SMOKE") == "1")
-    with stage_run(
-        REPO, recipe.SLUG, "compute", run_id=run_id, configuration=cfg
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "compute", cfg, stage_inputs)
+        (result_dir / ".scratch").mkdir()
         environment = {
             "PINGLAB_SMOKE": "1" if cfg["profile"] == "smoke" else "0",
             "EXP081_DEVICE": str(torch_device()),
         }
-        run.details["execution"]["environment"] = environment
+        trial_metadata["execution"]["environment"] = environment
         rates, probes = np.meshgrid(cfg["input_rate_grid_hz"], cfg["probes_uS"])
         with external_execution(
-            run.export / "moment-simulation",
+            result_dir / "moment-simulation",
             backend="local nonspiking membrane",
             configuration={**cfg, "seed": cfg["moment_seed"]},
             parameters=lambda: {"rates_hz": rates, "probes_uS": probes},
@@ -104,7 +116,7 @@ def compute(*, run_id: str | None = None) -> str:
                 rates, probes, cfg["moment_draws"], cfg["moment_seed"], config=cfg
             )
         with external_execution(
-            run.export / "distribution-simulation",
+            result_dir / "distribution-simulation",
             backend="local nonspiking membrane",
             configuration={**cfg, "seed": cfg["distribution_seed"]},
         ):
@@ -116,18 +128,18 @@ def compute(*, run_id: str | None = None) -> str:
                 config=cfg,
             )
         np.savez_compressed(
-            run.export / "feature_samples.npz",
+            result_dir / "feature_samples.npz",
             samples_mV=features,
             input_rates_hz=rates,
             probes_uS=probes,
         )
         np.savez_compressed(
-            run.export / "distribution_samples.npz",
+            result_dir / "distribution_samples.npz",
             samples_mV=samples,
             input_rates_hz=np.asarray(cfg["distribution_rates_hz"]),
         )
         write_json_atomic(
-            run.scratch / "environment.json",
+            (result_dir / ".scratch") / "environment.json",
             {
                 "python": platform.python_version(),
                 "numpy": np.__version__,
@@ -135,12 +147,18 @@ def compute(*, run_id: str | None = None) -> str:
                 "device": str(torch_device()),
             },
         )
-    return run.run_id
+        shutil.rmtree(result_dir / ".scratch")
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id", help="unused v4 identity reserved before dispatch")
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     compute(run_id=args.run_id)
 

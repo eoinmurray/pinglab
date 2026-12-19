@@ -6,11 +6,39 @@ import sys
 from pathlib import Path
 from time import perf_counter
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+from types import SimpleNamespace
+
 import numpy as np
-from experiments.exp168.code import dataset, recipe
-from pingstore.library import load_json, source_run, stage_run
+
+from experiments.archive.exp168.code import dataset, recipe
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
+
+
+def preserve_inputs(target_dir, stage_inputs):
+    """Keep local source files that this replacement would displace."""
+    for input_record in stage_inputs.values():
+        if input_record.directory.parent == target_dir:
+            archive = (
+                target_dir.parent
+                / "archive"
+                / ("upstream-" + input_record.run_id.split("-")[1])
+            )
+            if not archive.exists():
+                with replacement(archive) as copy:
+                    shutil.copytree(target_dir, copy, dirs_exist_ok=True)
+            if (
+                load_json(archive / input_record.directory.name / "run.json")
+                != input_record.record
+            ):
+                raise ValueError("Conflicting upstream archive")
 
 
 def execute(cfg, directory, diagram, *, bundle=None, checkpoint=None):
@@ -72,7 +100,7 @@ def import_transition(directory, *, source=recipe.SOURCES["on"]["run_id"], run_i
 
     started = perf_counter()
     directory = Path(directory).resolve()
-    origin = source_run(
+    origin = selected_input(
         REPO / "experiments", source, experiment=recipe.SLUG, stage="compute"
     )
     cfg = recipe.transition_configuration(
@@ -140,15 +168,27 @@ def import_transition(directory, *, source=recipe.SOURCES["on"]["run_id"], run_i
                 or np.any(cells >= cfg["n_" + population.lower()])
             ):
                 raise ValueError("imported spike events have invalid times or cells")
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "compute",
-        inputs={"fixed_network": origin},
-        configuration={"transition": cfg},
-        operation="import-completed-transition",
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"fixed_network": origin}
+    with replacement(target_dir) as candidate:
+        preserve_inputs(target_dir, stage_inputs)
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG,
+            "compute",
+            {"transition": cfg},
+            stage_inputs,
+            operation="import-completed-transition",
+        )
+        run = SimpleNamespace(
+            directory=result_dir,
+            export=result_dir,
+            scratch=result_dir / ".scratch",
+            details=trial_metadata,
+            run_id=trial_metadata["run_id"],
+        )
+        run.scratch.mkdir()
         for name in ("network.bundle", "start"):
             shutil.copytree(directory / name, run.export / name)
         for name in ("events.npz", "summary.json"):
@@ -174,6 +214,14 @@ def import_transition(directory, *, source=recipe.SOURCES["on"]["run_id"], run_i
             native_snapshot_checkpoint_path_is_historical=True,
         )
         run.details["execution"]["elapsed_s"] = perf_counter() - started
+        shutil.rmtree(run.scratch)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", run.details)
+        write_json_atomic(result_dir / "run.json", trial_summary(run.details))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     return run.run_id
 
 
@@ -183,33 +231,41 @@ def simulate_transition(source, *, run_id=None):
     from snnlab import lang
 
     started = perf_counter()
-    origin = source_run(
+    origin = selected_input(
         REPO / "experiments", source, experiment=recipe.SLUG, stage="compute"
     )
     cfg = origin.details["execution"]["configuration"]["transition"]
     graph = load_json(recipe.transition_file(origin, "network.bundle", "graph.json"))
     torch.set_num_threads(cfg["torch_threads"])
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "compute",
-        inputs={"transition_template": origin},
-        configuration={"transition": cfg},
-        run_id=run_id,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"transition_template": origin}
+    with replacement(target_dir) as candidate:
+        preserve_inputs(target_dir, stage_inputs)
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG, "compute", {"transition": cfg}, stage_inputs
+        )
         execute(
             cfg,
-            run.export / "transition",
+            result_dir / "transition",
             True,
             bundle=lang.Bundle(graph, None, {}, []),
             checkpoint=origin.file("fixed-weights.pt"),
         )
-        shutil.copy2(origin.file("fixed-weights.pt"), run.export / "fixed-weights.pt")
-        run.details["scientific_artifacts"] = dict(
+        shutil.copy2(origin.file("fixed-weights.pt"), result_dir / "fixed-weights.pt")
+        trial_metadata["scientific_artifacts"] = dict(
             transition_prefix="transition", checkpoint="fixed-weights.pt"
         )
-        run.details["execution"]["elapsed_s"] = perf_counter() - started
-    return run.run_id
+        trial_metadata["execution"]["elapsed_s"] = perf_counter() - started
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def simulate_conditions(
@@ -247,23 +303,32 @@ def simulate_conditions(
         for state in recipe.CONDITIONS
     }
     torch.set_num_threads(configs["AI"]["torch_threads"])
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "compute",
-        configuration={"recurrence": "on", "conditions": configs},
-        run_id=run_id,
-    ) as run:
-        run.details["scientific_artifacts"] = {
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG,
+            "compute",
+            {"recurrence": "on", "conditions": configs},
+            stage_inputs,
+        )
+        trial_metadata["scientific_artifacts"] = {
             "snapshot_stages": {state: ["start"] for state in recipe.CONDITIONS}
         }
         for index, (state, cfg) in enumerate(configs.items()):
-            execute(cfg, run.export / state, index == 0)
-        run.details["execution"].update(
+            execute(cfg, result_dir / state, index == 0)
+        trial_metadata["execution"].update(
             elapsed_s=perf_counter() - started,
             snnlab_version=version("snnlab"),
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def diagnostic(args):
@@ -323,7 +388,7 @@ if __name__ == "__main__":
     simulate_parser.add_argument("--ping-rate-hz", type=float)
     simulate_parser.add_argument("--ping-probability", type=float)
     simulate_parser.add_argument("--ping-gain", type=float)
-    simulate_parser.add_argument("--run-id")
+    simulate_parser.set_defaults(run_id=None)
     diagnostic_parser = commands.add_parser("diagnostic")
     diagnostic_parser.add_argument("condition", choices=recipe.CONDITIONS)
     diagnostic_parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
@@ -335,10 +400,10 @@ if __name__ == "__main__":
     import_parser = commands.add_parser("import-transition")
     import_parser.add_argument("directory", type=Path)
     import_parser.add_argument("--source", default=recipe.SOURCES["on"]["run_id"])
-    import_parser.add_argument("--run-id")
+    import_parser.set_defaults(run_id=None)
     transition_parser = commands.add_parser("transition")
     transition_parser.add_argument("--source", required=True)
-    transition_parser.add_argument("--run-id")
+    transition_parser.set_defaults(run_id=None)
     args = parser.parse_args()
     if args.command == "simulate":
         simulate_conditions(

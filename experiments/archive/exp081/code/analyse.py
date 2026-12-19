@@ -1,7 +1,7 @@
 """Measure retained samples and analytical responses; never simulate or publish.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 from __future__ import annotations
@@ -10,13 +10,22 @@ import argparse
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "experiments"), str(REPO / "libraries")]
 
+import os
+import shutil
+
 import numpy as np
-from experiments.exp081.code import recipe
-from experiments.exp081.code.custom import inputs
-from pingstore.library import PingstoreError, stage_run, write_json_atomic
+
+from experiments.archive.exp081.code import recipe
+from experiments.archive.exp081.code.custom import inputs
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def summarize(predicted: np.ndarray, empirical: np.ndarray) -> dict:
@@ -55,13 +64,11 @@ def samples(
             or np.any(values < 0)
             or not np.array_equal(retained["input_rates_hz"], rates)
         ):
-            raise PingstoreError(
+            raise ValueError(
                 "sample shape, values or rates disagree with the retained recipe"
             )
         if probes is not None and not np.array_equal(retained["probes_uS"], probes):
-            raise PingstoreError(
-                "sample conductances disagree with the retained recipe"
-            )
+            raise ValueError("sample conductances disagree with the retained recipe")
     return values
 
 
@@ -69,15 +76,22 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
     compute = inputs.source(REPO, identity, "compute")
     cfg = inputs.configuration(compute)
     if compute.details["inputs"]:
-        raise PingstoreError("standalone exp081 compute must have no upstream inputs")
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs={"compute": compute},
-        run_id=run_id,
-        configuration=cfg,
-    ) as run:
+        raise ValueError("standalone exp081 compute must have no upstream inputs")
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"compute": compute}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "analyse", cfg, stage_inputs)
         rates, probes = np.meshgrid(cfg["input_rate_grid_hz"], cfg["probes_uS"])
         features = samples(
             compute.export / "feature_samples.npz",
@@ -114,7 +128,7 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
             where=variance > 0,
         )
         np.savez_compressed(
-            run.export / "moments.npz",
+            result_dir / "moments.npz",
             input_rates_hz=rates,
             probes_uS=probes,
             empirical_mean_mV=empirical_mean,
@@ -134,7 +148,7 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
             ]
         )
         np.savez_compressed(
-            run.export / "histograms.npz", edges_mV=bins, probability=probabilities
+            result_dir / "histograms.npz", edges_mV=bins, probability=probabilities
         )
         frequency = np.geomspace(
             *cfg["frequency_plot_bounds_hz"], cfg["frequency_plot_points"]
@@ -165,10 +179,10 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
                 ]
             )
         np.savez_compressed(
-            run.export / "frequency_response.npz", frequency_hz=frequency, **responses
+            result_dir / "frequency_response.npz", frequency_hz=frequency, **responses
         )
         write_json_atomic(
-            run.export / "results.json",
+            result_dir / "results.json",
             {
                 "schema": "exp081.analysis/v1",
                 "parameters": cfg,
@@ -183,15 +197,24 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
                 },
             },
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--source", required=True, help="completed exp081 v4 compute run ID"
+        "--source",
+        default="exp081/live/compute",
+        help="completed exp081 v4 compute directory or provenance ID",
     )
-    parser.add_argument("--run-id", help="unused v4 identity reserved before dispatch")
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     analyse(args.source, run_id=args.run_id)
 

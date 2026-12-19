@@ -3,17 +3,11 @@
 Explore exponential synaptic conductance and its effect on a leaky integrate-and-fire
 neuron, including combined excitatory and inhibitory inputs.
 
-## Run
+## Article
 
-The demonstrations run interactively in the browser. From the repository root,
-regenerate their network illustrations without simulation:
+The static tutorial uses illustrative parameters. From the repository root,
+regenerate the network illustrations without simulation.
 
 ```sh
-uv run python experiments/exp128/code/present.py
+uv run python experiments/archive/exp128/report/figures.py
 ```
-
-## Folder guide
-
-1. `present.py` — regenerate network illustrations.
-2. `../report/` — report, appendix and supporting components.
-3. `../report/js/` — interactive browser demonstrations.

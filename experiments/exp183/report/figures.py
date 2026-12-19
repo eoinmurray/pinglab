@@ -1,6 +1,7 @@
 """Redraw Figures 2–8 from the saved input-sharing evidence."""
 
 import csv
+import fcntl
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,8 +14,14 @@ from matplotlib import font_manager
 from matplotlib.patches import Circle, FancyArrowPatch
 from matplotlib.path import Path as Curve
 from matplotlib.ticker import MaxNLocator
-from pingstore.library import operation_lock
-from pingstore.live import read_stage, verify, workspace
+
+
+@contextmanager
+def operation_lock(directory):
+    with (directory / ".write.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        yield
+
 
 STYLE_DEFAULTS = {
     "axes.grid": False,
@@ -245,8 +252,8 @@ def plot_network(data, output, pixels=None):
         ax.text(61, y, label, va="center")
     for x, label in (
         (70, "Input channels"),
-        (193, "Excitatory cells"),
-        (333, "Inhibitory cells"),
+        (193, "Excitatory neurons"),
+        (333, "Inhibitory neurons"),
     ):
         ax.text(x, 419, label, ha="center", va="center")
     plot_weights(fig, pathways)
@@ -483,8 +490,8 @@ def plot_raster(
     plt.close(fig)
 
 
-SLOT = workspace(ROOT.parents[1], "exp183")
-D = SLOT / "analyse/export"
+SLOT = ROOT.parent / "data/live"
+D = SLOT / "analyse"
 out = ROOT / "assets/figures"
 
 
@@ -624,7 +631,7 @@ def draw():
     fig.text(
         0.018,
         0.49,
-        "Total cross-network conductance per E cell (µS)",
+        "Total cross-network conductance per E neuron (µS)",
         rotation=90,
         ha="center",
         va="center",
@@ -652,7 +659,7 @@ def inputs(v):
         ax.tick_params(labelsize=9, pad=2, length=3)
         ax.set_xlabel("x (pixels)", fontsize=10, labelpad=1)
         ax.set_ylabel("y (pixels)", fontsize=10, labelpad=1)
-        ax.set_title(f"Cell {i + 1}", fontsize=11, pad=3)
+        ax.set_title(f"Neuron {i + 1}", fontsize=11, pad=3)
     cb = fig.colorbar(
         im, cax=fig.add_axes([0.135, 0.515, 0.33, 0.018]), orientation="horizontal"
     )
@@ -672,10 +679,10 @@ def inputs(v):
         color=COLORS["red"],
         fontsize=11,
     )
-    ax.set(xlim=(-0.15, 1), xlabel="Pairwise correlation", ylabel="Cell pairs (%)")
+    ax.set(xlim=(-0.15, 1), xlabel="Pairwise correlation", ylabel="Neuron pairs (%)")
     ax = fig.add_axes([0.12, 0.11, 0.85, 0.23])
     ax.set_title(
-        "C    Weighted input to the same two cells",
+        "C    Weighted input to the same two neurons",
         loc="left",
         weight="bold",
         fontsize=13,
@@ -686,7 +693,7 @@ def inputs(v):
             np.arange(60) * 5 + 2.5,
             v["traces"][:, i],
             color=COLORS[c],
-            label=f"Cell {i + 1}",
+            label=f"Neuron {i + 1}",
             lw=1.3,
             ls=["-", "--"][i],
         )
@@ -707,8 +714,8 @@ def sharing(v):
     fig.subplots_adjust(
         left=0.095, right=0.97, top=0.81, bottom=0.15, wspace=0.31, hspace=0.57
     )
-    fig.text(0.095, 0.94, "A    Input to 20 cells", weight="bold")
-    fig.text(0.635, 0.94, "B    Mean across 1,024 cells", weight="bold")
+    fig.text(0.095, 0.94, "A    Input to 20 neurons", weight="bold")
+    fig.text(0.635, 0.94, "B    Mean across 1,024 neurons", weight="bold")
     for j, title in enumerate(
         [
             "Shared spikes     r = 0.581",
@@ -727,7 +734,7 @@ def sharing(v):
             vmin=0,
             vmax=0.8,
         )
-        ax.set(yticks=[1, 10, 20], ylabel="E cell")
+        ax.set(yticks=[1, 10, 20], ylabel="E neuron")
         b.plot(np.arange(60) * 5 + 2.5, v["means"][j], color=COLORS["blue"], lw=1.4)
         b.set(xlim=(0, 300), ylim=(0, 0.4), yticks=[0, 0.2, 0.4], ylabel="Input (µS)")
         for a in [ax, b]:
@@ -780,13 +787,14 @@ def render():
 
 if __name__ == "__main__":
     with operation_lock(SLOT.parent):
-        fingerprints = verify(SLOT)
-        analysis = read_stage(SLOT, "analyse")
-        compute = read_stage(SLOT, "compute")
-        if analysis.details["inputs"]["compute"] != compute.reference or any(
-            stage.details["experiment"] != "exp183" for stage in (compute, analysis)
+        fingerprints = json.loads((SLOT / "fingerprints.json").read_text())
+        analysis = json.loads((SLOT / "analyse/details.json").read_text())
+        compute = json.loads((SLOT / "compute/run.json").read_text())
+        if (
+            analysis["inputs"]["compute"]["run_id"] != compute["id"]
+            or compute["experiment"] != ROOT.parent.name
         ):
-            raise ValueError("Exp183 analysis and compute provenance disagree")
+            raise ValueError("Analysis and compute provenance disagree")
         render()
         manifest = dict(
             schema="pinglab.report-evidence/v1",

@@ -9,15 +9,16 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from experiments.exp142.code.custom.inputs import event_digest
-from experiments.exp142.code.custom.network_artifacts import model_execution
-from experiments.exp142.code.recipe import author_network
 from snnlab.sim import (
     EventStreamBinding,
     Performance,
     build,
     resolve_event_stream_bindings,
 )
+
+from experiments.archive.exp142.code.custom.inputs import event_digest
+from experiments.archive.exp142.code.custom.network_artifacts import model_execution
+from experiments.archive.exp142.code.recipe import author_network
 
 
 def execute(events, weights, mode, cfg, dt_ns, directory, *, matched, diagram=False):

@@ -9,13 +9,13 @@ REPO = Path(__file__).resolve().parents[5]
 import os
 
 import torch
-from pingstore.library import PingstoreError, write_json_atomic
 from snnlab.sim import (
     resolve_device,
 )
 
 from experiments.exp180.code.custom.insertion_deletion import evidence, inputs, recipe
 from experiments.exp180.code.custom.insertion_deletion.simulation import perturb_forward
+from libraries.atomic import write_json_atomic
 
 
 def _run_jobs(bank, directory, jobs, contract):
@@ -44,7 +44,7 @@ def _run_jobs(bank, directory, jobs, contract):
         output = directory / "export" / job["path"]
         attachments = directory / ".scratch/simulations" / job["path"]
         if output.exists() or attachments.exists():
-            raise PingstoreError(
+            raise ValueError(
                 "incomplete job already exists; explicit recovery or a fresh run is required"
             )
         attachments.mkdir(parents=True)

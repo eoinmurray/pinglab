@@ -1,38 +1,30 @@
 """Exp024 contract and measurement checks using tiny retained histories, no simulation.
 
-Run with `uv run pytest experiments/exp024/code/test.py`. Fixtures use temporary stores;
+Run with `uv run pytest experiments/archive/exp024/code/test.py`. Fixtures use temporary stores;
 bounded native checks validate numerical behavior without production runs.
 """
-
-from pingstore.core import run_root
 
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from experiments.exp024.code import analyse, present, recipe
-from pingstore import core
-from pingstore.library import (
-    PingstoreError,
-    discover_runs,
-    initialize_layout,
-    load_json,
-)
-from pingstore.tests.fixtures import (
+
+from experiments.archive.exp024.code import analyse, recipe
+from experiments.archive.exp024.code.custom import plots as present
+from experiments.fixtures import (
+    fixture_path,
     payload_digest,
     read_details,
     write_fixture_json,
 )
+from libraries.atomic import load_json
 
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(analyse, "REPO", tmp_path)
     monkeypatch.setattr(present, "REPO", tmp_path)
-    monkeypatch.setattr(
-        core, "capture_code", lambda *args: {"git_commit": "fixture", "dirty": False}
-    )
     return tmp_path
 
 
@@ -70,8 +62,8 @@ def config(model, seed):
 
 def make_compute(repo, *, mutation=None):
     identity = "exp022-r001-compute"
-    directory = run_root(repo / "experiments", identity)
-    initialize_layout(directory, "exp022")
+    directory = fixture_path(repo / "experiments", identity)
+    directory.mkdir(parents=True)
     for model in recipe.MODELS:
         for seed in recipe.SEEDS:
             cfg = config(model, seed)
@@ -96,7 +88,7 @@ def make_compute(repo, *, mutation=None):
             }
             if mutation:
                 mutation(cfg, metrics)
-            cell = directory / "export" / recipe.cell_name(model, seed)
+            cell = directory / recipe.cell_name(model, seed)
             write_fixture_json(cell / "config.json", cfg)
             write_fixture_json(cell / "metrics.json", metrics)
     write_fixture_json(
@@ -126,24 +118,24 @@ def resign(directory):
 def test_analysis_rejects_non_v4_before_reserving(repo):
     identity, directory = make_compute(repo)
     record = load_json(directory / "details.json")
-    record["schema"] = "pingstore.run/v3"
+    record["schema"] = "pinglab.run/v3"
     write_fixture_json(directory / "details.json", record)
     before = (directory / "details.json").read_bytes(), payload_digest(directory)
-    with pytest.raises(PingstoreError, match="migrate old records"):
+    with pytest.raises(ValueError, match="migrate old records"):
         analyse.analyse(identity)
     assert before == (
         (directory / "details.json").read_bytes(),
         payload_digest(directory),
     )
-    assert list((repo / "experiments/exp024/data").iterdir()) == [directory]
+    assert not (repo / "experiments/archive/exp024/data/live").exists()
 
 
 def test_stages_pin_sources_preserve_measurements_and_never_publish(repo):
     identity, bank = make_compute(repo)
     before = payload_digest(bank)
     analysis_id = analyse.analyse(identity)
-    analysis_root = run_root(repo / "experiments", analysis_id)
-    results = load_json(analysis_root / "export/results.json")
+    analysis_root = repo / "experiments/archive/exp024/data/live/analyse"
+    results = load_json(analysis_root / "results.json")
     assert results["models"]["coba"]["final_e_rate_hz"]["mean"] == 112
     assert results["models"]["ping"]["e_rate_slope_last10_hz_per_ep"][
         "mean"
@@ -152,23 +144,23 @@ def test_stages_pin_sources_preserve_measurements_and_never_publish(repo):
     assert results["models"]["ping"]["accuracy_converged_count"] == 3
     assert results["config"]["epochs"] == 12
     assert results["cells"][0]["weight_drift"]["W_ff.0"]["first_epoch"] == 3
-    assert discover_runs(repo / "experiments") == []
-    assert not (analysis_root / "export/numbers.json").exists()
+    assert not list((repo / "experiments").glob("archive/exp*/data/run[0-9]*"))
+    assert not (analysis_root / "numbers.json").exists()
     presentation_id = present.present(analysis_id)
-    output = run_root(repo / "experiments", presentation_id)
+    output = Path(presentation_id)
     record = read_details(output)
-    numbers = load_json(output / "export/numbers.json")
+    numbers = load_json(output / "numbers.json")
     assert numbers["models"] == results["models"]
     assert numbers["cells"] == results["cells"]
     assert record["inputs"]["analysis"]["run_id"] == analysis_id
     assert record["inputs"]["compute"]["run_id"] == identity
-    assert all((output / "export" / name).is_file() for name in recipe.FIGURES)
-    assert "validation accuracy" in (output / "export/coba_curves.svg").read_text()
-    assert presentation_id not in (output / "export/coba_curves.svg").read_text()
+    assert all((output / name).is_file() for name in recipe.FIGURES)
+    assert "validation accuracy" in (output / "coba_curves.svg").read_text()
+    assert presentation_id not in (output / "coba_curves.svg").read_text()
     assert not (output / "presentation").exists()
     assert not (repo / ".artifacts").exists()
     assert payload_digest(bank) == before
-    assert discover_runs(repo / "experiments")[0]["id"] == presentation_id
+    assert not list((repo / "experiments").glob("archive/exp*/data/run[0-9]*"))
 
 
 @pytest.mark.parametrize(
@@ -185,33 +177,33 @@ def test_stages_pin_sources_preserve_measurements_and_never_publish(repo):
 )
 def test_invalid_scientific_evidence_leaves_only_hidden_failure(repo, mutation, match):
     identity, _ = make_compute(repo, mutation=mutation)
-    with pytest.raises(PingstoreError, match=match):
+    with pytest.raises(ValueError, match=match):
         analyse.analyse(identity)
-    assert not list((repo / "experiments/exp024/data").glob("exp024-*"))
-    assert list((repo / "experiments/exp024/data").glob(".exp024-*.tmp"))
+    assert not list((repo / "experiments/archive/exp024/data").glob("exp024-*"))
+    assert not (repo / "experiments/archive/exp024/data/live").exists()
     assert not (repo / ".artifacts").exists()
 
 
 def test_missing_cell_and_tampered_sources_are_rejected(repo):
     identity, bank = make_compute(repo)
-    target = bank / "export/coba__off__seed42/metrics.json"
+    target = bank / "coba__off__seed42/metrics.json"
     target.unlink()
-    with pytest.raises((PingstoreError, FileNotFoundError)):
+    with pytest.raises((ValueError, FileNotFoundError)):
         analyse.analyse(identity)
     resign(bank)
-    with pytest.raises((PingstoreError, FileNotFoundError)):
+    with pytest.raises((ValueError, FileNotFoundError)):
         analyse.analyse(identity)
 
 
 def test_present_rejects_wrong_stage_and_uses_explicit_compute_identity(repo):
     identity, bank = make_compute(repo)
-    with pytest.raises(PingstoreError, match="not a analyse"):
+    with pytest.raises(ValueError, match="Input does not match"):
         present.present(identity)
     analysis_id = analyse.analyse(identity)
-    cfg = bank / "export/coba__off__seed42/config.json"
+    cfg = bank / "coba__off__seed42/config.json"
     cfg.write_text(cfg.read_text() + "\n")
     resign(bank)
-    assert present.present(analysis_id).endswith("-present")
+    assert Path(present.present(analysis_id)).is_dir()
 
 
 def test_diagnostics_use_endpoint_secant_absolute_threshold_and_first_crossing():
@@ -252,7 +244,7 @@ def test_presentation_does_not_invoke_analysis(repo, monkeypatch):
     present.present(analysis_id)
 
 
-@pytest.mark.parametrize("entrypoint", ["analyse.py", "present.py"])
+@pytest.mark.parametrize("entrypoint", ["analyse.py", "custom/plots.py"])
 def test_cli_requires_explicit_source_and_resolves_outside_repo(tmp_path, entrypoint):
     script = Path(__file__).parent / entrypoint
     result = subprocess.run(

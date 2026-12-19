@@ -97,13 +97,14 @@ if modal.is_local():
             str(SOURCE / directory),
             ignore=[
                 "**/data/**",
+                "**/.jobs/**",
+                ".jobs/**",
                 "**/__pycache__/**",
                 "**/*.pyc",
                 "**/.env",
                 "**/.env.*",
                 "index.json",
                 ".write.lock",
-                ".allocations.json",
             ],
         )
     for filename in ("pyproject.toml", "uv.lock"):
@@ -132,7 +133,7 @@ def compute(
     input_refs: dict | None = None,
     input_runs: list | None = None,
     submission: dict | None = None,
-) -> list[str]:
+) -> dict[str, int]:
     # Older image baselines contain tools/ instead of libraries/. Remove both
     # layouts before copying current sources, including local deletions.
     for directory in (*SOURCE_DIRS, "tools"):
@@ -156,12 +157,8 @@ def compute(
             f"worker SNNLab {version('snnlab')} does not match submitted lock {expected_snnlab}"
         )
     sys.path[:0] = [str(REMOTE), str(REMOTE / "libraries")]
-    from pingstore.library import (
-        initialize_layout,
-        run_root,
-        validate_operational_run_directory,
-        write_json_atomic,
-    )
+    from experiments.recordings import experiment_dir, read_recording, selected_input
+    from libraries.atomic import write_json_atomic
 
     if reservation["experiment"] != experiment:
         raise ValueError("unsupported experiment or mismatched reservation")
@@ -175,23 +172,19 @@ def compute(
     plan = (submission or {}).get("plan", {})
     if plan.get("arguments") != arguments or plan.get("environment") != environment:
         raise ValueError("worker command differs from dispatch receipt")
-    from pingstore.library import source_run
 
     results.reload()
     restore_inputs(REMOTE / "experiments", OUTPUT, input_runs or [])
     for pin in input_refs.values():
-        source_run(REMOTE / "experiments", pin["run_id"], reference=pin)
+        selected_input(REMOTE / "experiments", pin["run_id"], reference=pin)
     run_id = reservation["run_id"]
-    temporary = run_root(REMOTE / "experiments", run_id).with_name(f".{run_id}.tmp")
-    temporary.mkdir(parents=True)
-    initialize_layout(temporary, experiment)
-    write_json_atomic(temporary / ".reservation.json", reservation)
+    folder = experiment_dir(REMOTE / "experiments", experiment)
+    completed = folder / "data/live/compute"
+    before = read_recording(completed).run_id if completed.exists() else None
     worker_environment = dict(os.environ, **environment)
     command = [
         sys.executable,
-        f"experiments/{experiment}/code/compute.py",
-        "--run-id",
-        run_id,
+        str((folder / "code/compute.py").relative_to(REMOTE)),
         *arguments,
     ]
 
@@ -201,31 +194,25 @@ def compute(
         env=worker_environment,
         check=True,
     )
-    completed = run_root(REMOTE / "experiments", run_id)
-    validate_operational_run_directory(completed)
-    from pingstore.library import load_json
-
-    record = load_json(completed / "details.json")
+    result = read_recording(completed)
+    if result.run_id == before or result.record["stage"] != "compute":
+        raise ValueError("Worker produced no new compute result")
+    record = result.details
     if record["inputs"] != input_refs:
         raise ValueError("completed Modal compute used different inputs")
-    record["execution"]["modal"] = {
-        **(submission or {}),
-        "function_call_id": modal.current_function_call_id(),
-        "dispatch": dispatch,
-    }
+    record["origin"] = f"modal-{dispatch}"
     write_json_atomic(completed / "details.json", record)
-    validate_operational_run_directory(completed)
-    destination = run_root(OUTPUT.resolve() / dispatch / "experiments", run_id)
+    destination = OUTPUT / dispatch / "compute"
     staging = destination.with_name(f".{run_id}.tmp")
     staging.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(completed, staging)
-    validate_operational_run_directory(staging)
+    read_recording(staging)
     staging.rename(destination)
-    files = [
-        str(path.relative_to(destination))
+    files = {
+        str(path.relative_to(destination)): path.stat().st_size
         for path in sorted(destination.rglob("*"))
         if path.is_file()
-    ]
+    }
     write_json_atomic(
         OUTPUT.resolve() / dispatch / "completion.json",
         {"run_id": run_id, "dispatch": dispatch, "files": files},

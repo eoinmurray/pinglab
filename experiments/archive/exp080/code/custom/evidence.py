@@ -9,17 +9,14 @@ import math
 import re
 
 import numpy as np
-from pingstore.library import (
-    PingstoreError,
-    canonical_export_file,
-    file_sha256,
-    load_json,
-)
+
+from experiments.recordings import canonical_export_file, file_sha256
+from libraries.atomic import load_json
 
 
 def require(condition, message):
     if not condition:
-        raise PingstoreError(f"exp080 evidence: {message}")
+        raise ValueError(f"exp080 evidence: {message}")
 
 
 def dataset(record, count, names):

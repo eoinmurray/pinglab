@@ -4,13 +4,13 @@ import math
 from pathlib import PurePosixPath
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json
 
 from experiments.exp180.code.custom.checkpoints import (
     public_provenance,
     resolve_checkpoint,
 )
 from experiments.exp180.code.custom.recurrent_learning import recipe
+from libraries.atomic import load_json
 
 
 def finite(value, label, *, minimum=0.0, maximum=None):
@@ -21,7 +21,7 @@ def finite(value, label, *, minimum=0.0, maximum=None):
         or value < minimum
         or (maximum is not None and value > maximum)
     ):
-        raise PingstoreError(f"invalid or missing {label}")
+        raise ValueError(f"invalid or missing {label}")
     return float(value)
 
 
@@ -44,7 +44,7 @@ def checkpoint_tensors(path, train):
     state = torch.load(path, map_location="cpu", weights_only=True)
     shapes = recipe.checkpoint_shapes(train)
     if not isinstance(state, dict) or set(state) != set(shapes):
-        raise PingstoreError("checkpoint must contain exactly the six TR-05 matrices")
+        raise ValueError("checkpoint must contain exactly the six TR-05 matrices")
     for name, shape in shapes.items():
         value = state[name]
         if (
@@ -53,11 +53,11 @@ def checkpoint_tensors(path, train):
             or tuple(value.shape) != shape
             or not torch.isfinite(value).all()
         ):
-            raise PingstoreError(f"invalid checkpoint tensor {name}")
+            raise ValueError(f"invalid checkpoint tensor {name}")
         if name in ("W_ee.1", "W_ii.1") and torch.count_nonzero(value):
-            raise PingstoreError(f"unsupported same-population recurrence {name}")
+            raise ValueError(f"unsupported same-population recurrence {name}")
         if name in ("W_ei.1", "W_ie.1") and (value < 0).any():
-            raise PingstoreError(f"negative recurrent weight {name}")
+            raise ValueError(f"negative recurrent weight {name}")
     return state
 
 
@@ -71,19 +71,19 @@ def training_contract(bank):
         expected = recipe.training_settings(cell)
         for k, v in expected.items():
             if not _same(cfg.get(k), v):
-                raise PingstoreError(f"{name}: training {k} disagrees with recipe")
+                raise ValueError(f"{name}: training {k} disagrees with recipe")
         for key, value in recipe.RUNTIME_REQUIREMENTS.items():
             if key == "w_ee" and cfg.get(key) is None:
                 # Historical TR-05 configs omitted this inactive pathway;
                 # authenticate its zero matrices from the final checkpoint below.
                 continue
             if not _same(cfg.get(key), value):
-                raise PingstoreError(f"{name}: unsupported runtime setting {key}")
+                raise ValueError(f"{name}: unsupported runtime setting {key}")
         for key in ("input_rate", "surrogate_slope", "v_grad_dampen"):
             finite(cfg.get(key), key, minimum=1e-12)
         for key in ("n_hidden", "n_inh", "n_in", "n_out"):
             if type(cfg.get(key)) is not int or cfg[key] <= 0:
-                raise PingstoreError("invalid training population")
+                raise ValueError("invalid training population")
         split = cfg.get("dataset_split")
         expected_split = {
             "checkpoint_selection_partition": "validation",
@@ -97,7 +97,7 @@ def training_contract(bank):
         if not isinstance(split, dict) or any(
             not _same(split.get(key), value) for key, value in expected_split.items()
         ):
-            raise PingstoreError(
+            raise ValueError(
                 "training requires the retained train/validation/test split"
             )
         checkpoint = public_provenance(
@@ -106,9 +106,9 @@ def training_contract(bank):
         if cfg.get("w_ee") is None:
             checkpoint_tensors(bank / name / checkpoint["filename"], cfg)
         if checkpoint["epoch"] != cfg["epochs"] or checkpoint["training_cell"] != name:
-            raise PingstoreError("checkpoint identity differs")
+            raise ValueError("checkpoint identity differs")
         if cfg["n_in"] != 784 or cfg["n_out"] != 10:
-            raise PingstoreError("expected MNIST input population")
+            raise ValueError("expected MNIST input population")
         configs[name] = cfg
         checkpoints.append(checkpoint)
     return {"cells": cells, "configs": configs, "checkpoints": checkpoints}
@@ -121,10 +121,10 @@ def histories(bank, contract):
         m = load_json(bank / name / "metrics.json")
         rows = m.get("epochs", [])
         if len(rows) != contract["configs"][name]["epochs"]:
-            raise PingstoreError("incomplete training history")
+            raise ValueError("incomplete training history")
         for i, row in enumerate(rows, 1):
             if row.get("ep") != i:
-                raise PingstoreError("training epochs must be contiguous")
+                raise ValueError("training epochs must be contiguous")
             finite(row.get("acc"), "validation accuracy", maximum=100)
             for key in ("rate_e", "rate_i"):
                 finite(row.get(key), key)
@@ -139,7 +139,7 @@ def histories(bank, contract):
         if type(m.get("best_epoch")) is not int or not 1 <= m["best_epoch"] <= len(
             rows
         ):
-            raise PingstoreError("invalid selected epoch")
+            raise ValueError("invalid selected epoch")
         result[name] = m
     return result
 
@@ -159,16 +159,16 @@ def metric(path, train, job):
         "w_in_initial_zero_fraction",
     ):
         if not _same(c.get(key), train[key]):
-            raise PingstoreError(f"inference metric configuration differs: {key}")
+            raise ValueError(f"inference metric configuration differs: {key}")
     expected = {
         "dataset": "mnist",
         "evaluation_partition": "official_mnist_test",
         "evaluation_samples": job["samples"],
     }
     if any(c.get(k) != v for k, v in expected.items()):
-        raise PingstoreError("evaluation split or sample count differs")
+        raise ValueError("evaluation split or sample count differs")
     if type(m.get("n_total")) is not int or m["n_total"] != job["samples"]:
-        raise PingstoreError("incomplete sample count")
+        raise ValueError("incomplete sample count")
     acc = finite(m.get("best_acc"), "test accuracy", maximum=100)
     correct = m.get("n_correct")
     if (
@@ -176,14 +176,14 @@ def metric(path, train, job):
         or not 0 <= correct <= job["samples"]
         or not np.isclose(acc, 100 * correct / job["samples"])
     ):
-        raise PingstoreError("accuracy/count mismatch")
+        raise ValueError("accuracy/count mismatch")
     for key in ("hid", "inh"):
         finite(m.get("rates_hz", {}).get(key), f"{key} population rate")
     if PurePosixPath(c.get("load_weights", "")).parts[-2:] != (
         job["cell_name"],
         "weights_final.pth",
     ):
-        raise PingstoreError("metric checkpoint identity differs")
+        raise ValueError("metric checkpoint identity differs")
     return m
 
 
@@ -193,13 +193,13 @@ def recordings(directory, train, job):
         with np.load(directory / "pop_traces.npz", allow_pickle=False) as data:
             a = data["pop_e"]
             if data["dt"].ndim != 0 or not np.isclose(float(data["dt"]), train["dt"]):
-                raise PingstoreError("population trace timestep differs")
+                raise ValueError("population trace timestep differs")
             if (
                 a.shape != (job["samples"], round(train["t_ms"] / train["dt"]))
                 or not np.isfinite(a).all()
                 or (a < 0).any()
             ):
-                raise PingstoreError("invalid population traces")
+                raise ValueError("invalid population traces")
         return m
     if job["kind"] == "weights_dump":
         path = directory if directory.is_file() else directory / "weights_dump.npz"
@@ -210,12 +210,12 @@ def recordings(directory, train, job):
                     shape = shape[::-1]
                 a = data[key]
                 if a.shape != shape or not np.isfinite(a).all() or (a < 0).any():
-                    raise PingstoreError("invalid recurrent weights")
+                    raise ValueError("invalid recurrent weights")
         return None
     path = directory if directory.is_file() else directory / "recording.npz"
     with np.load(path, allow_pickle=False) as data:
         if not np.isclose(float(data["dt"]), train["dt"]):
-            raise PingstoreError("snapshot timestep differs")
+            raise ValueError("snapshot timestep differs")
         for key, population in (("spk_e", "n_hidden"), ("spk_i", "n_inh")):
             a = data[key]
             if a.ndim == 3 and a.shape[1] == 1:
@@ -224,19 +224,19 @@ def recordings(directory, train, job):
                 round(train["t_ms"] / train["dt"]),
                 train[population],
             ) or not np.all((a == 0) | (a == 1)):
-                raise PingstoreError("invalid snapshot shape or spikes")
+                raise ValueError("invalid snapshot shape or spikes")
         for key, expected in (("n_e", train["n_hidden"]), ("n_i", train["n_inh"])):
             if (
                 data[key].ndim != 0
                 or data[key].dtype.kind not in "iu"
                 or int(data[key]) != expected
             ):
-                raise PingstoreError("snapshot population differs")
+                raise ValueError("snapshot population differs")
         label = data["label"]
         if (
             label.ndim != 0
             or label.dtype.kind not in "iu"
             or not 0 <= int(label) < train["n_out"]
         ):
-            raise PingstoreError("invalid snapshot label")
+            raise ValueError("invalid snapshot label")
     return None

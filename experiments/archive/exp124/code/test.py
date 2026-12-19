@@ -1,12 +1,11 @@
 """Check calibrated semantics and the native compute/analyse/present contract.
 
 The integration fixture uses synthetic cochlear events in an isolated temporary
-Pingstore, so tests neither download SHD nor claim new benchmark evidence. Native
+local experiment, so tests neither download SHD nor claim new benchmark evidence. Native
 training, replay, snapshot retention and downstream validation still execute.
 """
 
 import copy
-import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,12 +13,17 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from experiments.exp124.code import analyse, compute, dataset, present, recipe
-from experiments.exp124.code.custom.extensions import class_balanced_cross_entropy
-from pingstore import core
-from pingstore.library import load_json
 from snnlab.analysis import spike_autocorrelogram
 from snnlab.sim import NetworkSnapshot, load_training_checkpoint
+
+from experiments.archive.exp124.code import analyse, compute, dataset, recipe
+from experiments.archive.exp124.code.custom import plots as present
+from experiments.archive.exp124.code.custom.extensions import (
+    class_balanced_cross_entropy,
+)
+from experiments.fixtures import fixture_stage, plot_result
+from experiments.recordings import selected_input
+from libraries.atomic import load_json
 
 
 def test_configuration_is_fresh_and_validated():
@@ -198,9 +202,6 @@ def test_native_pipeline_retains_evidence_and_validates_sources(
         return resolved
 
     monkeypatch.setattr(recipe, "configuration", fixture_configuration)
-    monkeypatch.setattr(
-        core, "capture_code", lambda *args: {"git_commit": "synthetic-fixture"}
-    )
     for module in (compute, analyse, present):
         monkeypatch.setattr(module, "REPO", tmp_path)
     monkeypatch.setenv("SNNLAB_DEVICE", "cpu")
@@ -255,7 +256,7 @@ def test_native_pipeline_retains_evidence_and_validates_sources(
         )
     entrypoint = compute.compute_parallel if parallel else compute.compute
     identity = entrypoint(protocol="local-check")
-    source = core.source_run(tmp_path / "experiments", identity)
+    source = selected_input(tmp_path / "experiments", identity)
     execution = source.details["execution"]
     assert execution["concurrency"]["mode"] == (
         "spawned_processes" if parallel else "sequential"
@@ -264,7 +265,14 @@ def test_native_pipeline_retains_evidence_and_validates_sources(
         assert len({worker["worker_pid"] for worker in execution["workers"]}) == 2
     assert set(execution["models"]) == set(cfg["models"])
     assert set(execution["recording_info"]) == set(cfg["models"])
-    assert len(list((tmp_path / "experiments/exp124/data").glob("exp124-*-compute"))) == 1
+    assert (
+        len(
+            list(
+                (tmp_path / "experiments/archive/exp124/data").glob("exp124-*-compute")
+            )
+        )
+        == 1
+    )
     for model in cfg["models"]:
         assert source.file(model, "circuit.svg").exists()
         for stage in ("start", "end"):
@@ -303,82 +311,22 @@ def test_native_pipeline_retains_evidence_and_validates_sources(
     )
     analysis_id = analyse.analyse(identity)
     presentation_id = present.present(analysis_id)
-    output = core.source_run(tmp_path / "experiments", presentation_id)
+    output = plot_result(presentation_id)
     numbers = load_json(output.file("numbers.json"))
     assert numbers["full_training"]["configuration"]["protocol"] == "local-check"
     assert "parameter_table" not in numbers
-    analysis = core.source_run(tmp_path / "experiments", analysis_id)
+    analysis = selected_input(tmp_path / "experiments", analysis_id)
     assert "parameter_table" not in load_json(analysis.file("results.json"))
     sample = load_json(analysis.file("raster_measurements.json"))
     for model in cfg["models"]:
         for acf in sample["models"][model]["autocorrelations"].values():
             assert any(value is not None for value in acf["correlation"])
-    # Render the actual report component from the original retained snapshots.
-    # The renderer gets no current recipe values or preformatted parameter rows.
-    site = Path(__file__).resolve().parents[3] / "site"
-    script = r"""
-import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { experimental_AstroContainer } from 'astro/container';
-import { readSnapshotEvidence } from './src/lib/snapshot-data.ts';
-const [root, id, temporary] = process.argv.slice(2);
-const evidence = await readSnapshotEvidence(id, {
-  experiment: 'exp124', runsRoot: root,
-  snapshots: { coba: 'coba/train/end/snapshot.json', ping: 'ping/train/end/snapshot.json' },
-});
-const require = createRequire(import.meta.resolve('astro'));
-const { transform } = require('@astrojs/compiler-rs');
-const compile = async (sourcePath, output, imports = {}) => {
-  const source = await readFile(sourcePath, 'utf8');
-  const compiled = transform(source, {
-    filename: sourcePath, internalURL: import.meta.resolve('astro/compiler-runtime'),
-    resultScopedSlot: true, resolvePath: specifier => specifier,
-  });
-  assert.deepEqual(compiled.diagnostics.filter(item => item.severity === 'error'), []);
-  const code = compiled.code
-    .replace(/^import "[^"\n]+\?astro&type=style[^"\n]*";\n/gm, '')
-    .replace(/from "([^"\n]+)"/g, (_, name) => `from "${imports[name] ?? import.meta.resolve(name)}"`);
-  await writeFile(output, code);
-  return (await import(pathToFileURL(output).href)).default;
-};
-const tablePath = join(temporary, 'Table.mjs');
-await compile(resolve('src/components/Table.astro'), tablePath);
-const parameters = await compile(resolve('../experiments/exp124/report/ParameterTable.astro'), join(temporary, 'Parameters.mjs'), {
-  '../../../site/src/components/Table.astro': pathToFileURL(tablePath).href,
-});
-const render = async data => (await experimental_AstroContainer.create()).renderToString(parameters, { props: { evidence: data } });
-const html = await render(evidence);
-assert.match(html, /100 ms/);  // The fixture's recorded duration, not the recipe's 1,000 ms.
-assert.match(html, /0.05 \/ 0.025 µS/);
-assert.match(html, /0.000005 \/ 0.00002 \/ 0.01/);
-assert.match(html, /20 \/ — ms/);
-assert.match(html, /equal-class cross-entropy/);
-assert.match(html, /exp124-r001-compute/);
-assert.match(await render(undefined), /Unavailable/);
-const missing = structuredClone(evidence);
-missing.snapshots.ping = undefined;
-assert.match(await render(missing), /Unavailable/);
-await writeFile(join(temporary, 'snapshot-parameters.html'), html);
-"""
-    checked = subprocess.run(
-        [
-            "node",
-            "--experimental-strip-types",
-            "--input-type=module",
-            "-",
-            str(tmp_path / "experiments"),
-            presentation_id,
-            str(tmp_path),
-        ],
-        input=script,
-        cwd=site,
-        text=True,
-        capture_output=True,
-    )
-    assert checked.returncode == 0, checked.stdout + checked.stderr
+    # The static article is bound to the historical export, not this test run.
+    article = Path(__file__).resolve().parents[1] / "report"
+    html = (article / "index.html").read_text()
+    assert "equal-class cross-entropy" in html
+    assert "exp124-r003-compute" in html
+    assert load_json(article / "assets/evidence.json")["experiment"] == "exp124"
     for model in cfg["models"]:
         assert output.file(f"{model}_sample_raster.svg").exists()
         graph = analyse.network_definition(source, model, "graph.json")
@@ -390,7 +338,11 @@ await writeFile(join(temporary, 'snapshot-parameters.html'), html);
             if element.tag.endswith("}svg")
         }
         assert expected <= labels
-    assert {path.name for path in output.export.iterdir()} == {
+    assert {
+        path.name
+        for path in output.export.iterdir()
+        if path.name not in {"details.json", "run.json"}
+    } == {
         "numbers.json",
         "full_coba_training_curves.svg",
         "full_ping_training_curves.svg",
@@ -437,7 +389,7 @@ def test_execution_allocation_preserves_model_order_and_cpu_budget(monkeypatch):
     )
 
 
-def test_cli_selects_parallel_entrypoint_and_preserves_run_id(monkeypatch):
+def test_cli_selects_parallel_entrypoint_without_reservation(monkeypatch):
     calls = []
     monkeypatch.setattr(
         compute, "compute", lambda **kw: calls.append(("sequential", kw))
@@ -446,12 +398,10 @@ def test_cli_selects_parallel_entrypoint_and_preserves_run_id(monkeypatch):
         compute, "compute_parallel", lambda **kw: calls.append(("parallel", kw))
     )
     compute.main([])
-    compute.main(
-        ["--parallel", "--run-id", "exp124-r001-compute", "--protocol", "local-check"]
-    )
+    compute.main(["--parallel", "--protocol", "local-check"])
     assert calls == [
         ("sequential", dict(run_id=None, protocol="full")),
-        ("parallel", dict(run_id="exp124-r001-compute", protocol="local-check")),
+        ("parallel", dict(run_id=None, protocol="local-check")),
     ]
 
 
@@ -461,29 +411,26 @@ def failing_condition_worker(directory, item, index, *arguments):
 
 
 def test_parallel_worker_failure_does_not_publish_partial_run(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        core, "capture_code", lambda *args: {"git_commit": "synthetic-fixture"}
-    )
     monkeypatch.setattr(compute, "condition_worker", failing_condition_worker)
     cfg = recipe.configuration("local-check")
     items = [{"id": model, "device": "cpu"} for model in cfg["models"]]
     with (
         pytest.raises(RuntimeError, match="concurrent worker .* failed"),
-        core.stage_run(tmp_path, "exp124", "compute", configuration=cfg) as run,
+        fixture_stage(tmp_path, "exp124", "compute", configuration=cfg) as run,
     ):
         snapshot = run.scratch / "dataset.npz"
         np.savez(snapshot, labels=np.array([0]))
         compute.run_conditions(run, cfg, snapshot, None, items, 1, True)
-    runs = tmp_path / "experiments/exp124/data"
+    runs = tmp_path / "experiments/archive/exp124/data"
     assert not list(runs.glob("exp124-*-compute"))
-    assert not list(runs.glob(".*/export/recording.npz"))
+    assert not list(runs.glob(".*/recording.npz"))
 
 
 def test_modal_dispatcher_accepts_parallel_cli():
     from modal_dispatcher.request import execution_environment, validate_request
 
     entrypoint = validate_request(
-        Path(__file__).resolve().parents[3],
+        Path(__file__).resolve().parents[4],
         "exp124",
         ["--parallel"],
         execution_environment("H100:2", 8),

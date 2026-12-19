@@ -127,7 +127,7 @@ def configuration(
 
 def author_network(cfg):
     """Compile one motor neuron population, shared by both controller sides."""
-    from experiments.exp152.code.custom.elevate import DEFINITION, register
+    from experiments.archive.exp152.code.custom.elevate import DEFINITION, register
 
     register()
     dt_ms, neurons = cfg["dt_ms"], cfg["neurons"]

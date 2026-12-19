@@ -1,7 +1,6 @@
 """Baseline scientific adapter, based on exp025."""
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json, write_json_atomic
 
 from experiments.exp180.code.custom.baseline import inputs, recipe
 from experiments.exp180.code.custom.baseline.source_exp044_custom_evidence import (
@@ -11,6 +10,7 @@ from experiments.exp180.code.custom.checkpoints import (
     public_provenance,
     resolve_checkpoint,
 )
+from libraries.atomic import load_json, write_json_atomic
 
 MEASUREMENT = {
     "schema": "exp025.full-mnist-baseline/v1",
@@ -40,7 +40,7 @@ def canonical_evidence(bank):
                 "fr_reg_upper_strength": 0.0,
             }
             if any(cfg.get(k) != v for k, v in expected.items()):
-                raise PingstoreError(f"{name}: full-MNIST training contract differs")
+                raise ValueError(f"{name}: full-MNIST training contract differs")
             split = cfg.get("dataset_split", {})
             if any(
                 split.get(k) != v
@@ -54,18 +54,18 @@ def canonical_evidence(bank):
                     "checkpoint_selection_partition": "validation",
                 }.items()
             ):
-                raise PingstoreError(f"{name}: full-MNIST data split differs")
+                raise ValueError(f"{name}: full-MNIST data split differs")
             rows = load_json(unit / "metrics.json").get("epochs", [])
             if len(rows) != 50 or [r.get("ep") for r in rows] != list(range(1, 51)):
-                raise PingstoreError(f"{name}: incomplete training history")
+                raise ValueError(f"{name}: incomplete training history")
             acc = np.asarray([r["acc"] for r in rows], dtype=float)
             if not np.isfinite(acc).all() or np.any((acc < 0) | (acc > 100)):
-                raise PingstoreError(f"{name}: invalid validation accuracy")
+                raise ValueError(f"{name}: invalid validation accuracy")
             if any(r.get("samples") != 54000 for r in rows):
-                raise PingstoreError(f"{name}: optimizer sample counts differ")
+                raise ValueError(f"{name}: optimizer sample counts differ")
             checkpoint = public_provenance(resolve_checkpoint(unit, "final_epoch"))
             if checkpoint["epoch"] != 50 or checkpoint["training_cell"] != name:
-                raise PingstoreError(f"{name}: final checkpoint differs")
+                raise ValueError(f"{name}: final checkpoint differs")
             checkpoints.append(checkpoint)
             histories.append(acc)
             if seed == 42:
@@ -75,7 +75,7 @@ def canonical_evidence(bank):
                     .get(name, {})
                 )
                 if diagnostic.get("checkpoint") != checkpoint:
-                    raise PingstoreError(f"{name}: diagnostic checkpoint differs")
+                    raise ValueError(f"{name}: diagnostic checkpoint differs")
                 recorded_cfg = diagnostic.get("execution_records", {}).get(
                     "config.json", {}
                 )
@@ -90,7 +90,7 @@ def canonical_evidence(bank):
                         "infer": True,
                     }.items()
                 ):
-                    raise PingstoreError(f"{name}: diagnostic selection differs")
+                    raise ValueError(f"{name}: diagnostic selection differs")
                 path = bank.file(f"snapshots/{name}", "recording.npz")
                 recordings[model] = snapshot(path, cfg["dt"], cfg)
         curves[model] = {

@@ -9,20 +9,28 @@ import sys
 from itertools import pairwise
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
+import os
 import shutil
 
 import numpy as np
-from experiments.exp147.code.recipe import validate_configuration
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
 from scipy.special import expit
+
+from experiments.archive.exp147.code.recipe import validate_configuration
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 
 def analyse(*, source, run_id=None):
-    computed = source_run(
+    computed = selected_input(
         REPO / "experiments", source, experiment="exp147", stage="compute"
     )
     cfg = computed.details["execution"]["configuration"]
@@ -30,17 +38,31 @@ def analyse(*, source, run_id=None):
     with np.load(computed.file("traces.npz")) as data:
         numbers = validate_and_measure(data, cfg)
     numbers["timing"] = load_json(computed.file("timing.json"))
-    with stage_run(
-        REPO,
-        "exp147",
-        "analyse",
-        inputs={"compute": computed},
-        configuration=cfg,
-        run_id=run_id,
-    ) as run:
-        write_json_atomic(run.export / "results.json", numbers)
-        shutil.copyfile(computed.file("traces.npz"), run.export / "traces.npz")
-    return run.run_id
+    target_dir = REPO / "experiments/archive" / "exp147" / "data/live"
+    stage_inputs = {"compute": computed}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp147", "analyse", cfg, stage_inputs)
+        write_json_atomic(result_dir / "results.json", numbers)
+        shutil.copyfile(computed.file("traces.npz"), result_dir / "traces.npz")
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def current_waveforms(cfg):
@@ -174,6 +196,9 @@ def validate_and_measure(data, cfg):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.add_argument(
+        "--source",
+        default="exp147/live/compute",
+    )
+    parser.set_defaults(run_id=None)
     analyse(**vars(parser.parse_args()))

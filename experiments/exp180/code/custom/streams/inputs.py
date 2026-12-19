@@ -1,9 +1,8 @@
 """Streams scientific adapter, based on exp082."""
 
-from pingstore.library import PingstoreError, load_json
-
 from experiments.exp180.code.custom.context import component, resolve
 from experiments.exp180.code.custom.streams import recipe
+from libraries.atomic import load_json
 
 
 def source(repo, identity, stage, *, experiment=recipe.SLUG, reference=None):
@@ -21,7 +20,7 @@ def execution(repo, stage, *, sources, configuration=None, **options):
 def configuration(run):
     cfg = recipe.validate_configuration(run.details["execution"].get("configuration"))
     if set(run.details["inputs"]) != {"bank"}:
-        raise PingstoreError("exp082 compute must pin exactly one bank")
+        raise ValueError("exp082 compute must pin exactly one bank")
     return cfg
 
 
@@ -47,12 +46,12 @@ def compute_evidence(repo, run):
         expected["schema"] = "exp082.compute/v3"
         expected["showcase"] = evidence.validate_showcase(run.export)
         if expected["showcase"].get("training_contract") != contract:
-            raise PingstoreError("combined showcase training contract differs")
+            raise ValueError("combined showcase training contract differs")
         if (
             run.details.get("showcase_configuration")
             != expected["showcase"]["configuration"]
         ):
-            raise PingstoreError("combined showcase execution configuration differs")
+            raise ValueError("combined showcase execution configuration differs")
     historical = saved.get("condition_evidence") == "historical-aggregate/v1"
     if historical:
         evidence.validate_import(run, cfg)
@@ -62,6 +61,6 @@ def compute_evidence(repo, run):
             saved.get("image_stream_bank"), cfg
         )
     if saved != expected:
-        raise PingstoreError("compute evidence differs from pinned bank and recipe")
+        raise ValueError("compute evidence differs from pinned bank and recipe")
     evidence.validate_compute(run.export, cfg, historical=historical)
     return cfg, bank, contract

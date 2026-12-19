@@ -6,14 +6,47 @@ import sys
 from pathlib import Path
 from time import perf_counter
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT), str(ROOT / "libraries")]
+import os
+import shutil
+
 import numpy as np
 import torch
-from experiments.exp170.code import recipe
-from pingstore.library import file_sha256, source_run, stage_run
 from scipy.signal import lfilter
 from snnlab.sim import NetworkSnapshot, load_runtime_state
+
+from experiments.archive.exp170.code import recipe
+from experiments.recordings import (
+    describe_trial,
+    file_sha256,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
+
+
+def preserve_inputs(target_dir, stage_inputs, recording_input):
+    """Keep local source files that this replacement would displace."""
+    for input_record in stage_inputs.values():
+        if (
+            input_record is not recording_input
+            and input_record.directory.parent == target_dir
+        ):
+            archive = (
+                target_dir.parent
+                / "archive"
+                / ("upstream-" + input_record.run_id.split("-")[1])
+            )
+            if not archive.exists():
+                with replacement(archive) as copy:
+                    shutil.copytree(target_dir, copy, dirs_exist_ok=True)
+            if (
+                load_json(archive / input_record.directory.name / "run.json")
+                != input_record.record
+            ):
+                raise ValueError("Conflicting upstream archive")
 
 
 def measure(events, g):
@@ -36,7 +69,7 @@ def measure(events, g):
 def read_evidence(computed):
     cfg = computed.details["execution"]["configuration"]
     pin = computed.details["inputs"]["bank"]
-    bank = source_run(
+    bank = selected_input(
         ROOT / "experiments",
         pin["run_id"],
         experiment="exp022",
@@ -206,7 +239,7 @@ def validate(computed):
 
 
 def validate_poisson_draw(computed, cfg, target, events, amp):
-    from experiments.exp170.code.compute import (
+    from experiments.archive.exp170.code.compute import (
         fit_events,
         poisson_expected_moments,
         poisson_parameters,
@@ -231,32 +264,55 @@ def validate_poisson_draw(computed, cfg, target, events, amp):
 
 def analyse(identity, *, run_id=None):
     started = perf_counter()
-    computed = source_run(
+    computed = selected_input(
         ROOT / "experiments", identity, experiment=recipe.SLUG, stage="compute"
     )
     results = validate(computed)
-    with stage_run(
-        ROOT,
-        recipe.SLUG,
-        "analyse",
-        inputs={"compute": computed},
-        configuration={
-            "measurement": "Full-trial event counts, conductance moments, pairwise correlations and raw E rates"
-        },
-        run_id=run_id,
-    ) as run:
-        (run.export / "results.json").write_text(json.dumps(results, indent=2) + "\n")
-        run.details["execution"].update(
+    target_dir = ROOT / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"compute": computed}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        preserve_inputs(target_dir, stage_inputs, recording_input)
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG,
+            "analyse",
+            {
+                "measurement": "Full-trial event counts, conductance moments, pairwise correlations and raw E rates"
+            },
+            stage_inputs,
+        )
+        (result_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+        trial_metadata["execution"].update(
             no_simulation=True, elapsed_seconds=perf_counter() - started
         )
         computed.check_unchanged()
-    print(run.run_id, flush=True)
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    print(trial_metadata["run_id"], flush=True)
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--source", required=True)
-    p.add_argument("--run-id")
+    p.add_argument(
+        "--source",
+        default="exp170/live/compute",
+    )
+    p.set_defaults(run_id=None)
     args = p.parse_args()
     analyse(args.source, run_id=args.run_id)

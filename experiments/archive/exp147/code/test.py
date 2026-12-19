@@ -10,11 +10,12 @@ import copy
 import numpy as np
 import pytest
 import torch
-from experiments.exp147.code import recipe
-from experiments.exp147.code.analyse import validate_and_measure
-from experiments.exp147.code.custom.execution import execute, executor
 from scipy.special import expit
 from snnlab.sim import NetworkSnapshot, plan_graph
+
+from experiments.archive.exp147.code import recipe
+from experiments.archive.exp147.code.analyse import validate_and_measure
+from experiments.archive.exp147.code.custom.execution import execute, executor
 
 
 def arrays(result, cfg):

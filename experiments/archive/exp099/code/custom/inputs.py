@@ -8,12 +8,13 @@ select scientific evidence.
 from pathlib import Path
 
 import numpy as np
-from experiments.exp099.code import recipe
-from pingstore.library import PingstoreError, source_run
+
+from experiments.archive.exp099.code import recipe
+from experiments.recordings import selected_input
 
 
 def source(repo: Path, identity: str, stage: str, *, reference=None):
-    return source_run(
+    return selected_input(
         repo / "experiments",
         identity,
         stage=stage,
@@ -25,7 +26,7 @@ def source(repo: Path, identity: str, stage: str, *, reference=None):
 def configuration(run):
     cfg = run.details["execution"].get("configuration")
     if not isinstance(cfg, dict) or cfg.get("schema") != "exp099.recipe/v2":
-        raise PingstoreError("exp099 requires the private-afferent recipe v2")
+        raise ValueError("exp099 requires the private-afferent recipe v2")
     return cfg
 
 
@@ -37,7 +38,7 @@ def recording(compute):
     for pop in ("e", "i"):
         for key in (f"spk_{pop}", f"private_{pop}"):
             if key not in result or result[key].shape != (steps, cfg[f"n_{pop}"]):
-                raise PingstoreError(f"recording shape disagrees with recipe: {key}")
+                raise ValueError(f"recording shape disagrees with recipe: {key}")
     for key in (
         "mean_v_e",
         "mean_v_i",
@@ -53,5 +54,5 @@ def recording(compute):
             or result[key].shape != (steps,)
             or not np.isfinite(result[key]).all()
         ):
-            raise PingstoreError(f"missing or invalid recorded population mean: {key}")
+            raise ValueError(f"missing or invalid recorded population mean: {key}")
     return result

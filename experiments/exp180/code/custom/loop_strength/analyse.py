@@ -10,10 +10,10 @@ from importlib.metadata import version
 from time import monotonic
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json, write_json_atomic
 from snnlab.analysis import rhythmicity_metrics
 
 from experiments.exp180.code.custom.loop_strength import evidence, inputs, recipe
+from libraries.atomic import load_json, write_json_atomic
 
 MEASUREMENT = {
     "schema": "exp038.measurement/v2",
@@ -38,12 +38,12 @@ def rhythmicity_recording(path, train, job):
             or not np.isfinite(spikes).all()
             or not np.all((spikes == 0) | (spikes == 1))
         ):
-            raise PingstoreError("Rhythmicity requires the complete binary E recording")
+            raise ValueError("Rhythmicity requires the complete binary E recording")
         if (
             not np.isclose(float(archive["dt"]), dt)
             or int(archive["n_e"]) != spikes.shape[1]
         ):
-            raise PingstoreError("Rhythmicity recording timing or population differs")
+            raise ValueError("Rhythmicity recording timing or population differs")
         label = int(archive["label"])
     cfg = recipe.rhythmicity_configuration()
     result = rhythmicity_metrics(
@@ -78,10 +78,10 @@ def extend_analysis(identity, *, run_id=None, rhythmicity_source=None):
         "exp038.analysis/v2" if rhythmicity_source else "exp038.analysis/v1"
     )
     if result.get("schema") != expected_schema:
-        raise PingstoreError(f"Expected {expected_schema} to extend")
+        raise ValueError(f"Expected {expected_schema} to extend")
     pin = previous.details["inputs"]["compute"]
     if pin["run_id"] not in previous.record["depends_on"]:
-        raise PingstoreError("Retained analysis lacks its recorded compute dependency")
+        raise ValueError("Retained analysis lacks its recorded compute dependency")
     computed = resolve(
         REPO / "experiments",
         pin["run_id"],
@@ -108,7 +108,7 @@ def extend_analysis(identity, *, run_id=None, rhythmicity_source=None):
             != result["checkpoint_provenance"]
             or [job["ei_strength"] for job in envelope["jobs"]] != cfg["strengths"]
         ):
-            raise PingstoreError("Rhythmicity sweep provenance or grid differs")
+            raise ValueError("Rhythmicity sweep provenance or grid differs")
         sources["rhythmicity_compute"] = diagnostic
     with component(
         REPO,

@@ -1,21 +1,22 @@
 """Aggregate explicit completed computation; never simulate, draw or publish.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
 
 import numpy as np
-from experiments.exp047.code import recipe
-from experiments.exp047.code.custom import evidence, inputs
-from pingstore.library import PingstoreError, write_json_atomic
+
+from experiments.archive.exp047.code import recipe
+from experiments.archive.exp047.code.custom import evidence, inputs
+from libraries.atomic import write_json_atomic
 
 
 def analyse(identity, *, run_id=None):
@@ -38,13 +39,15 @@ def analyse(identity, *, run_id=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--source", required=True, help="explicit completed exp047 compute ID"
+        "--source",
+        default="exp047/live/compute",
+        help="explicit completed exp047 compute ID",
     )
-    parser.add_argument("--run-id", help="unused v4 identity reserved before dispatch")
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     try:
         analyse(args.source, run_id=args.run_id)
-    except (PingstoreError, OSError, KeyError, ValueError) as exc:
+    except (ValueError, OSError, KeyError) as exc:
         parser.exit(1, f"exp047 analyse: {exc}\n")
 
 

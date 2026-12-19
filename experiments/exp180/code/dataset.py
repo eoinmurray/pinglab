@@ -3,23 +3,41 @@
 from pathlib import Path
 
 import numpy as np
-from pingstore.library import PingstoreError, source_run
-from pingstore.live import fingerprint
 
 from experiments.exp180.code import recipe
+from experiments.recordings import selected_input
 
 ROOT = Path(__file__).resolve().parents[3] / "experiments"
+
+
+SOURCE_PATHS = {
+    "exp022-r001-compute": "exp022/archive/original-bank/compute",
+    "exp022-r037-compute": "exp022/archive/refractory-bank/compute",
+    "exp022-r038-compute": "exp022/archive/wilkes-bank/compute",
+    "exp022-r171047-compute": "exp022/archive/artificial-training-1/compute",
+    "exp022-r171048-compute": "exp022/archive/artificial-training-2/compute",
+    "exp022-r171049-compute": "exp022/archive/artificial-training-3/compute",
+    "exp022-r171050-compute": "exp022/archive/artificial-training-4/compute",
+    "exp022-r171051-compute": "exp022/archive/artificial-training-5/compute",
+    "exp022-r171052-compute": "exp022/archive/artificial-training-6/compute",
+    "exp054-r015-compute": "exp054/archive/rhythmicity/compute",
+    "exp054-r016-analyse": "exp054/archive/rhythmicity/analyse",
+    "exp117-r023-compute": "exp117/archive/mean-field/compute",
+    "exp117-r024-analyse": "exp117/archive/mean-field/analyse",
+}
 
 
 def sources():
     records = {}
     for experiment, pins in recipe.SOURCES.items():
         for identity in pins:
-            source = source_run(
-                ROOT, identity, experiment=experiment, stage=identity.rsplit("-", 1)[1]
+            source = selected_input(
+                ROOT,
+                SOURCE_PATHS[identity],
+                reference={"run_id": identity},
+                experiment=experiment,
+                stage=identity.rsplit("-", 1)[1],
             )
-            if fingerprint(source.directory) != recipe.FINGERPRINTS[identity]:
-                raise PingstoreError(f"Scientific source changed: {identity}")
             records[identity] = source
     return records
 
@@ -31,15 +49,14 @@ def test_indices(protocol):
 
 
 def test_frontier(evaluation, controls, records):
-    from pingstore.library import load_json
-
     from experiments.exp180.code.custom.artificial import recipe as artificial
     from experiments.exp180.code.custom.artificial.analyse import native_history
+    from libraries.atomic import load_json
 
     protocol = artificial.test_configuration()
     document = load_json(evaluation.file("test-results.json"))
     if document["protocol"] != protocol:
-        raise PingstoreError("Test protocol mismatch")
+        raise ValueError("Test protocol mismatch")
     with np.load(evaluation.file("test-subset.npz"), allow_pickle=False) as subset:
         labels = subset["labels"]
         ids = subset["indices"]
@@ -48,7 +65,7 @@ def test_frontier(evaluation, controls, records):
     by_cell = {row["cell_name"]: row for row in controls}
     cases = {row["label"]: row for row in document["cases"]}
     if len(cases) != len(recipe.TRAINING) or len(controls) != 12:
-        raise PingstoreError("Incomplete test frontier")
+        raise ValueError("Incomplete test frontier")
     for identity in recipe.TRAINING:
         training = records[identity]
         cfg = training.details["execution"]["configuration"]
@@ -77,14 +94,14 @@ def test_frontier(evaluation, controls, records):
             or not np.isfinite(counts).all()
             or (counts < 0).any()
         ):
-            raise PingstoreError(f"Invalid test data for {label}")
+            raise ValueError(f"Invalid test data for {label}")
         correct = int((scores.argmax(-1) == labels).sum())
         if (
             case["checkpoint_epoch"] != cfg["epochs"]
             or case["correct"] != correct
             or case["target_hz"] != cfg["rate_target_hz"]
         ):
-            raise PingstoreError(f"Test checkpoint or score mismatch: {label}")
+            raise ValueError(f"Test checkpoint or score mismatch: {label}")
         rate = float(counts.mean() / (cfg["duration_ms"] / 1000))
         np.testing.assert_allclose(rate, case["e_rate_hz"], rtol=1e-6)
         results.append(

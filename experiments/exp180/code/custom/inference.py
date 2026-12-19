@@ -11,7 +11,6 @@ import os
 import numpy as np
 import torch
 import torch.nn.functional as F
-from pingstore.library import PingstoreError, file_sha256, write_json_atomic
 from snnlab.lang import duration_steps
 from snnlab.sim import (
     GraphExecutor,
@@ -24,6 +23,8 @@ from snnlab.sim import (
 )
 
 from experiments.exp180.code.custom.snapshots import model_execution
+from experiments.recordings import file_sha256
+from libraries.atomic import write_json_atomic
 
 ROLES = {
     "best_validation": "weights.pth",
@@ -100,16 +101,14 @@ def checkpoint_tensors(path, training):
         "trainable_w_ii",
     ):
         if training.get(key, False) is not False:
-            raise PingstoreError(f"unsupported checkpoint dynamics: {key}")
+            raise ValueError(f"unsupported checkpoint dynamics: {key}")
     if training.get("dales_law") is not True:
-        raise PingstoreError("requires Dale-constrained bank weights")
+        raise ValueError("requires Dale-constrained bank weights")
     if training.get("hidden_sizes", [n_e]) != [n_e] or training["readout_mode"] not in (
         "mem-mean",
         "spike-count",
     ):
-        raise PingstoreError(
-            "requires one E/I layer with mean pre-reset voltage readout"
-        )
+        raise ValueError("requires one E/I layer with mean pre-reset voltage readout")
     shapes = {
         "W_ff.0": (n_in, n_e),
         "W_ff.1": (n_e, n_out),
@@ -120,7 +119,7 @@ def checkpoint_tensors(path, training):
     }
     state = torch.load(path, map_location="cpu", weights_only=True)
     if not isinstance(state, dict) or set(state) != set(shapes):
-        raise PingstoreError("checkpoint must contain exactly six matrices")
+        raise ValueError("checkpoint must contain exactly six matrices")
     for key, shape in shapes.items():
         value = state[key]
         if (
@@ -129,11 +128,11 @@ def checkpoint_tensors(path, training):
             or tuple(value.shape) != shape
             or not torch.isfinite(value).all()
         ):
-            raise PingstoreError(f"invalid checkpoint tensor: {key}")
+            raise ValueError(f"invalid checkpoint tensor: {key}")
         if key in ("W_ee.1", "W_ii.1") and torch.count_nonzero(value):
-            raise PingstoreError(f"unsupported same-population recurrence: {key}")
+            raise ValueError(f"unsupported same-population recurrence: {key}")
         if key in ("W_ei.1", "W_ie.1") and (value < 0).any():
-            raise PingstoreError(f"negative recurrent weight: {key}")
+            raise ValueError(f"negative recurrent weight: {key}")
     return state
 
 
@@ -192,7 +191,7 @@ def bind_model(bundle, training, state, *, scale=1.0, fresh_loop=None, device=No
     )
     parameters = model.parameter_map()
     if set(parameters) != set(PARAMETERS):
-        raise PingstoreError("graph parameter roles differ from checkpoint contract")
+        raise ValueError("graph parameter roles differ from checkpoint contract")
     with torch.no_grad():
         for name, key in PARAMETERS.items():
             value = state[key].clamp(min=0) if key.startswith("W_ff") else state[key]
@@ -201,7 +200,7 @@ def bind_model(bundle, training, state, *, scale=1.0, fresh_loop=None, device=No
             if name == "input_to_E.weight":
                 value = value * scale
             if parameters[name].shape != value.shape:
-                raise PingstoreError(f"graph/checkpoint shape mismatch: {name}")
+                raise ValueError(f"graph/checkpoint shape mismatch: {name}")
             parameters[name].copy_(value)
     return model.to(device or resolve_device("auto")).eval()
 
@@ -283,7 +282,7 @@ def _run_inference_batches(
                     or (value > steps).any()
                     or not torch.equal(value, value.floor())
                 ):
-                    raise PingstoreError("invalid population count reduction")
+                    raise ValueError("invalid population count reduction")
                 counts[label].append(
                     result.outputs[f"spk_{label}_count"].detach().cpu().numpy()
                 )
@@ -310,7 +309,7 @@ def _run_inference_batches(
                     scores.shape != (len(indices), training["n_out"])
                     or not torch.isfinite(scores).all()
                 ):
-                    raise PingstoreError("invalid class score reduction")
+                    raise ValueError("invalid class score reduction")
                 targets = torch.from_numpy(labels[indices]).to(device)
                 correct += int((scores.argmax(1) == targets).sum())
                 ce_sum += float(F.cross_entropy(scores, targets, reduction="sum"))
@@ -337,14 +336,14 @@ def _select_inference_inputs(*, training, request, cursor, device):
             or (pixels < 0).any()
             or (pixels > 1).any()
         ):
-            raise PingstoreError("invalid official MNIST test partition")
+            raise ValueError("invalid official MNIST test partition")
         if snapshot:
             index = request.get("sample_index")
             if index is None:
                 indices = np.flatnonzero(labels == request["digit"])
                 index = int(indices[request["sample"]])
             if not 0 <= index < len(labels):
-                raise PingstoreError("snapshot index out of range")
+                raise ValueError("snapshot index out of range")
             selected = np.array([index])
             # Historical snapshots encode on the device stream after CPU
             # initialization; non-CPU initialization consumes no device draws.
@@ -527,5 +526,5 @@ def run_inference(
             },
         )
         if file_sha256(checkpoint["path"]) != checkpoint["sha256"]:
-            raise PingstoreError("checkpoint changed during inference")
+            raise ValueError("checkpoint changed during inference")
         return metrics

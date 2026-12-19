@@ -27,12 +27,6 @@ jobs:
           path: pinglab
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@v5
-        with:
-          repository: eoinmurray/demolab
-          ref: 669348482b42f3d821b4764bb31f8fe19676e040 # demolab-v7.2.1
-          path: platform
-          persist-credentials: false
       - name: Select a revision from main
         id: source
         env:
@@ -43,21 +37,41 @@ jobs:
             git merge-base --is-ancestor "$REVISION" "$GITHUB_SHA"
             git checkout --detach "$REVISION"
           fi
-          # A rollback may select a pre-Demolab revision.
+          legacy=false
+          ref=47acd5bd9f79f4afdfba1484a71672796fe8c1af
+          if [[ -n "$REVISION" && ! -f homepage/index.html ]]; then
+            legacy=true
+            ref=669348482b42f3d821b4764bb31f8fe19676e040 # demolab-v7.2.1
+          fi
+          echo "legacy=$legacy" >> "$GITHUB_OUTPUT"
+          echo "platform_ref=$ref" >> "$GITHUB_OUTPUT"
           platform="$GITHUB_WORKSPACE/platform/demolab"
           if [[ -n "$REVISION" && ! -f demolab.yaml && -d system/publishing ]]; then
             platform="$PWD/system"
           fi
           echo "PUBLISHER=$platform/publishing" >> "$GITHUB_ENV"
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: eoinmurray/demolab
+          ref: ${{ steps.source.outputs.platform_ref }}
+          path: platform
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Test and build the Python publication
+        if: steps.source.outputs.legacy == 'false'
+        run: |
+          uv run --locked --project "$PUBLISHER" python -m unittest discover -s "$PUBLISHER"
+          uv run --locked --project "$PUBLISHER" "$PUBLISHER/build.py" --config "$PWD/demolab.yaml"
       - uses: oven-sh/setup-bun@v2
+        if: steps.source.outputs.legacy == 'true'
         with:
           bun-version: "1.4.2"
-      - name: Test and build the selected publication
+      - name: Build a legacy rollback
+        if: steps.source.outputs.legacy == 'true'
         run: |
           bun install --cwd "$PUBLISHER" --frozen-lockfile
           bun run --cwd "$PUBLISHER" test

@@ -3,7 +3,6 @@
 from pathlib import PurePosixPath
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json
 
 from experiments.exp180.code.custom.bank_fields import TRAINING_COMMON_FIELDS
 from experiments.exp180.code.custom.checkpoints import (
@@ -12,6 +11,7 @@ from experiments.exp180.code.custom.checkpoints import (
 )
 from experiments.exp180.code.custom.insertion_deletion import recipe
 from experiments.exp180.code.custom.validation import _same, finite
+from libraries.atomic import load_json
 
 
 def training_contract(bank):
@@ -48,21 +48,21 @@ def training_contract(bank):
         }
         for k, v in expected.items():
             if not _same(cfg.get(k), v):
-                raise PingstoreError(f"{name}: training {k} disagrees with recipe")
+                raise ValueError(f"{name}: training {k} disagrees with recipe")
         selected = {k: cfg[k] for k in TRAINING_COMMON_FIELDS if k not in varying}
         if common is None:
             common = selected
         elif not _same(common, selected):
-            raise PingstoreError(f"{name}: inconsistent common training recipe")
+            raise ValueError(f"{name}: inconsistent common training recipe")
         for key in ("n_hidden", "n_inh", "n_in", "n_out"):
             if type(cfg.get(key)) is not int or cfg[key] <= 0:
-                raise PingstoreError("invalid training population")
+                raise ValueError("invalid training population")
         split = cfg["dataset_split"]
         if (
             split.get("checkpoint_selection_partition") != "validation"
             or split.get("official_test_used_during_training") is not False
         ):
-            raise PingstoreError("training requires held-out checkpoint selection")
+            raise ValueError("training requires held-out checkpoint selection")
         checkpoint = public_provenance(
             resolve_checkpoint(bank / name, recipe.CHECKPOINT_ROLE)
         )
@@ -70,13 +70,13 @@ def training_contract(bank):
             not 1 <= checkpoint["epoch"] <= cfg["epochs"]
             or checkpoint["training_cell"] != name
         ):
-            raise PingstoreError("checkpoint identity differs")
+            raise ValueError("checkpoint identity differs")
         if (
             cfg["n_in"] != 784
             or cfg["n_hidden"] < recipe.EI_RASTER_N_E_PLOT
             or cfg["n_inh"] < recipe.EI_RASTER_N_I_PLOT
         ):
-            raise PingstoreError(
+            raise ValueError(
                 "training populations do not support the fixed raster sample"
             )
         configs[name] = cfg
@@ -92,10 +92,10 @@ def histories(bank, contract):
         m = load_json(bank / name / "metrics.json")
         rows = m.get("epochs", [])
         if len(rows) != contract["configs"][name]["epochs"]:
-            raise PingstoreError("incomplete training history")
+            raise ValueError("incomplete training history")
         for i, row in enumerate(rows, 1):
             if row.get("ep") != i:
-                raise PingstoreError("training epochs must be contiguous")
+                raise ValueError("training epochs must be contiguous")
             finite(row.get("acc"), "validation accuracy", maximum=100)
             if row.get("rate_e") is not None:
                 finite(row["rate_e"], "retained reference E rate")
@@ -113,7 +113,7 @@ def histories(bank, contract):
         if type(m.get("best_epoch")) is not int or not 1 <= m["best_epoch"] <= len(
             rows
         ):
-            raise PingstoreError("invalid selected epoch")
+            raise ValueError("invalid selected epoch")
         result[name] = m
     return result
 
@@ -132,12 +132,12 @@ def metric(path, train, job):
     )
     for k, v in expected.items():
         if not _same(c.get(k), v):
-            raise PingstoreError(f"inference metric configuration differs: {k}")
+            raise ValueError(f"inference metric configuration differs: {k}")
     if PurePosixPath(c.get("load_weights", "")).parts[-2:] != (
         job["cell_name"],
         "weights.pth",
     ):
-        raise PingstoreError("metric checkpoint identity differs")
+        raise ValueError("metric checkpoint identity differs")
     n = m.get("n_total")
     correct = m.get("n_correct")
     acc = finite(m.get("best_acc"), "test accuracy", maximum=100)
@@ -148,7 +148,7 @@ def metric(path, train, job):
         or not 0 <= correct <= n
         or not np.isclose(acc, 100 * correct / n)
     ):
-        raise PingstoreError("accuracy/count mismatch")
+        raise ValueError("accuracy/count mismatch")
     rates = m.get("rates_hz", {})
     hid = max((k for k in rates if k.startswith("hid")), default=None)
     finite(rates.get(hid), "hidden E rate")
@@ -160,12 +160,10 @@ def metric(path, train, job):
             or not _same(p.get("level"), job.get("applied_level", job["level"]))
             or not _same(p.get("dt_ms"), train["dt"])
         ):
-            raise PingstoreError("perturbation metric dose differs")
+            raise ValueError("perturbation metric dose differs")
         populations = p.get("populations", {})
         if set(populations) != {"e1", "i1"}:
-            raise PingstoreError(
-                "perturbation accounting requires both hidden populations"
-            )
+            raise ValueError("perturbation accounting requires both hidden populations")
         for key, size in (("e1", train["n_hidden"]), ("i1", train["n_inh"])):
             row = populations[key]
             expected_slots = round(train["t_ms"] / train["dt"]) * n * size
@@ -178,24 +176,24 @@ def metric(path, train, job):
             } or any(
                 type(v) is not int or not 0 <= v <= expected_slots for v in row.values()
             ):
-                raise PingstoreError("invalid perturbation counters")
+                raise ValueError("invalid perturbation counters")
             if (
                 row["slots"] != expected_slots
                 or row["transmitted_spikes"]
                 != row["raw_spikes"] + row["inserted_spikes"] - row["deleted_spikes"]
             ):
-                raise PingstoreError("perturbation accounting does not conserve spikes")
+                raise ValueError("perturbation accounting does not conserve spikes")
             if (
                 row["inserted_spikes"] > expected_slots - row["raw_spikes"]
                 or row["deleted_spikes"] > row["raw_spikes"]
             ):
-                raise PingstoreError("perturbation counters exceed available slots")
+                raise ValueError("perturbation counters exceed available slots")
             if (job["mode"] == "drop" and row["inserted_spikes"]) or (
                 job["mode"] == "add" and row["deleted_spikes"]
             ):
-                raise PingstoreError("perturbation counters contradict intervention")
+                raise ValueError("perturbation counters contradict intervention")
             if job["level"] == 0 and (row["inserted_spikes"] or row["deleted_spikes"]):
-                raise PingstoreError("zero dose changed spikes")
+                raise ValueError("zero dose changed spikes")
             recorded_rate = row["transmitted_spikes"] / (
                 n * size * train["t_ms"] / 1000
             )
@@ -205,7 +203,7 @@ def metric(path, train, job):
                 rtol=1e-5,
                 atol=1e-5,
             ):
-                raise PingstoreError("transmitted spikes disagree with population rate")
+                raise ValueError("transmitted spikes disagree with population rate")
     return m
 
 
@@ -234,7 +232,7 @@ def recordings(directory, train, job):
     path = directory if directory.is_file() else directory / "recording.npz"
     with np.load(path, allow_pickle=False) as data:
         if not np.isclose(float(data["dt"]), train["dt"]):
-            raise PingstoreError("snapshot timestep differs")
+            raise ValueError("snapshot timestep differs")
         for key, population in (("spk_e", "n_hidden"), ("spk_i", "n_inh")):
             a = data[key]
             if a.ndim == 3 and a.shape[1] == 1:
@@ -243,19 +241,19 @@ def recordings(directory, train, job):
                 round(train["t_ms"] / train["dt"]),
                 train[population],
             ) or not np.all((a == 0) | (a == 1)):
-                raise PingstoreError("invalid snapshot shape or spikes")
+                raise ValueError("invalid snapshot shape or spikes")
         for key, expected in (("n_e", train["n_hidden"]), ("n_i", train["n_inh"])):
             if (
                 data[key].ndim != 0
                 or data[key].dtype.kind not in "iu"
                 or int(data[key]) != expected
             ):
-                raise PingstoreError("snapshot population differs")
+                raise ValueError("snapshot population differs")
         label = data["label"]
         if (
             label.ndim != 0
             or label.dtype.kind not in "iu"
             or not 0 <= int(label) < train["n_out"]
         ):
-            raise PingstoreError("invalid snapshot label")
+            raise ValueError("invalid snapshot label")
     return None

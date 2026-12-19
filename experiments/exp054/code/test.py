@@ -6,15 +6,11 @@ bounded native checks validate numerical behavior without production runs.
 
 import numpy as np
 import pytest
-from pingstore import live as core
-from pingstore.library import (
-    PingstoreError,
-)
-from pingstore.live import read_stage, verify, workspace
 
 from experiments.exp054.code import analyse, compute, recipe
 from experiments.exp054.code import analyse as measurements
 from experiments.exp054.code.custom import evidence
+from experiments.recordings import metadata_hashes, read_recording
 
 
 def recording(cfg):
@@ -42,9 +38,6 @@ def recording(cfg):
 def lab(tmp_path, monkeypatch):
     for module in (compute, analyse):
         monkeypatch.setattr(module, "REPO", tmp_path)
-    monkeypatch.setattr(
-        core, "capture_code", lambda *a: {"git_commit": "fixture", "dirty": False}
-    )
     monkeypatch.setenv("PINGLAB_SMOKE", "1")
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
     calls = []
@@ -92,7 +85,7 @@ def test_population_recipe_and_input_channels(smoke):
         {**current, "tau_gaba_ms": 9.0},
         {**current, "dt_ms": 0.25},
     ):
-        with pytest.raises(PingstoreError, match="recipe"):
+        with pytest.raises(ValueError, match="recipe"):
             recipe.validate(invalid)
 
 
@@ -106,7 +99,7 @@ def test_raster_timestep_matches_recording_precision(tmp_path, dtype):
     evidence.raster(path, cfg)
     data["dt"] = np.nextafter(dtype(0.1), dtype(1.0))
     np.savez_compressed(path, **data)
-    with pytest.raises(PingstoreError, match="dimensions"):
+    with pytest.raises(ValueError, match="dimensions"):
         evidence.raster(path, cfg)
 
 
@@ -152,7 +145,7 @@ def test_bad_recordings_are_rejected(tmp_path, damage):
     else:
         data["e_t"] = data["e_t"].astype(object)
     np.savez(tmp_path / "rasters.npz", **data)
-    with pytest.raises((PingstoreError, ValueError)):
+    with pytest.raises((ValueError, ValueError)):
         evidence.raster(tmp_path / "rasters.npz", cfg)
 
 
@@ -197,18 +190,18 @@ def test_postburn_sparse_evidence_preserves_all_analysis_inputs(tmp_path):
         np.testing.assert_array_equal(original, selected)
     lean["recording_start_step"] = np.int32(burn + 1)
     np.savez_compressed(path, **lean)
-    with pytest.raises(PingstoreError, match="dimensions differ"):
+    with pytest.raises(ValueError, match="dimensions differ"):
         evidence.raster(path, cfg)
 
 
 def test_live_pipeline_and_failed_replacement(lab, monkeypatch):
     root, calls = lab
-    slot = workspace(root / "experiments", recipe.SLUG)
+    slot = root / "experiments" / recipe.SLUG / "data/live"
     compute.compute()
     assert len(calls) == 51
     analyse.analyse()
-    before = verify(slot)
-    assert read_stage(slot, "analyse").file("results.json").is_file()
+    before = metadata_hashes(slot)
+    assert read_recording(slot / "analyse").file("results.json").is_file()
 
     def fail(*args):
         raise RuntimeError("interrupted")
@@ -216,7 +209,7 @@ def test_live_pipeline_and_failed_replacement(lab, monkeypatch):
     monkeypatch.setattr(compute, "simulate_probe", fail)
     with pytest.raises(RuntimeError, match="interrupted"):
         compute.compute()
-    assert verify(slot) == before
-    read_stage(slot, "compute").file("recordings.json").write_text("{}")
-    with pytest.raises(PingstoreError):
+    assert metadata_hashes(slot) == before
+    read_recording(slot / "compute").file("recordings.json").write_text("{}")
+    with pytest.raises(ValueError):
         analyse.analyse()

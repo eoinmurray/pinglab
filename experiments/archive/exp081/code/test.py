@@ -1,12 +1,10 @@
 """Focused unit tests for the standalone EXP081 analytical runner.
 
-Run with `uv run pytest experiments/exp081/code/test.py`. Fixtures use temporary stores;
+Run with `uv run pytest experiments/archive/exp081/code/test.py`. Fixtures use temporary stores;
 bounded native checks validate numerical behavior without production runs.
 """
 
 from __future__ import annotations
-
-from pingstore.core import run_root
 
 import subprocess
 import sys
@@ -14,20 +12,18 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from experiments.exp081.code import analyse, compute, present
-from experiments.exp081.code import recipe as exp081
-from pingstore import core
-from pingstore.library import (
-    PingstoreError,
-    discover_runs,
-    initialize_layout,
-    load_json,
-)
-from pingstore.tests.fixtures import (
+
+from experiments.archive.exp081.code import analyse, compute
+from experiments.archive.exp081.code import recipe as exp081
+from experiments.archive.exp081.code.custom import plots as present
+from experiments.fixtures import (
+    fixture_path,
     payload_digest,
     read_details,
     write_fixture_json,
 )
+from experiments.recordings import metadata_hashes
+from libraries.atomic import load_json, write_json_atomic
 
 
 def test_zero_drive_has_zero_operating_point_and_variance() -> None:
@@ -57,9 +53,6 @@ def stage_repo(tmp_path, monkeypatch):
     for module in (compute, analyse, present):
         monkeypatch.setattr(module, "REPO", tmp_path)
     monkeypatch.setenv("EXP081_DEVICE", "cpu")
-    monkeypatch.setattr(
-        core, "capture_code", lambda *args: {"git_commit": "fixture", "dirty": False}
-    )
     cfg = exp081.configuration(smoke=True)
     cfg.update(
         input_rate_grid_hz=[0.0, 3.0, 25.0],
@@ -80,7 +73,11 @@ def stage_repo(tmp_path, monkeypatch):
 
 
 def run_directory(repo, identity):
-    return run_root(repo / "experiments", identity)
+    if Path(identity).is_absolute():
+        return Path(identity)
+    if "-r" in identity:
+        return fixture_path(repo / "experiments", identity)
+    return repo / "experiments/archive/exp081/data/live" / identity.split("-")[-1]
 
 
 def test_independent_stages_pin_v3_and_preserve_measurements(stage_repo, monkeypatch):
@@ -92,12 +89,12 @@ def test_independent_stages_pin_v3_and_preserve_measurements(stage_repo, monkeyp
     assert compute_record["inputs"] == {}
     before = payload_digest(upstream)
     artifact_units = {
-        p.name
-        for p in (upstream / "export").iterdir()
-        if p.is_dir() or p.suffix == ".svg"
+        p.name for p in upstream.iterdir() if p.is_dir() or p.suffix == ".svg"
     }
     assert sorted(
-        p.name for p in (upstream / "export").iterdir() if p.name not in artifact_units
+        p.name
+        for p in upstream.iterdir()
+        if p.name not in artifact_units | {"run.json", "details.json"}
     ) == [
         "distribution_samples.npz",
         "feature_samples.npz",
@@ -108,8 +105,8 @@ def test_independent_stages_pin_v3_and_preserve_measurements(stage_repo, monkeyp
     analysis_id = analyse.analyse(compute_id)
     analysis_root = run_directory(repo, analysis_id)
     with (
-        np.load(upstream / "export/feature_samples.npz") as raw,
-        np.load(analysis_root / "export/moments.npz") as moments,
+        np.load(upstream / "feature_samples.npz") as raw,
+        np.load(analysis_root / "moments.npz") as moments,
     ):
         np.testing.assert_array_equal(
             moments["empirical_mean_mV"], raw["samples_mV"].mean(axis=-1)
@@ -117,9 +114,9 @@ def test_independent_stages_pin_v3_and_preserve_measurements(stage_repo, monkeyp
         np.testing.assert_array_equal(
             moments["empirical_sd_mV"], raw["samples_mV"].std(axis=-1, ddof=1)
         )
-    with np.load(analysis_root / "export/histograms.npz") as histogram:
+    with np.load(analysis_root / "histograms.npz") as histogram:
         np.testing.assert_allclose(histogram["probability"].sum(axis=1), 1)
-    assert discover_runs(repo / "experiments") == []
+    assert not list((repo / "experiments").glob("archive/exp*/data/run[0-9]*"))
     monkeypatch.setattr(
         analyse, "analyse", lambda *a, **k: pytest.fail("upstream analysis")
     )
@@ -135,15 +132,15 @@ def test_independent_stages_pin_v3_and_preserve_measurements(stage_repo, monkeyp
     assert record["stage"] == "present"
     assert record["inputs"]["analysis"]["run_id"] == analysis_id
     assert record["inputs"]["compute"]["run_id"] == compute_id
-    assert all(p.is_file() for p in (output / "export").iterdir())
-    assert len(list((output / "export").glob("*.svg"))) == 4
-    assert load_json(output / "export/numbers.json") == load_json(
-        analysis_root / "export/results.json"
+    assert all(p.is_file() for p in output.iterdir())
+    assert len(list(output.glob("*.svg"))) == 4
+    assert load_json(output / "numbers.json") == load_json(
+        analysis_root / "results.json"
     )
     assert record["execution"]["configuration"] == cfg
     assert payload_digest(upstream) == before
     assert not (repo / ".artifacts").exists()
-    assert [r["id"] for r in discover_runs(repo / "experiments")] == [present_id]
+    assert not list((repo / "experiments").glob("archive/exp*/data/run[0-9]*"))
 
 
 @pytest.mark.parametrize("stage", ["compute", "analyse"])
@@ -151,11 +148,11 @@ def test_downstream_rejects_non_v4_even_when_typed(stage_repo, stage):
     repo, cfg = stage_repo
     identity = f"exp081-r001-{stage}"
     directory = run_directory(repo, identity)
-    initialize_layout(directory, "exp081")
+    directory.mkdir(parents=True)
     write_fixture_json(
         directory / "details.json",
         {
-            "schema": "pingstore.run/v3",
+            "schema": "pinglab.run/v3",
             "run_id": identity,
             "experiment": "exp081",
             "collection": "demo",
@@ -168,44 +165,45 @@ def test_downstream_rejects_non_v4_even_when_typed(stage_repo, stage):
             "payload_digest": payload_digest(directory),
         },
     )
-    with pytest.raises(PingstoreError, match="migrate old records"):
+    with pytest.raises(ValueError, match="migrate old records"):
         (analyse.analyse if stage == "compute" else present.present)(identity)
-    assert len(list((repo / "experiments/exp081/data").iterdir())) == 1
+    assert len(list((repo / "experiments/archive/exp081/data").iterdir())) == 1
 
 
 def test_wrong_stage_and_tampered_evidence_are_rejected(stage_repo):
     repo, _ = stage_repo
     identity = compute.compute()
-    with pytest.raises(PingstoreError, match="not a analyse"):
+    with pytest.raises(ValueError, match="Input does not match"):
         present.present(identity)
     analysis_id = analyse.analyse(identity)
     root = run_directory(repo, identity)
     manifest = load_json(root / "details.json")
     manifest["execution"]["configuration"]["seed"] = 999
-    write_fixture_json(root / "details.json", manifest)
-    with pytest.raises(PingstoreError, match="recipe or compute lineage"):
+    write_json_atomic(root / "details.json", manifest)
+    with pytest.raises(ValueError, match="recipe|configuration|changed"):
         present.present(analysis_id)
-    with (root / "export/feature_samples.npz").open("ab") as stream:
-        stream.write(b"tampered")
-    assert analyse.analyse(identity).endswith("-analyse")
+    (root / "feature_samples.npz").write_bytes(b"invalid archive")
+    with pytest.raises(ValueError):
+        analyse.analyse(identity)
 
 
 def test_failed_analysis_remains_hidden(stage_repo):
     repo, _ = stage_repo
     identity = compute.compute()
     root = run_directory(repo, identity)
-    path = root / "export/feature_samples.npz"
+    path = root / "feature_samples.npz"
     with np.load(path) as data:
         arrays = dict(data)
     arrays["samples_mV"][0, 0, 0] = np.nan
     np.savez_compressed(path, **arrays)
     record = load_json(root / "details.json")
     record["payload_digest"] = payload_digest(root)
-    write_fixture_json(root / "details.json", record)
-    with pytest.raises(PingstoreError, match="sample shape"):
+    write_json_atomic(root / "details.json", record)
+    write_json_atomic(root.parent / "fingerprints.json", metadata_hashes(root.parent))
+    with pytest.raises(ValueError, match="sample shape"):
         analyse.analyse(identity)
-    assert not list((repo / "experiments/exp081/data").glob("exp081-*-analyse"))
-    assert list((repo / "experiments/exp081/data").glob(".exp081-*-analyse.tmp"))
+    assert not list((repo / "experiments/archive/exp081/data").glob("exp081-*-analyse"))
+    assert not (repo / "experiments/archive/exp081/data/live/analyse").exists()
 
 
 def test_zero_sample_summary_has_no_nonfinite_json():
@@ -219,7 +217,9 @@ def test_zero_sample_summary_has_no_nonfinite_json():
 
 @pytest.mark.parametrize("name", ["compute", "analyse", "present"])
 def test_stage_cli_help_and_explicit_sources(tmp_path, name):
-    script = Path(__file__).parent / f"{name}.py"
+    script = Path(__file__).parent / (
+        "custom/plots.py" if name == "present" else f"{name}.py"
+    )
     result = subprocess.run(
         [sys.executable, str(script), "--help"],
         cwd=tmp_path,
@@ -227,8 +227,8 @@ def test_stage_cli_help_and_explicit_sources(tmp_path, name):
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert "--run-id" in result.stdout
-    if name != "compute":
+    assert "--run-id" not in result.stdout
+    if name == "present":
         result = subprocess.run(
             [sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True
         )

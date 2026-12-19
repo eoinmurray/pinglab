@@ -4,8 +4,8 @@ This package exposes local scientific definitions for its independent stages.
 Importing it does not create runs, load scientific artifacts or launch execution.
 """
 
-from experiments.exp080.code.analyse import analyze
-from experiments.exp080.code.recipe import (
+from experiments.archive.exp080.code.analyse import analyze
+from experiments.archive.exp080.code.recipe import (
     EPOCHS_STANDARD,
     RATES_HZ,
     SEEDS,

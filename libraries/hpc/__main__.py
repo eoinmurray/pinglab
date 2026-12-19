@@ -10,22 +10,21 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from pingstore.core import run_root
-from pingstore.library import (
-    PingstoreError,
+from experiments.recordings import (
+    experiment_dir,
     file_sha256,
-    initialize_layout,
-    load_json,
-    source_run,
-    stage_reservation,
-    write_json_atomic,
+    metadata_hashes,
+    read_recording,
+    selected_input,
 )
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -40,11 +39,12 @@ def source_inputs(root, identities, *, include_ancestry=True):
 
     def visit(identity, reference=None):
         if identity in active:
-            raise PingstoreError("cycle in source ancestry")
-        source = source_run(root, identity, reference=reference)
+            raise ValueError("cycle in source ancestry")
+        source = selected_input(root, identity, reference=reference)
+        identity = source.run_id
         if identity in sources:
             if source.reference != sources[identity].reference:
-                raise PingstoreError("conflicting input references")
+                raise ValueError("conflicting input references")
             return
         active.add(identity)
         for upstream in source.record["depends_on"] if include_ancestry else ():
@@ -61,7 +61,15 @@ def plan(args, repo=REPO):
     """Resolve a shell-safe remote deployment without contacting CSD3."""
     if not re.fullmatch(r"exp[0-9]{3,}", args.experiment):
         raise ValueError("experiment must be an expXXX identifier")
-    entrypoint = f"experiments/{args.experiment}/code/{args.stage}.py"
+    entrypoint = (
+        (
+            experiment_dir(repo / "experiments", args.experiment)
+            / "code"
+            / f"{args.stage}.py"
+        )
+        .relative_to(repo)
+        .as_posix()
+    )
     if not (repo / entrypoint).is_file():
         raise ValueError(f"missing entrypoint: {entrypoint}")
     remote = PurePosixPath(args.remote_dir)
@@ -79,19 +87,6 @@ def plan(args, repo=REPO):
         path = PurePosixPath(environment)
         if not path.is_absolute() or ".." in path.parts or str(path) == "/":
             raise ValueError("environment must be an absolute existing virtualenv path")
-    reservation = None
-    if identity := getattr(args, "reserved_run", None):
-        reservation = stage_reservation(
-            run_root(repo / "experiments", identity).with_name(f".{identity}.tmp")
-        )
-        if (
-            reservation["run_id"] != identity
-            or reservation["experiment"] != args.experiment
-            or reservation["stage"] != args.stage
-            or arguments.count("--run-id") != 1
-            or arguments[arguments.index("--run-id") + 1 :][:1] != [identity]
-        ):
-            raise ValueError("reserved run must match the stage and explicit --run-id")
     commit = run(
         ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True
     ).stdout.strip()
@@ -128,7 +123,6 @@ def plan(args, repo=REPO):
         stage=args.stage,
         entrypoint=entrypoint,
         arguments=arguments,
-        reservation=reservation,
         cpus=args.cpus,
         gpus=args.gpus,
         inputs=args.input,
@@ -208,6 +202,15 @@ def deploy(args, repo=REPO):
         include_ancestry=payload["include_input_ancestry"],
     )
     payload["input_refs"] = [source.reference for source in sources.values()]
+    payload["previous"] = generation(
+        experiment_dir(repo / "experiments", args.experiment) / "data/live"
+    )
+    payload["selectors"] = {
+        key: selected_input(repo / "experiments", key).reference for key in args.input
+    }
+    for ref in payload["selectors"].values():
+        if ref["run_id"] not in sources:
+            raise ValueError("Input changed before dispatch")
     with tempfile.TemporaryDirectory(prefix="pinglab-hpc-") as temporary:
         staging = Path(temporary)
         run(
@@ -225,23 +228,6 @@ def deploy(args, repo=REPO):
                     source.directory,
                     arcname=f"inputs/{source.directory.relative_to(repo / 'experiments').as_posix()}",
                 )
-                group_record = source.directory.parent / "run.json"
-                if group_record.is_file():
-                    tar.add(
-                        group_record,
-                        arcname=f"inputs/{group_record.relative_to(repo / 'experiments').as_posix()}",
-                    )
-                aliases = (
-                    repo
-                    / "experiments"
-                    / source.record["experiment"]
-                    / "data/.legacy-runs.json"
-                )
-                if aliases.is_file():
-                    tar.add(
-                        aliases,
-                        arcname=f"inputs/{aliases.relative_to(repo / 'experiments').as_posix()}",
-                    )
         for source in sources.values():
             source.check_unchanged()
         directory = shlex.quote(payload["remote_dir"])
@@ -300,19 +286,91 @@ def worker(path):
     if dirty:
         raise ValueError("deployed checkout has uncommitted changes")
     for reference in payload["input_refs"]:
-        source_run(Path("experiments"), reference["run_id"], reference=reference)
-    if reservation := payload.get("reservation"):
-        directory = run_root(Path("experiments"), reservation["run_id"]).with_name(
-            f".{reservation['run_id']}.tmp"
-        )
-        if directory.exists():
-            if stage_reservation(directory) != reservation:
-                raise ValueError("worker reservation differs from submission")
-        else:
-            directory.mkdir(parents=True)
-            initialize_layout(directory, reservation["experiment"])
-            write_json_atomic(directory / ".reservation.json", reservation)
+        selected_input(Path("experiments"), reference["run_id"], reference=reference)
+    live = Path(payload["entrypoint"]).parents[1] / "data/live"
+    before = generation(live)
     run([sys.executable, payload["entrypoint"], *payload["arguments"]])
+    stage = payload["stage"]
+    result = generation(live)
+    if result.get(stage) == before.get(stage):
+        raise ValueError("No new stage result")
+    write_json_atomic(
+        path.parent / "completion.json",
+        dict(
+            job_id=os.environ["SLURM_JOB_ID"],
+            commit=commit,
+            experiment=payload["experiment"],
+            stage=stage,
+            generation=result,
+            files=inventory(live),
+        ),
+    )
+
+
+def generation(live):
+    return {
+        stage: read_recording(live / stage).run_id
+        for stage in ("compute", "analyse")
+        if (live / stage).exists()
+    }
+
+
+def inventory(live):
+    files = {}
+    for file in live.rglob("*"):
+        if file.is_symlink():
+            raise ValueError("Unexpected symbolic link")
+        if file.is_file():
+            files[file.relative_to(live).as_posix()] = file.stat().st_size
+    return files
+
+
+def collect(receipt, directory, repo=REPO):
+    """Import a completed Slurm transfer only into its original local generation."""
+    job = load_json(receipt)
+    if job["status"] == "collected":
+        return
+    marker = load_json(directory / "completion.json")
+    if job["status"] != "submitted" or any(
+        marker[key] != job[key] for key in ("job_id", "commit", "experiment", "stage")
+    ):
+        raise ValueError("Wrong deployment")
+    experiment = job["experiment"]
+    if not re.fullmatch("exp[0-9]{3}", experiment):
+        raise ValueError("Invalid experiment")
+    relative = (
+        experiment_dir(repo / "experiments", experiment).relative_to(repo) / "data/live"
+    )
+    source = directory / "repo" / relative
+    target = repo / relative
+    with replacement(target) as candidate:
+        if generation(target) != job["previous"]:
+            raise ValueError("Local results changed since dispatch")
+        if inventory(source) != marker["files"]:
+            raise ValueError("Incomplete transfer")
+        shutil.copytree(source, candidate, dirs_exist_ok=True, symlinks=True)
+        if (
+            inventory(candidate) != marker["files"]
+            or generation(candidate) != marker["generation"]
+        ):
+            raise ValueError("Transfer changed during collection")
+        stage = job["stage"]
+        result = read_recording(candidate / stage)
+        if result.record["experiment"] != experiment or result.record["stage"] != stage:
+            raise ValueError("Wrong stage")
+        if stage == "analyse":
+            compute = read_recording(candidate / "compute")
+            if compute.run_id not in result.record["depends_on"]:
+                raise ValueError("Mismatched analysis")
+        elif (candidate / "analyse").exists():
+            analysis = read_recording(candidate / "analyse")
+            if result.run_id not in analysis.record["depends_on"]:
+                raise ValueError("Stale analysis")
+        if load_json(candidate / "fingerprints.json") != metadata_hashes(candidate):
+            raise ValueError("Inconsistent stage metadata")
+        for selector, ref in job["selectors"].items():
+            selected_input(repo / "experiments", selector, reference=ref)
+    write_json_atomic(receipt, dict(job, status="collected"))
 
 
 def main(argv=None):
@@ -322,9 +380,7 @@ def main(argv=None):
         "deploy", help="preview or upload and submit an experiment", allow_abbrev=False
     )
     launch.add_argument("--experiment", required=True)
-    launch.add_argument(
-        "--stage", choices=("compute", "analyse", "present"), default="compute"
-    )
+    launch.add_argument("--stage", choices=("compute", "analyse"), default="compute")
     launch.add_argument("--host", default="csd3")
     launch.add_argument(
         "--remote-dir", required=True, help="new absolute deployment directory on CSD3"
@@ -350,9 +406,6 @@ def main(argv=None):
         help="transfer complete named runs without copying their provenance ancestors",
     )
     launch.add_argument(
-        "--reserved-run", help="transfer an existing local stage reservation"
-    )
-    launch.add_argument(
         "--environment",
         help="reuse an existing locked virtualenv; never sync or copy it",
     )
@@ -363,15 +416,20 @@ def main(argv=None):
     launch.add_argument(
         "arguments", nargs=argparse.REMAINDER, help="experiment arguments after --"
     )
+    receive = commands.add_parser("collect", help="collect a transferred deployment")
+    receive.add_argument("--receipt", type=Path, required=True)
+    receive.add_argument("--directory", type=Path, required=True)
     execute = commands.add_parser("worker", help=argparse.SUPPRESS)
     execute.add_argument("plan", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.action == "worker":
             worker(args.plan)
+        elif args.action == "collect":
+            collect(args.receipt, args.directory)
         else:
             deploy(args)
-    except (OSError, ValueError, PingstoreError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"HPC: {exc}\n")
 
 

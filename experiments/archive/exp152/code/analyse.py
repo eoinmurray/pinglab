@@ -13,10 +13,19 @@ from pathlib import Path
 
 import numpy as np
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
-from experiments.exp152.code.recipe import SIDES
-from pingstore.library import load_json, source_run, stage_run, write_json_atomic
+import os
+import shutil
+
+from experiments.archive.exp152.code.recipe import SIDES
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import load_json, replacement, write_json_atomic
 
 NODES = ("flexor", "extensor", "plant")
 TOPICS = tuple(
@@ -378,7 +387,7 @@ def cycle_metrics(
 
 
 def analyse(source, *, run_id=None):
-    upstream = source_run(
+    upstream = selected_input(
         REPO / "experiments", source, stage="compute", experiment="exp152"
     )
     cfg = upstream.details["execution"]["configuration"]
@@ -421,14 +430,21 @@ def analyse(source, *, run_id=None):
             and max(troughs) < np.rad2deg(centre - threshold)
         )
         summary["passed"] = all(summary["checks"].values())
-    with stage_run(
-        REPO,
-        "exp152",
-        "analyse",
-        inputs={"compute": upstream},
-        run_id=run_id,
-        configuration=cfg,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / "exp152" / "data/live"
+    stage_inputs = {"compute": upstream}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial("exp152", "analyse", cfg, stage_inputs)
         fields = (
             [
                 name + "_" + field
@@ -440,17 +456,27 @@ def analyse(source, *, run_id=None):
             + ["sensory_" + side + "_time_s" for side in SIDES]
         )
         np.savez_compressed(
-            run.export / "traces.npz", **{name: values[name] for name in fields}
+            result_dir / "traces.npz", **{name: values[name] for name in fields}
         )
         write_json_atomic(
-            run.export / "numbers.json", dict(configuration=cfg, **summary)
+            result_dir / "numbers.json", dict(configuration=cfg, **summary)
         )
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     print(run_summary(summary))
-    return run.run_id
+    return trial_metadata["run_id"]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--run-id")
+    parser.add_argument(
+        "--source",
+        default="exp152/live/compute",
+    )
+    parser.set_defaults(run_id=None)
     analyse(**vars(parser.parse_args()))

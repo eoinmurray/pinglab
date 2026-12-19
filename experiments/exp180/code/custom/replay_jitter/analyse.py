@@ -6,9 +6,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[5]
 
 import numpy as np
-from pingstore.library import PingstoreError, load_json, write_json_atomic
 
 from experiments.exp180.code.custom.replay_jitter import inputs, recipe
+from libraries.atomic import load_json, write_json_atomic
 
 MEASUREMENT = {
     "schema": "exp042.measurement/v2",
@@ -26,7 +26,7 @@ def finite(value, label):
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
     ):
-        raise PingstoreError(f"missing or nonfinite {label}")
+        raise ValueError(f"missing or nonfinite {label}")
     return float(value)
 
 
@@ -39,9 +39,7 @@ def measurement(metrics, job, cfg):
         or inh is None
         or metrics.get("n_total") != cfg["evaluation_samples"]
     ):
-        raise PingstoreError(
-            "missing population rates or wrong evaluation sample count"
-        )
+        raise ValueError("missing population rates or wrong evaluation sample count")
     result = {
         "condition": job["condition"],
         "seed": job["seed"],
@@ -62,7 +60,7 @@ def measurement(metrics, job, cfg):
         or not isinstance(transform.get("cells_checked_per_trial"), int)
         or transform["cells_checked_per_trial"] <= 0
     ):
-        raise PingstoreError("missing or invalid override spike-count invariant")
+        raise ValueError("missing or invalid override spike-count invariant")
     for key in (
         "input_spikes",
         "output_spikes",
@@ -75,13 +73,13 @@ def measurement(metrics, job, cfg):
             or not isinstance(transform.get(key), int)
             or transform[key] < 0
         ):
-            raise PingstoreError("invalid override transform diagnostics")
+            raise ValueError("invalid override transform diagnostics")
     result["override_transform"] = transform
     if (
         not 0 <= result["acc"] <= 100
         or min(result["e_rate_hz"], result["i_rate_hz"]) < 0
     ):
-        raise PingstoreError("invalid accuracy or firing rate")
+        raise ValueError("invalid accuracy or firing rate")
     if job["sigma_ms"] is not None:
         result["sigma_ms"] = job["sigma_ms"]
     return result
@@ -113,7 +111,7 @@ def analyse(identity, *, run_id=None):
     )
     retained = load_json(compute.file("evidence.json"))
     if retained["recipe"] != cfg or retained["jobs"] != recipe.jobs(cfg):
-        raise PingstoreError("Replay grid disagrees with recipe")
+        raise ValueError("Replay grid disagrees with recipe")
     with inputs.execution(
         REPO,
         "analyse",
@@ -129,7 +127,7 @@ def analyse(identity, *, run_id=None):
                 else compute.file(job["id"] + "--metrics.json")
             )
             if data.get("job") != job:
-                raise PingstoreError("retained condition does not match recipe")
+                raise ValueError("retained condition does not match recipe")
             groups[job["group"]].append(measurement(data["metrics"], job, cfg))
         write_json_atomic(
             run.export / "results.json",

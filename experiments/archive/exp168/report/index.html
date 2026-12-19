@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+
+<html lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1" name="viewport"/><meta content="AI/PING comparisons with and without EE/II recurrence, and a gain-only transition with fixed wiring." name="description"/><title>AI and PING</title>
+<link href="assets/favicon.ico" rel="icon" type="image/x-icon"/>
+<link href="assets/favicon.svg" rel="icon" type="image/svg+xml"/>
+<link as="font" crossorigin="" href="assets/fonts/cmunbx.ttf" rel="preload" type="font/ttf"/>
+<link as="font" crossorigin="" href="assets/fonts/cmunrm.ttf" rel="preload" type="font/ttf"/>
+<link as="font" crossorigin="" href="assets/fonts/IBMPlexSans-Regular.ttf" rel="preload" type="font/ttf"/>
+<link as="font" crossorigin="" href="assets/fonts/IBMPlexSans-Bold.ttf" rel="preload" type="font/ttf"/>
+<link href="assets/tokens.css?v=1bacc77e9d8e" rel="stylesheet"/><link href="assets/base.css?v=c5cf435534bb" rel="stylesheet"/><link href="assets/article.css?v=b68fa5f5c115" rel="stylesheet"/><script data-article="" defer="" src="assets/article.js?v=3cc3db704530"></script><meta content="7.2.1" name="demolab-version"/><link href="assets/archive.css" rel="stylesheet"/><link rel="stylesheet" href="assets/math/katex.min.css"></head>
+<body><a class="skip-link" href="#content">Skip to article</a><main id="content">
+<header class="article-header">
+<h1>AI and PING</h1>
+<div class="article-meta"><span class="authors">Eoin Murray</span><time datetime="2026-11-02">2 November 2026</time><span>Archive · exp168</span></div>
+</header>
+<nav aria-labelledby="contents" class="article-toc"><div><h2 id="contents">Contents</h2><ol><li><a href="#results"><span>I</span>Results</a></li>
+<li><a href="#a-executed-networks"><span>II</span>A. Executed networks</a></li>
+<li><a href="#b-fixed-wiring-input-gain-protocol"><span>III</span>B. Fixed-wiring input-gain protocol</a></li>
+<li><a href="#provenance"><span>IV</span>Evidence and availability</a></li>
+</ol></div></nav>
+<section class="article-abstract"><h2 id="abstract">Abstract</h2><p>We compared spiking E/I networks with EE/II recurrence enabled or absent. Both used the same timestep, duration, seed, populations, and neuron parameters. In each case, changing three external-drive settings produced a low-correlation AI-like state and a strongly rhythmic PING state. Thus both regimes can appear with or without EE/II recurrence.</p>
+<p>In a third comparison, the dense-input EE/II-on network transitions from AI-like
+activity to a strongly rhythmic PING-like state by reducing only external input
+gain to I, while wiring, sampled weights and source rate remain fixed.</p></section>
+<div class="article-body">
+
+<h2 id="results">I. Results</h2>
+<h3 id="with-eeii-recurrence">With EE/II recurrence</h3>
+<figure class="figure-wide" id="fig-recurrence-on"><div class="figure-visual"><a aria-label="Open Figure 1 at full size" class="figure-image" href="assets/figures/recurrence-on-rasters.svg"><img alt="AI-like activity and strongly rhythmic PING activity with EE and II recurrence enabled." class="astro-3j4ahvms" decoding="async" height="827" loading="lazy" src="assets/figures/recurrence-on-rasters.svg" width="1163"/></a></div><figcaption><strong>Figure 1.</strong> <p>A: AI-like state. B: PING state. Black points are E spikes; red points are I
+spikes. Both panels show the complete two-second measurement after the
+initial 50 ms. EE and II projections are present and active.</p></figcaption></figure>
+<figure class="table-wrap wide" id="parameter-differences-1"><div aria-label="EE/II-on parameter differences between AI and PING" class="source-table table-scroll" role="region" tabindex="0"><div class="table-scroll"><table><thead><tr><th scope="col">Parameter</th><th scope="col">AI-like</th><th scope="col">PING</th></tr></thead><tbody><tr><td>External rate</td><td>1.3 Hz/source</td><td>2.5 Hz/source</td></tr><tr><td>External connection probability</td><td>0.50%</td><td>5.0%</td></tr><tr><td>External→I gain</td><td>0.30</td><td>0.0</td></tr></tbody></table></div></div><figcaption><strong>Table 1.</strong> 
+  These are the only independent recorded settings that differ between the two
+  conditions. All other settings, including timestep, integration duration,
+  seed, populations, recurrent weights and neuron dynamics, are shared.
+  </figcaption></figure>
+<figure class="table-wrap wide"><div aria-label="EE/II-on state metrics" class="source-table table-scroll" role="region" tabindex="0"><div class="table-scroll"><table><thead><tr><th scope="col">Metric</th><th scope="col">AI-like</th><th scope="col">PING</th></tr></thead><tbody><tr><td>E rhythmicity contrast</td><td>0.027</td><td>1.0</td></tr><tr><td>I rhythmicity contrast</td><td>0.018</td><td>1.0</td></tr><tr><td>E firing rate (Hz)</td><td>8.1</td><td>26</td></tr><tr><td>I firing rate (Hz)</td><td>10</td><td>39</td></tr><tr><td>E median ISI CV</td><td>1.2</td><td>0.58</td></tr><tr><td>I median ISI CV</td><td>1.2</td><td>0.22</td></tr><tr><td>E cells qualifying for CV</td><td>1,200</td><td>4,000</td></tr><tr><td>I cells qualifying for CV</td><td>410</td><td>1,000</td></tr><tr><td>Mean pairwise correlation</td><td>0.00081</td><td>0.40</td></tr></tbody></table></div></div><figcaption><strong>Table 2.</strong> <p>SNNLab rhythmicity contrast is (central-lobe height minus first-trough depth)
+divided by their sum, using 1 ms bins and a 100 ms maximum lag. ISI CV uses
+at least 20 spikes per cell and a population median. Correlations use 200 E
+and 200 I cells in 20 ms bins. Values describe one selected native run.</p></figcaption></figure>
+<h3 id="without-eeii-recurrence">Without EE/II recurrence</h3>
+<figure class="figure-wide" id="fig-recurrence-off"><div class="figure-visual"><a aria-label="Open Figure 2 at full size" class="figure-image" href="assets/figures/recurrence-off-rasters.svg"><img alt="AI-like activity and strongly rhythmic PING activity with EE and II absent." class="astro-3j4ahvms" decoding="async" height="827" loading="lazy" src="assets/figures/recurrence-off-rasters.svg" width="1163"/></a></div><figcaption><strong>Figure 2.</strong> <p>A: AI-like state. B: strongly rhythmic PING state. The compiled graphs omit
+EE and II projections. Both panels use the same timestep and integration
+duration as the recurrence-on case.</p></figcaption></figure>
+<figure class="table-wrap wide" id="parameter-differences-3"><div aria-label="EE/II-off parameter differences between AI and PING" class="source-table table-scroll" role="region" tabindex="0"><div class="table-scroll"><table><thead><tr><th scope="col">Parameter</th><th scope="col">AI-like</th><th scope="col">PING</th></tr></thead><tbody><tr><td>External rate</td><td>1.3 Hz/source</td><td>2.5 Hz/source</td></tr><tr><td>External connection probability</td><td>0.50%</td><td>5.0%</td></tr><tr><td>External→I gain</td><td>0.30</td><td>0.0</td></tr></tbody></table></div></div><figcaption><strong>Table 3.</strong> 
+  These are the only independent recorded settings that differ between the two
+  conditions. All other settings, including timestep, integration duration,
+  seed, populations, recurrent weights and neuron dynamics, are shared.
+   The values match Table 1 because the same three external-drive parameters distinguish AI and PING in both recurrence implementations.</figcaption></figure>
+<figure class="table-wrap wide"><div aria-label="EE/II-off state metrics" class="source-table table-scroll" role="region" tabindex="0"><div class="table-scroll"><table><thead><tr><th scope="col">Metric</th><th scope="col">AI-like</th><th scope="col">PING</th></tr></thead><tbody><tr><td>E rhythmicity contrast</td><td>0.012</td><td>0.98</td></tr><tr><td>I rhythmicity contrast</td><td>0.017</td><td>1.0</td></tr><tr><td>E firing rate (Hz)</td><td>14</td><td>23</td></tr><tr><td>I firing rate (Hz)</td><td>23</td><td>41</td></tr><tr><td>E median ISI CV</td><td>1.2</td><td>0.75</td></tr><tr><td>I median ISI CV</td><td>1.0</td><td>0.051</td></tr><tr><td>E cells qualifying for CV</td><td>3,000</td><td>4,000</td></tr><tr><td>I cells qualifying for CV</td><td>990</td><td>1,000</td></tr><tr><td>Mean pairwise correlation</td><td>0.0034</td><td>0.25</td></tr></tbody></table></div></div><figcaption><strong>Table 4.</strong> <p>Metrics use the same definitions as Table 2. The recurrence-off evidence is
+the retained <code>exp168-r002-compute</code> native run.</p></figcaption></figure>
+<h3 id="gain-only-transition-with-fixed-wiring">Gain-only transition with fixed wiring</h3>
+<p>The dense-input network from Figure 1B also supports a transition within one
+continuous trajectory. Reducing direct external excitation of I produces strong
+population oscillations without changing connectivity or recurrent coupling.
+EE and II remain present and active throughout. This follows the input-gain
+control used in <a href="https://pinglab.eoinmurray.info/exp148/">exp148</a>; it demonstrates a transition through reduced
+I drive, rather than increased overall input drive.</p>
+<figure class="figure-wide" id="fig-gain-transition"><div class="figure-visual"><a aria-label="Open Figure 3 at full size" class="figure-image" href="assets/figures/gain-transition.svg"><img alt="Continuous AI-like to PING-like transition with fixed wiring and active EE/II recurrence, while only external gain to I falls." class="astro-3j4ahvms" decoding="async" height="683" loading="lazy" src="assets/figures/gain-transition.svg" width="1163"/></a></div><figcaption><strong>Figure 3.</strong> <p>A: native E spikes (black) and I spikes (red), with I above E. B: population
+firing rates in 1 ms bins. C: external input gains; grey shading marks the
+linear I-gain ramp. E gain remains 1.0.
+I gain falls from 1.0 to 0.0
+between 1,100 and 1,600 ms,
+then stays fixed. Source rate remains 2.5 Hz/source
+and external connection probability remains 5.0%.
+All six sampled synaptic matrices are retained from Figure 1B; no state resets
+occur. Oscillations strengthen during the hold after the gain ramp ends.
+The hold’s E-population spectral peak is 42 Hz.
+This is one selected network/input seed, with an AI-like baseline and a
+PING-like rhythmic state; no new recurrent-pathway ablations were performed.</p></figcaption></figure>
+<figure class="table-wrap wide"><div aria-label="Fixed-wiring transition metrics" class="source-table table-scroll" role="region" tabindex="0"><div class="table-scroll"><table><thead><tr><th scope="col">Metric</th><th scope="col">AI-like baseline</th><th scope="col">PING-like hold</th></tr></thead><tbody><tr><td>E rhythmicity contrast</td><td>0.063</td><td>0.99</td></tr><tr><td>I rhythmicity contrast</td><td>0.0019</td><td>1.0</td></tr><tr><td>E firing rate (Hz)</td><td>1.8</td><td>21</td></tr><tr><td>I firing rate (Hz)</td><td>6.1</td><td>31</td></tr><tr><td>E median ISI CV</td><td>Undefined (insufficient spikes)</td><td>0.78</td></tr><tr><td>I median ISI CV</td><td>0.95</td><td>0.75</td></tr><tr><td>E cells qualifying for CV</td><td>0.0</td><td>3,900</td></tr><tr><td>I cells qualifying for CV</td><td>6.0</td><td>1,000</td></tr><tr><td>Mean pairwise correlation</td><td>-0.00035</td><td>0.37</td></tr></tbody></table></div></div><figcaption><strong>Table 5.</strong> <p>Baseline and hold windows are 250–1,100 ms
+and 1,800–3,600 ms.
+Metrics use the definitions in Table 2, including at least 20 spikes per cell
+for ISI CV. No E cells qualify during the low-rate baseline, so population-wide
+microscopic AI is not established. A secondary five-spike estimate gives
+baseline E CV 0.87
+over 220 cells,
+and I CV 0.98
+over 430 cells.
+The hold includes the growth of the oscillation, not just its final strongest volleys.</p></figcaption></figure><h2 id="a-executed-networks">II. A. Executed networks</h2>
+<figure class="figure-wide" id="fig-circuit-on"><div class="figure-visual"><a aria-label="Open Figure A1 at full size" class="figure-image" href="assets/figures/recurrence-on-circuit.svg"><img alt="Native shared-input E/I circuit with EE and II projections enabled." class="astro-3j4ahvms" decoding="async" height="703" loading="lazy" src="assets/figures/recurrence-on-circuit.svg" width="831"/></a></div><figcaption><strong>Figure A1.</strong> <p>The recurrence-on architecture contains all six recurrent/input projections.
+X supplies a shared pool of independent external spike sources. E excites E
+and I; I inhibits E and I. Every weighted connection is labelled
+<span aria-label="W target , source" data-tex="W_{\mathrm{target},\mathrm{source}}" data-math-rendered="true" role="math"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>W</mi><mrow><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">g</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">t</mi></mrow><mo separator="true">,</mo><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">u</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">c</mi><mi mathvariant="normal">e</mi></mrow></mrow></msub></mrow><annotation encoding="application/x-tex">W_{\mathrm{target},\mathrm{source}}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">target</span></span><span class="mpunct mtight">,</span><span class="mord mtight"><span class="mord mathrm mtight">source</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span></span></span></span></span>.</p></figcaption></figure>
+<figure class="figure-wide" id="fig-circuit-off"><div class="figure-visual"><a aria-label="Open Figure A2 at full size" class="figure-image" href="assets/figures/recurrence-off-circuit.svg"><img alt="Native shared-input E/I circuit without EE or II projections." class="astro-3j4ahvms" decoding="async" height="595" loading="lazy" src="assets/figures/recurrence-off-circuit.svg" width="704"/></a></div><figcaption><strong>Figure A2.</strong> <p>The recurrence-off architecture omits EE and II. It retains E→I, I→E,
+X→E and X→I. X supplies the same shared external spike-source pool. Every
+weighted connection is labelled <span aria-label="W target , source" data-tex="W_{\mathrm{target},\mathrm{source}}" data-math-rendered="true" role="math"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>W</mi><mrow><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">g</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">t</mi></mrow><mo separator="true">,</mo><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">u</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">c</mi><mi mathvariant="normal">e</mi></mrow></mrow></msub></mrow><annotation encoding="application/x-tex">W_{\mathrm{target},\mathrm{source}}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.1389em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">target</span></span><span class="mpunct mtight">,</span><span class="mord mtight"><span class="mord mathrm mtight">source</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span></span></span></span></span>.</p></figcaption></figure>
+<h2 id="b-fixed-wiring-input-gain-protocol">III. B. Fixed-wiring input-gain protocol</h2>
+<p>The third results section reuses Figure 1B’s actual sampled dense-input network,
+with all four recurrent pathways active. Its architecture is shown in Figure A1.
+Only native external-input gain modulation changes; the saved external and
+recurrent weight matrices, source spike process, neuron dynamics, delays and
+timestep remain fixed. The protocol holds both gains at one, linearly reduces
+External→I gain to zero, then holds it there while External→E gain stays at one.
+The gain times, duration, source rate and measurement windows are bound to the
+selected native evidence in Figure 3 and Table 5.</p>
+<p>The completed trajectory was imported without another simulation. Import checks
+compare every sampled matrix against Figure 1B’s native start parameters and
+compare the complete graph with the same graph plus the two recorded input-gain
+controls. Original native snapshot bytes are preserved; their historical
+checkpoint path is provenance only. The retained run-local checkpoint supports
+explicit replay without a scratch-directory dependency.</p>
+<p>SNNLab computes rhythmicity and ISI CV from retained spike events. Correlations
+use the first 200 E and 200 I cells in 20 ms bins. Hann periodograms of 1 ms
+population spike counts give the dominant hold frequency in the 20–100 Hz band.
+The short, low-rate baseline limits single-cell irregularity estimates; the
+five-spike CV is a secondary diagnostic, while Table 5 retains the 20-spike
+criterion used by the earlier comparisons.</p><h2 id="provenance">IV. Evidence and availability</h2><p>The measurements come from exp168-r20261112221238780009468917-analyse. The archived figures and numerical values come from exp168-r20261112221302469390225818-present. The transition analysis also uses the fixed comparison archive for both recurrence conditions. See the <a href="assets/evidence.json">evidence manifest</a>.</p>
+</div>
+</main><small aria-label="Demolab version 7.2.1" class="demolab-version" data-demolab-version="7.2.1">Demolab v7.2.1</small></body></html>

@@ -2,7 +2,7 @@
 
 Run analyse.py --source COMPUTE_RUN [--workers N]. Read validated recordings
 and the original compute configuration, then export metrics and raster events
-to a new Pingstore analysis run. No upstream execution is launched.
+to a new experiment analysis run. No upstream execution is launched.
 
 Native SNNLab estimators supply spectra, cycle counts and rhythm contrast.
 Participation gives equal weight to eligible images after averaging accepted
@@ -11,20 +11,29 @@ draws within each image; coverage is retained alongside every estimate."""
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import argparse
 import json
 import multiprocessing
+import os
+import shutil
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
-from experiments.exp134.code import recipe
-from pingstore.library import source_run, stage_run
 from scipy.ndimage import gaussian_filter1d
 from scipy.signal import find_peaks
 from snnlab import analysis
+
+from experiments.archive.exp134.code import recipe
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    selected_input,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def measure_condition(condition, cfg, units):
@@ -89,7 +98,7 @@ def measure_condition(condition, cfg, units):
 def analyse(identity, workers=4):
     if workers < 1:
         raise ValueError("workers must be positive")
-    source = source_run(
+    source = selected_input(
         REPO / "experiments", identity, stage="compute", experiment=recipe.SLUG
     )
     cfg = source.details["execution"]["configuration"]
@@ -101,13 +110,23 @@ def analyse(identity, workers=4):
     units = {
         index: str(source.unit(f"image{index:05d}")) for index in cfg["image_indices"]
     }
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs={"compute": source},
-        configuration=recipe.measurement(),
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"compute": source}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG, "analyse", recipe.measurement(), stage_inputs
+        )
         measured = {}
 
         def retain(summary):
@@ -143,7 +162,7 @@ def analyse(identity, workers=4):
                 multipliers=[0.5, 1.0, 2.0],
             ),
         )
-        (run.export / "metrics.json").write_text(
+        (result_dir / "metrics.json").write_text(
             json.dumps(report, indent=2, allow_nan=False) + "\n"
         )
         # Raster events are measured here so present never reads compute activity.
@@ -160,8 +179,15 @@ def analyse(identity, workers=4):
                     step, neuron = np.nonzero(data[key][:, 0])
                     events[f"{name}--{key}--step"] = step
                     events[f"{name}--{key}--neuron"] = neuron
-        np.savez_compressed(run.export / "rasters.npz", **events)
-        result = run.run_id
+        np.savez_compressed(result_dir / "rasters.npz", **events)
+        result = trial_metadata["run_id"]
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     print(result, flush=True)
     return result
 
@@ -229,7 +255,10 @@ def dynamics(e, i, cfg):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True)
+    parser.add_argument(
+        "--source",
+        default="exp134/live/compute",
+    )
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     analyse(args.source, args.workers)

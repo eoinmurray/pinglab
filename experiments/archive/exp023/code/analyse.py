@@ -1,7 +1,7 @@
 """Measure completed exp023 snapshots; no simulation, drawing or publication.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 from __future__ import annotations
@@ -10,13 +10,22 @@ import argparse
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
+import os
+import shutil
+
 import numpy as np
-from experiments.exp023.code import recipe
-from experiments.exp023.code.custom import inputs
-from pingstore.library import PingstoreError, stage_run, write_json_atomic
+
+from experiments.archive.exp023.code import recipe
+from experiments.archive.exp023.code.custom import inputs
+from experiments.recordings import (
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def population_psd(spk_2d: np.ndarray, dt_ms: float, band_hz):
@@ -59,9 +68,7 @@ def _validate_snapshot_traces(*, traces, data, steps, path):
                 np.asarray(data.get(f"{population}_trace_index")).shape != ()
                 or data.get(f"{population}_trace_index") != expected_index
             ):
-                raise PingstoreError(
-                    f"{path}: trace selection differs from spike counts"
-                )
+                raise ValueError(f"{path}: trace selection differs from spike counts")
             signals = ("v", "ge", "gi") if population == "e" else ("v", "ge")
             for signal in signals:
                 value = data.get(f"{signal}_{population}_selected")
@@ -70,12 +77,12 @@ def _validate_snapshot_traces(*, traces, data, steps, path):
                     or value.shape != (steps,)
                     or not np.isfinite(value).all()
                 ):
-                    raise PingstoreError(f"{path}: missing or invalid selected trace")
+                    raise ValueError(f"{path}: missing or invalid selected trace")
                 if signal.startswith("g") and (value < 0).any():
-                    raise PingstoreError(f"{path}: negative conductance")
+                    raise ValueError(f"{path}: negative conductance")
         flag = data.get("has_gi_e")
         if flag is None or flag.shape != () or flag.dtype.kind != "b":
-            raise PingstoreError(f"{path}: invalid inhibitory conductance flag")
+            raise ValueError(f"{path}: invalid inhibitory conductance flag")
 
 
 def snapshot(path: Path, cfg: dict, point: dict, *, traces: bool = False) -> dict:
@@ -98,18 +105,18 @@ def snapshot(path: Path, cfg: dict, point: dict, *, traces: bool = False) -> dic
     else:
         required |= {"spk_e_count", "spk_i_count"}
     if set(data) != required:
-        raise PingstoreError(f"{path}: unsupported native recording fields")
+        raise ValueError(f"{path}: unsupported native recording fields")
     steps = int(round(point["t_ms"] / point["dt_ms"]))
     if any(
         data[key].shape != () or data[key].dtype.kind not in "iu" or data[key] != value
         for key, value in (("T", steps), ("n_e", cfg["n_e"]), ("n_i", cfg["n_i"]))
     ):
-        raise PingstoreError(f"{path}: recording dimensions differ from recipe")
+        raise ValueError(f"{path}: recording dimensions differ from recipe")
     if data["dt"].shape != () or data["dt"].dtype.kind not in "fiu":
-        raise PingstoreError(f"{path}: invalid recording timestep")
+        raise ValueError(f"{path}: invalid recording timestep")
     dt = float(data["dt"])
     if not np.isfinite(dt) or not np.isclose(dt, point["dt_ms"]):
-        raise PingstoreError(f"{path}: timestep differs from retained recipe")
+        raise ValueError(f"{path}: timestep differs from retained recipe")
     if not traces:
         for population in ("e", "i"):
             count = data[f"spk_{population}_count"]
@@ -118,7 +125,7 @@ def snapshot(path: Path, cfg: dict, point: dict, *, traces: bool = False) -> dic
                 or count.dtype.kind not in "iu"
                 or not 0 <= count.item() <= steps * cfg[f"n_{population}"]
             ):
-                raise PingstoreError(f"{path}: invalid population spike count")
+                raise ValueError(f"{path}: invalid population spike count")
         data["dt"] = dt
         return data
     for key, n in (
@@ -127,7 +134,7 @@ def snapshot(path: Path, cfg: dict, point: dict, *, traces: bool = False) -> dic
     ):
         spikes = data[key]
         if spikes.shape != (steps, n) or not np.isin(spikes, [0, 1]).all():
-            raise PingstoreError(f"{path}: invalid {key} geometry or spikes")
+            raise ValueError(f"{path}: invalid {key} geometry or spikes")
     _validate_snapshot_traces(traces=traces, data=data, steps=steps, path=path)
     data["dt"] = dt
     return data
@@ -188,14 +195,23 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
         "rate": "all spikes / (population size * full duration in seconds)",
         "trace_selection": "first maximum spike-count cell; E index zero if silent; omit silent I",
     }
-    with stage_run(
-        REPO,
-        recipe.SLUG,
-        "analyse",
-        inputs={"compute": compute},
-        run_id=run_id,
-        configuration=measurement,
-    ) as run:
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {"compute": compute}
+    with replacement(target_dir) as candidate:
+        recording_input = stage_inputs["compute"]
+        recording_input.check_unchanged()
+        shutil.copytree(
+            recording_input.directory,
+            candidate / "compute",
+            copy_function=os.link
+            if recording_input.directory == target_dir / "compute"
+            else shutil.copy2,
+        )
+        result_dir = candidate / "analyse"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(
+            recipe.SLUG, "analyse", measurement, stage_inputs
+        )
         spectra, traces, raster, peaks = {}, {}, {}, {}
         for cell in cfg["cells"]:
             point = cfg["drive"]["raster_operating_points"][cell]
@@ -248,10 +264,10 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
                         else 0.0
                     )
                     fi[cell][population].append(rate_hz)
-        np.savez_compressed(run.export / "spectra.npz", **spectra)
-        np.savez_compressed(run.export / "traces.npz", **traces)
+        np.savez_compressed(result_dir / "spectra.npz", **spectra)
+        np.savez_compressed(result_dir / "traces.npz", **traces)
         write_json_atomic(
-            run.export / "results.json",
+            result_dir / "results.json",
             {
                 "schema": "exp023.analysis/v1",
                 "config": cfg,
@@ -261,15 +277,24 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
                 "fi_curves": fi,
             },
         )
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--source", required=True, help="completed exp023 compute run ID"
+        "--source",
+        default="exp023/live/compute",
+        help="compute input (defaults to live)",
     )
-    parser.add_argument("--run-id", help="unused v4 identity reserved before dispatch")
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     analyse(args.source, run_id=args.run_id)
 

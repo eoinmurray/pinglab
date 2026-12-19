@@ -1,4 +1,4 @@
-"""Private task workspaces. Only the outer live_stage publishes scientific results."""
+"""Private task workspaces. Only the experiment scripts publish scientific results."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -6,16 +6,20 @@ from pathlib import Path
 from tempfile import mkdtemp
 from uuid import uuid4
 
-from pingstore.core import PingstoreError, SourceRun, StageRun
+from experiments.recordings import Recording
 
 
-class Payload(SourceRun):
+class Payload(Recording):
+    @property
+    def export(self):
+        return self.directory / "export"
+
     """Task payload backed by a verified stage or a private working directory."""
 
     def check_unchanged(self):
         # The owner validates the complete stage at the transaction boundary.
         if not self.export.is_dir():
-            raise PingstoreError(f"Missing payload {self.run_id}")
+            raise ValueError(f"Missing payload {self.run_id}")
 
 
 _active = ContextVar("exp180_workspace")
@@ -34,14 +38,14 @@ def resolve(root, identity, *, experiment=None, stage=None, reference=None):
     """Only allow previously registered task inputs and explicit source pins."""
     _, records = _active.get()
     if identity not in records:
-        raise PingstoreError(f"Undeclared task input {identity}")
+        raise ValueError(f"Undeclared task input {identity}")
     source = records[identity]
     if (
         (experiment and source.record["experiment"] != experiment)
         or (stage and source.record["stage"] != stage)
         or (reference and source.reference != reference)
     ):
-        raise PingstoreError(f"Inconsistent task input {identity}")
+        raise ValueError(f"Inconsistent task input {identity}")
     return source
 
 
@@ -68,7 +72,16 @@ def component(
         inputs={key: value.reference for key, value in inputs.items()},
         execution=dict(configuration=configuration, operation=operation),
     )
-    output = StageRun(folder, details)
+    from types import SimpleNamespace
+
+    (folder / ".scratch").mkdir()
+    output = SimpleNamespace(
+        directory=folder,
+        details=details,
+        export=folder / "export",
+        scratch=folder / ".scratch",
+        run_id=identity,
+    )
     yield output
     record = dict(
         id=identity,

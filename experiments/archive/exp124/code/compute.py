@@ -1,6 +1,6 @@
 """Train the paired SHD classifiers and retain native execution evidence.
 
-Run `uv run python experiments/exp124/code/compute.py` for the full recipe or pass
+Run `uv run python experiments/archive/exp124/code/compute.py` for the full recipe or pass
 `--protocol local-check` for one epoch with one training and validation utterance
 per class. SNNLAB_DEVICE controls native device selection; SHD_CACHE selects the
 verified archive cache. Pass --parallel to run one model per CUDA GPU.
@@ -9,7 +9,7 @@ Acquisition, training and replay happen only on invocation.
 SNNLab owns batching, optimization, epoch measurements, recording and snapshots.
 Each topology gets one complete bundle and circuit; training captures start/end
 parameters and best-validation weights; CPU replay captures its start parameters.
-Native metrics, selection provenance and one matched diagnostic response survive in Pingstore.
+Native metrics, selection provenance and one matched diagnostic response survive in experiment.
 The temporary dataset and transfer checkpoint are discarded on successful completion.
 Analysis and presentation require separate, explicitly selected runs.
 """
@@ -22,14 +22,14 @@ from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+
+import shutil
 
 import numpy as np
 import torch
-from experiments.exp124.code import dataset, recipe
 from hpc.concurrent_compute import run_active_workers
-from pingstore.library import file_sha256, stage_run, write_json_atomic
 from snnlab.sim import (
     Batching,
     CheckpointSelection,
@@ -46,6 +46,15 @@ from snnlab.sim import (
     simulate,
     train,
 )
+
+from experiments.archive.exp124.code import dataset, recipe
+from experiments.recordings import (
+    describe_trial,
+    file_sha256,
+    metadata_hashes,
+    trial_summary,
+)
+from libraries.atomic import replacement, write_json_atomic
 
 
 def train_condition(condition, run, cfg, dataset_path, drive, device):
@@ -208,7 +217,7 @@ def condition_worker(directory, item, index, cfg, dataset_path, drive, threads, 
     scratch = directory / ".scratch/shards" / str(index)
     scratch.mkdir(parents=True, exist_ok=True)
     child = SimpleNamespace(
-        export=directory / "export", scratch=scratch, record={"execution": {}}
+        export=directory, scratch=scratch, details={"execution": {}}
     )
     model = item["id"]
     bundle, checkpoint = train_condition(model, child, cfg, dataset_path, drive, device)
@@ -223,7 +232,7 @@ def worker_inventory(directory, item, index):
     """Hash this worker's disjoint native exports and temporary recordings."""
     paths = []
     for prefix in (item["id"], f"{item['id']}--inference"):
-        root = directory / "export" / prefix
+        root = directory / prefix
         if not root.is_dir():
             raise ValueError(f"missing model output: {prefix}")
         paths.extend(path for path in root.rglob("*") if path.is_file())
@@ -329,9 +338,22 @@ def _compute(*, run_id, protocol, parallel):
         config=sample_cfg,
         seed=cfg["seed"] + 4,
     )
-    with stage_run(
-        REPO, cfg["experiment"], "compute", run_id=run_id, configuration=cfg
-    ) as run:
+    target_dir = REPO / "experiments/archive" / cfg["experiment"] / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(cfg["experiment"], "compute", cfg, stage_inputs)
+        run = SimpleNamespace(
+            directory=result_dir,
+            export=result_dir,
+            scratch=result_dir / ".scratch",
+            details=trial_metadata,
+            run_id=trial_metadata["run_id"],
+        )
+        run.scratch.mkdir()
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        (result_dir / ".writer.lock").touch()
         dataset_path = run.scratch / "dataset.npz"
         np.savez_compressed(dataset_path, **arrays)
         run.details["scientific_artifacts"] = dict(
@@ -364,13 +386,22 @@ def _compute(*, run_id, protocol, parallel):
             run, cfg, dataset_path, drive, items, worker_threads, parallel
         )
         np.savez_compressed(run.export / "recording.npz", **recordings)
+        (result_dir / ".writer.lock").unlink()
+        shutil.rmtree(run.scratch)
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        for input_record in stage_inputs.values():
+            input_record.check_unchanged()
+        write_json_atomic(result_dir / "details.json", run.details)
+        write_json_atomic(result_dir / "run.json", trial_summary(run.details))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
     return run.run_id
 
 
 def main(argv=None):
     """Resolve the requested run identity and scientific protocol."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id")
+    parser.set_defaults(run_id=None)
     parser.add_argument("--protocol", choices=("full", "local-check"), default="full")
     parser.add_argument(
         "--parallel", action="store_true", help="one model per CUDA GPU"

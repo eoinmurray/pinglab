@@ -1,7 +1,7 @@
 """Execute two raster trials and fourteen f–I trials through native graphs.
 
 Invoke this stage explicitly from the repository root. Scientific outputs
-and input provenance belong to its independently completed Pingstore run.
+and input provenance belong to its independently completed stage.
 """
 
 from __future__ import annotations
@@ -13,15 +13,18 @@ from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+
 
 import numpy as np
 import torch
-from experiments.exp023.code import recipe
-from pingstore.library import PingstoreError, stage_run
 from snnlab.lang import duration_steps
 from snnlab.sim import Performance, PoissonInputBinding, SnapshotSpec, simulate
+
+from experiments.archive.exp023.code import recipe
+from experiments.recordings import describe_trial, metadata_hashes, trial_summary
+from libraries.atomic import replacement, write_json_atomic
 
 
 def recording(result, cfg, point, *, traces):
@@ -38,7 +41,7 @@ def recording(result, cfg, point, *, traces):
                 or (values < 0).any()
                 or (values > steps).any()
             ):
-                raise PingstoreError("invalid graph spike-count reduction")
+                raise ValueError("invalid graph spike-count reduction")
             data[f"spk_{population}_count"] = np.int64(values.sum())
         return data
     signals = {
@@ -51,7 +54,7 @@ def recording(result, cfg, point, *, traces):
             spikes.shape != (steps, cfg[f"n_{population}"])
             or not np.isin(spikes, (0, 1)).all()
         ):
-            raise PingstoreError("invalid graph population spikes")
+            raise ValueError("invalid graph population spikes")
         data[f"spk_{population}"] = spikes.astype(bool)
         index = int(spikes.sum(axis=0).argmax())
         data[f"{population}_trace_index"] = index
@@ -62,7 +65,7 @@ def recording(result, cfg, point, *, traces):
                 or not np.isfinite(values).all()
                 or (signal.startswith("g") and (values < 0).any())
             ):
-                raise PingstoreError("invalid graph voltage/conductance recording")
+                raise ValueError("invalid graph voltage/conductance recording")
             data[f"{signal}_{population}_selected"] = values[:, index]
     data["has_gi_e"] = np.bool_(signals["gi_e"].any())
     return data
@@ -71,16 +74,19 @@ def recording(result, cfg, point, *, traces):
 def compute(*, run_id: str | None = None) -> str:
     smoke = os.environ.get("PINGLAB_SMOKE") == "1"
     cfg = recipe.configuration(smoke=smoke)
-    with stage_run(
-        REPO, recipe.SLUG, "compute", run_id=run_id, configuration=cfg
-    ) as run:
-        run.details["execution"].update(
+    target_dir = REPO / "experiments/archive" / recipe.SLUG / "data/live"
+    stage_inputs = {}
+    with replacement(target_dir) as candidate:
+        result_dir = candidate / "compute"
+        result_dir.mkdir(exist_ok=True)
+        trial_metadata = describe_trial(recipe.SLUG, "compute", cfg, stage_inputs)
+        trial_metadata["execution"].update(
             environment={"PINGLAB_SMOKE": "1" if smoke else "0"},
             executor="snnlab.sim.GraphExecutor",
             snnlab_version=version("snnlab"),
             trials=[],
         )
-        run.details["scientific_artifacts"] = {"snapshot_stages": {}}
+        trial_metadata["scientific_artifacts"] = {"snapshot_stages": {}}
         networks = {}
         previous_threads = torch.get_num_threads()
         torch.set_num_threads(1)
@@ -89,17 +95,17 @@ def compute(*, run_id: str | None = None) -> str:
                 key = f"{cell}-network"
                 if key not in networks:
                     bundle = recipe.author_network(cfg, point, traces=True)
-                    directory = run.export / key
+                    directory = result_dir / key
                     bundle.write(directory, visualise=False)
                     if not networks:
-                        bundle.visualise(run.export / "circuit.svg", view="circuit")
+                        bundle.visualise(result_dir / "circuit.svg", view="circuit")
                     (directory / "reports" / "summary.md").rename(
                         directory / "summary.md"
                     )
                     (directory / "reports").rmdir()
                     networks[key] = bundle
                 bundle = networks[key]
-                run.details["scientific_artifacts"]["snapshot_stages"][
+                trial_metadata["scientific_artifacts"]["snapshot_stages"][
                     f"{relative}/simulation"
                 ] = ["start"]
                 started = perf_counter()
@@ -122,13 +128,13 @@ def compute(*, run_id: str | None = None) -> str:
                         ),
                         performance=Performance(**cfg["performance"]),
                         snapshot=SnapshotSpec(
-                            run.export / relative / "simulation" / "start",
+                            result_dir / relative / "simulation" / "start",
                             stage="start",
                             parameters=True,
                         ),
                     )
                 seconds = perf_counter() - started
-                destination = run.export / relative
+                destination = result_dir / relative
                 destination.mkdir(parents=True, exist_ok=True)
                 filename = "recording.npz" if traces else "spikes.npz"
                 np.savez_compressed(
@@ -139,19 +145,19 @@ def compute(*, run_id: str | None = None) -> str:
                     name: value.detach().cpu().numpy()
                     for name, value in result.parameters.items()
                 }
-                weights_path = run.export / key / "weights.npz"
+                weights_path = result_dir / key / "weights.npz"
                 if weights_path.exists():
                     with np.load(weights_path, allow_pickle=False) as retained:
                         if set(retained.files) != set(weights) or any(
                             not np.array_equal(retained[name], value)
                             for name, value in weights.items()
                         ):
-                            raise PingstoreError(
+                            raise ValueError(
                                 "weights changed between raster and drive-response trials"
                             )
                 else:
                     np.savez_compressed(weights_path, **weights)
-                run.details["execution"]["trials"].append(
+                trial_metadata["execution"]["trials"].append(
                     {
                         "unit": relative,
                         "network_unit": key,
@@ -164,12 +170,17 @@ def compute(*, run_id: str | None = None) -> str:
                 print(f"{relative}: {seconds:.2f} s", flush=True)
         finally:
             torch.set_num_threads(previous_threads)
-    return run.run_id
+        if not any(result_dir.iterdir()):
+            raise ValueError("No results produced")
+        write_json_atomic(result_dir / "details.json", trial_metadata)
+        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
+        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+    return trial_metadata["run_id"]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id", help="unused v4 identity reserved before dispatch")
+    parser.set_defaults(run_id=None)
     args = parser.parse_args()
     compute(run_id=args.run_id)
 

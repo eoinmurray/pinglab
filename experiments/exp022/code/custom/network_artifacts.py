@@ -77,7 +77,7 @@ def model_execution(
 
 
 def record_snapshot_policy(run):
-    """Declare native retention before Pingstore validates this stage's export."""
+    """Declare native retention before the stage completes."""
     import json
 
     policies = run.details.setdefault("scientific_artifacts", {}).setdefault(

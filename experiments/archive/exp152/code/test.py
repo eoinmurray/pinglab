@@ -11,10 +11,11 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from experiments.exp152.code.analyse import collect
-from experiments.exp152.code.custom.models import Controller, Joint
-from experiments.exp152.code.present import NODES, recording
-from experiments.exp152.code.recipe import (
+
+from experiments.archive.exp152.code.analyse import collect
+from experiments.archive.exp152.code.custom.models import Controller, Joint
+from experiments.archive.exp152.code.custom.plots import NODES, recording
+from experiments.archive.exp152.code.recipe import (
     author_network,
     configuration,
 )
@@ -78,111 +79,20 @@ class ReplayTests(unittest.TestCase):
             recording(values, summary)
 
 
-def test_three_node_replay_mount_and_seek_with_stubbed_renderer(tmp_path):
-    """Exercise replay setup and controls; this does not validate browser pixels."""
-    import shutil
-    import subprocess
+def test_article_contains_static_joint_trajectory():
     from pathlib import Path
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("Node.js is required for the replay runtime regression")
-    payload = tmp_path / "replay.json"
-    payload.write_text(json.dumps(recording(*ReplayTests().fixture())))
-    script = r"""
-import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-class Element {
-  constructor() { this.style = {setProperty(){}}; this.children = []; this.events = {}; this.value = '1'; this.disabled = true; this.hidden = true; this.textContent = ''; this.clientWidth = 1240; }
-  appendChild(child) { this.children.push(child); }
-  addEventListener(name, listener) { this.events[name] = listener; }
-  removeEventListener(name) { delete this.events[name]; }
-  setAttribute() {}
-  remove() {}
-  getBoundingClientRect() { return {left:0, width:1240}; }
-}
-class Graphics {
-  constructor() {
-    const proxy = new Proxy(this, {get(target, key) {
-      return key in target ? target[key] : () => proxy;
-    }});
-    return proxy;
-  }
-}
-class Application {
-  constructor() {
-    this.canvas = new Element();
-    this.stage = {position:{}, children:[],
-      addChild(...items) { this.children.push(...items); },
-      addChildAt(item, index) { this.children.splice(index, 0, item); }};
-  }
-  async init() {}
-  render() {}
-  destroy() {}
-}
-globalThis.pixi = {Application, Graphics};
-globalThis.document = Object.assign(new Element(), {createElement:() => new Element(), hidden:false});
-globalThis.ResizeObserver = class { observe() {} disconnect() {} };
-globalThis.matchMedia = () => ({matches:true});
-globalThis.devicePixelRatio = 1;
-globalThis.requestAnimationFrame = () => 1;
-globalThis.cancelAnimationFrame = () => {};
-const payload = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-payload.nodes.flexor.callback_ms = [.2, 80];
-payload.nodes.extensor.callback_ms = [.2, 40];
-globalThis.fetch = async () => ({ok:true, json:async () => payload});
-const source = readFileSync(process.argv[1], 'utf8').replace("import('pixi.js')", 'Promise.resolve(globalThis.pixi)');
-const {mountReplay} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-const elements = Object.fromEntries(['error','play','restart','scrub','speed','timing-range','circuit','dynamics','overview'].map(id => [id, new Element()]));
-const host = Object.assign(new Element(), {dataset:{source:'fixture'},
-  querySelector:selector => elements[selector.match(/data-id="([^"]+)"/)[1]],
-  querySelectorAll:() => []});
-const errors = [];
-console.error = error => errors.push(String(error));
-const dispose = await mountReplay(host);
-assert.deepEqual(errors, []);
-assert.equal(elements.error.hidden, true);
-assert.equal(elements.play.disabled, false);
-assert.equal(elements.scrub.max, String(payload.duration_ms));
-const labels = elements.overview.children.flatMap(child => child.children);
-for (const name of ['Flexor', 'Extensor', 'Plant']) {
-  assert.equal(labels.filter(label => label.textContent === name).length, 1);
-}
-assert.equal(labels.filter(label => label.textContent === '2 ms').length, 3);
-assert.equal(labels.filter(label => label.textContent.includes('above 2 ms')).length, 2);
-elements['timing-range'].value = 'full';
-elements['timing-range'].events.change();
-assert.equal(labels.filter(label => label.textContent === '100 ms').length, 3);
-assert.equal(labels.filter(label => label.textContent.includes('above')).length, 0);
-elements['timing-range'].value = 'detail';
-elements['timing-range'].events.change();
-assert.equal(labels.filter(label => label.textContent === '1 ms').length, 3);
-elements.scrub.events.input({target:{value:'1000'}});
-assert.equal(elements.scrub.value, '1000');
-elements.restart.events.click();
-assert.equal(elements.scrub.value, '0');
-dispose();
-"""
-    subprocess.run(
-        [
-            node,
-            "--input-type=module",
-            "-e",
-            script,
-            str(Path(__file__).parent.parent / "report/js/replay.js"),
-            str(payload),
-        ],
-        check=True,
-        timeout=30,
-        capture_output=True,
-        text=True,
-    )
+    report = Path(__file__).parents[1] / "report"
+    html = (report / "index.html").read_text()
+    assert "assets/figures/joint.png" in html
+    assert (report / "assets/figures/joint.png").read_bytes().startswith(b"\x89PNG")
+    assert "circuit.json" not in html
 
 
 class ClockTests(unittest.TestCase):
     def run_schedule(self, jump_ns):
         pytest.importorskip("rclpy")
-        from experiments.exp152.code.custom import node_flexor as runtime
+        from experiments.archive.exp152.code.custom import node_flexor as runtime
 
         state = SimpleNamespace(now=0, active=True)
         epoch = 1_000_000_000_000
@@ -297,11 +207,13 @@ def test_report_command_and_cli_defaults_resolve_the_same_configuration(monkeypa
     import shlex
     from pathlib import Path
 
-    from experiments.exp152.code import compute
+    from experiments.archive.exp152.code import compute
 
-    report = (Path(__file__).parent.parent / "report/report.mdx").read_text()
+    report = (Path(__file__).parent / "README.md").read_text()
     command = re.search(
-        r"^bash experiments/exp152/code/custom/run[.]sh (.+)$", report, re.MULTILINE
+        r"^bash experiments/archive/exp152/code/custom/run[.]sh (.+)$",
+        report,
+        re.MULTILINE,
     )
     assert command is not None
     observed = []
@@ -411,8 +323,9 @@ def test_joint_order_and_normalized_impulse():
 
 def test_native_start_snapshot(tmp_path):
     import torch
-    from experiments.exp152.code.custom.snapshot import capture_start
     from snnlab.sim import Performance, prepare_stream
+
+    from experiments.archive.exp152.code.custom.snapshot import capture_start
 
     cfg = configuration()
     bundle = author_network(cfg)
@@ -464,89 +377,13 @@ def test_empty_failed_acquisition_retains_verdicts():
     )
 
 
-def test_browser_pulses_reach_targets_without_reset_and_playback_loops():
-    """A later event must not erase an earlier spike halfway along its path."""
-    import shutil
-    import subprocess
-    from pathlib import Path
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("Node.js is required for the browser animation regression")
-    source = Path(__file__).parent.parent / "report/js/replay.js"
-    script = r"""
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-const code = readFileSync(process.argv[1], 'utf8');
-const {pulseSamples, routePoint, loopTime, toDegrees, voltageFraction, peerInhibitionRoutes, sensoryExcitationRoutes, controllerPopulations, timingSeries, arrowHead} = await import(
-  'data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
-assert.deepEqual(controllerPopulations({schema:'pinglab.exp152.replay/v2', controller_populations:['motor'], neuron_model:'elevate', neurons_per_population:1, mechanics:{angle_convention:'zero_downward_positive_right'}}), ['motor']);
-assert.throws(() => controllerPopulations({schema:'pinglab.exp152.replay/v1'}));
-assert.throws(() => controllerPopulations({schema:'pinglab.exp152.replay/v2'}));
-const nodes = Object.fromEntries(['flexor', 'extensor', 'plant'].map((name, index) =>
-  [name, {time_ms:[1, 2], callback_ms:[index + .1, index + .2]}]));
-const timings = timingSeries({nodes});
-assert.deepEqual(timings.map(row => row.name), ['Flexor', 'Extensor', 'Plant']);
-for (const [index, name] of ['flexor', 'extensor', 'plant'].entries()) {
-  assert.deepEqual(timings[index].callback_ms, nodes[name].callback_ms);
-}
-assert.throws(() => controllerPopulations({schema:'pinglab.exp152.replay/v3'}));
-assert.equal(sensoryExcitationRoutes().length, 2);
-for (const route of sensoryExcitationRoutes()) {
-  assert.equal(route.inhibitory, false);
-  assert.equal(route.sensory, true);
-  const center = route.name === 'flexor' ? [205,240] : [1035,240];
-  const end = route.points.at(-1);
-  assert.ok(Math.hypot(end[0]-center[0],end[1]-center[1]) > 27);
-}
-const [forward, backward] = peerInhibitionRoutes();
-for (const route of [forward, backward]) {
-  const end = route.points.at(-1);
-  const center = route.name === 'flexor' ? [1035, 240] : [205, 240];
-  assert.ok(Math.hypot(end[0] - center[0], end[1] - center[1]) > 34);
-}
-const triangle = arrowHead([[0, 0], [100, 0]]);
-assert.deepEqual(triangle, [100, 0, 89, 5, 89, -5]);
-for (let step = 0; step <= 100; step++) {
-  const t = step / 100;
-  const a = routePoint(forward.points, t), b = routePoint(backward.points, 1 - t);
-  assert.ok(Math.abs(a[0] - b[0]) < 1e-9);
-  assert.ok(a[1] < b[1], 'peer routes must remain vertically separated');
-}
-assert.equal(toDegrees(Math.PI), 180);
-assert.equal(toDegrees(Math.PI / 2), 90);
-assert.deepEqual([-80, -20, 40, null].map(v => voltageFraction(v)), [0, .5, 1, 0]);
-assert.deepEqual([-80, -20, 40].map(v => voltageFraction(v, -80, 40)), [0, .5, 1]);
-const pulses = pulseSamples([0, 10, 20], 29);
-assert.equal(pulses.length, 3);
-assert.ok(pulses[0].progress > .95);
-assert.equal(pulses[0].opacity, 1);
-const arrived = pulseSamples([0, 10, 20, 30], 31)[0];
-assert.equal(arrived.progress, 1);
-assert.ok(arrived.opacity > .8);
-for (const path of [[[2, 4], [80, 20]], [[2, 4], [10, 80], [60, 70], [80, 20]]]) {
-  assert.deepEqual(routePoint(path, 0), path[0]);
-  assert.deepEqual(routePoint(path, arrived.progress), path.at(-1));
-}
-assert.deepEqual(pulseSamples([0], 39), []);
-assert.equal(loopTime(7999, 8, .25, 8000), 1);
-assert.equal(loopTime(7990, 10, 1, 8000), 0);
-assert.equal(loopTime(0, -.1, 1, 8000), 0);
-"""
-    subprocess.run(
-        [node, "--input-type=module", "-e", script, str(source)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-
 def test_elevate_converges_to_independent_scipy_ode():
     """Check the complete six-state continuous model with an adaptive solver."""
     import torch
-    from experiments.exp152.code.custom.elevate import KEYS, initialize, step
     from scipy.integrate import solve_ivp
     from scipy.special import expit
+
+    from experiments.archive.exp152.code.custom.elevate import KEYS, initialize, step
 
     cfg = configuration()["neuron"]
 
@@ -666,7 +503,7 @@ def test_elevate_closed_loop_reaches_both_sensors_without_joint_stops():
         assert np.ptp(tail) > 2 * cfg["joint"]["sensory_limit"]
         assert (sensory_counts > 0).all(), (sensory_counts, min(angles), max(angles))
         assert (late_sensory_counts > 0).all(), late_sensory_counts
-        from experiments.exp152.code.analyse import cycle_metrics
+        from experiments.archive.exp152.code.analyse import cycle_metrics
 
         assert cycle_metrics(
             angles,
@@ -770,7 +607,7 @@ def test_replay_preserves_loaded_mechanics_and_rejects_other_models():
 
 
 def test_cycle_metrics_accepts_periodic_asymmetry_and_rejects_drift():
-    from experiments.exp152.code.analyse import cycle_metrics
+    from experiments.archive.exp152.code.analyse import cycle_metrics
 
     time = np.arange(1, 20001) / 1000
     phase = 2 * np.pi * time
@@ -792,7 +629,7 @@ def test_cycle_metrics_accepts_periodic_asymmetry_and_rejects_drift():
 
 
 def test_spike_windows_wait_for_silence_and_apply_only_the_requested_step():
-    from experiments.exp152.code.custom.models import SpikeWindowInbox
+    from experiments.archive.exp152.code.custom.models import SpikeWindowInbox
 
     inbox = SpikeWindowInbox(["peer", "plant"], 1)
     assert inbox.take(-1) == dict(peer=[], plant=[])
@@ -814,10 +651,11 @@ def test_reliable_diagnostics_keep_all_batches_beyond_previous_history_depth():
     import time
 
     rclpy = pytest.importorskip("rclpy")
-    from experiments.exp152.code.compute import _recorder_type
     from rclpy.node import Node
     from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
     from std_msgs.msg import Int64MultiArray, String
+
+    from experiments.archive.exp152.code.compute import _recorder_type
 
     qos = QoSProfile(
         history=HistoryPolicy.KEEP_ALL, reliability=ReliabilityPolicy.RELIABLE
@@ -845,7 +683,7 @@ def test_reliable_diagnostics_keep_all_batches_beyond_previous_history_depth():
 
 
 def test_cycle_metrics_keeps_model_and_wall_clock_variation_separate():
-    from experiments.exp152.code.analyse import cycle_metrics
+    from experiments.archive.exp152.code.analyse import cycle_metrics
 
     time = np.arange(1, 20001) / 1000
     angle, velocity = (
