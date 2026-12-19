@@ -95,7 +95,16 @@ if modal.is_local():
         image = image.add_local_dir(
             REPO / directory,
             str(SOURCE / directory),
-            ignore=["**/__pycache__/**", "**/*.pyc", "**/.env", "**/.env.*"],
+            ignore=[
+                "**/data/**",
+                "**/__pycache__/**",
+                "**/*.pyc",
+                "**/.env",
+                "**/.env.*",
+                "index.json",
+                ".write.lock",
+                ".allocations.json",
+            ],
         )
     for filename in ("pyproject.toml", "uv.lock"):
         image = image.add_local_file(REPO / filename, str(SOURCE / filename))
@@ -149,6 +158,7 @@ def compute(
     sys.path[:0] = [str(REMOTE), str(REMOTE / "libraries")]
     from pingstore.library import (
         initialize_layout,
+        run_root,
         validate_operational_run_directory,
         write_json_atomic,
     )
@@ -168,18 +178,18 @@ def compute(
     from pingstore.library import source_run
 
     results.reload()
-    restore_inputs(REMOTE / ".pingstore", OUTPUT, input_runs or [])
+    restore_inputs(REMOTE / "experiments", OUTPUT, input_runs or [])
     for pin in input_refs.values():
-        source_run(REMOTE / ".pingstore", pin["run_id"], reference=pin)
+        source_run(REMOTE / "experiments", pin["run_id"], reference=pin)
     run_id = reservation["run_id"]
-    temporary = REMOTE / ".pingstore" / "runs" / f".{run_id}.tmp"
+    temporary = run_root(REMOTE / "experiments", run_id).with_name(f".{run_id}.tmp")
     temporary.mkdir(parents=True)
     initialize_layout(temporary, experiment)
     write_json_atomic(temporary / ".reservation.json", reservation)
     worker_environment = dict(os.environ, **environment)
     command = [
         sys.executable,
-        f"experiments/{experiment}/compute.py",
+        f"experiments/{experiment}/code/compute.py",
         "--run-id",
         run_id,
         *arguments,
@@ -191,7 +201,7 @@ def compute(
         env=worker_environment,
         check=True,
     )
-    completed = temporary.with_name(run_id)
+    completed = run_root(REMOTE / "experiments", run_id)
     validate_operational_run_directory(completed)
     from pingstore.library import load_json
 
@@ -205,8 +215,9 @@ def compute(
     }
     write_json_atomic(completed / "details.json", record)
     validate_operational_run_directory(completed)
-    destination = OUTPUT.resolve() / dispatch / ".pingstore" / "runs" / run_id
+    destination = run_root(OUTPUT.resolve() / dispatch / "experiments", run_id)
     staging = destination.with_name(f".{run_id}.tmp")
+    staging.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(completed, staging)
     validate_operational_run_directory(staging)
     staging.rename(destination)
@@ -216,7 +227,7 @@ def compute(
         if path.is_file()
     ]
     write_json_atomic(
-        destination.parents[2] / "completion.json",
+        OUTPUT.resolve() / dispatch / "completion.json",
         {"run_id": run_id, "dispatch": dispatch, "files": files},
     )
     results.commit()

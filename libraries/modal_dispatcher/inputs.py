@@ -4,8 +4,14 @@ import json
 import shutil
 from pathlib import Path
 
-from pingstore.core import run_id
-from pingstore.library import PingstoreError, source_run, validate_run_directory
+from pingstore.core import run_id, run_root
+from pingstore.library import (
+    PingstoreError,
+    Store,
+    operation_lock,
+    source_run,
+    validate_run_directory,
+)
 
 
 def input_path(reference):
@@ -62,15 +68,16 @@ def upload_inputs(volume, sources):
 
 def restore_inputs(root, volume_root, references):
     root, volume_root = Path(root), Path(volume_root)
-    (root / "runs").mkdir(parents=True, exist_ok=True)
     for reference in references:
         identity = run_id(reference["run_id"])
-        destination = root / "runs" / identity
+        destination = run_root(root, identity)
         if not destination.exists():
             staging = destination.with_name(f".{identity}.tmp")
+            staging.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(volume_root / input_path(reference), staging)
             record = validate_run_directory(staging)
             if record["id"] != identity:
                 raise PingstoreError("transferred Modal input identity mismatch")
-            staging.rename(destination)
+            with operation_lock(root):
+                Store(root)._commit(staging, record)
         source_run(root, identity, reference=reference)

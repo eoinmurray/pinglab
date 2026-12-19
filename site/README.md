@@ -167,17 +167,18 @@ Existing date-only `created_at` values remain supported.
 Notes and slide decks live in `notes/` and its subdirectories as `.md`
 or `.mdx` files, and belong to one Astro content collection. Discovery is recursive,
 excluding `README.md`, `AGENTS.md`, and the `notes/figures/` support directory.
-Standing constraints and task-specific procedures live in `notes/rules/`;
-read procedures only when needed. Keep shared components in `site/src/components/`
+Experiment and compute instructions live in
+[the Python experiment guide](https://github.com/eoinmurray/demolab/blob/demolab-v7.2.1/demolab/templates/python-experiment/README.md).
+The Demolab directory is outside Notes discovery.
+Read procedures only when needed. Keep shared components in `site/src/components/`
 and authored images in `site/src/assets/`. Shared Python packages and execution
 helpers live in `libraries/`.
 All entries belong to the Notes collection
 at `/collections/notes/`. Each note requires `title`, `author`, `description`,
 `created_at`, `updated_at`, and `collection` frontmatter including `notes`.
-The path relative to `notes/` determines the URL: `notes/rules/compute.mdx`
-opens at `/notes/rules/compute`. The four rules guides' former flat and suffixed URLs
-redirect to their current nested URLs, including in static deployments. Former
-`/notes/guides/` URLs redirect to the corresponding procedures under `/notes/rules/`.
+The path relative to `notes/` determines the URL: `notes/mean-field-model.mdx`
+opens at `/notes/mean-field-model`. Legacy rules and `/notes/guides/` redirects
+remain configured; those redirects do not publish instruction files outside `notes/`.
 Notes and experiments both use `Report.astro`, including its byline, contents
 sidebar and article spacing. Optional `abstract` frontmatter is
 supported for both; experiment IDs and Dataset footers require experiment metadata.
@@ -321,7 +322,7 @@ remain self-closing. Header and row widths must match. Plain cells are
 escaped; Markdown cells are trusted authored content, not arbitrary run HTML.
 There is no string-expression parser or per-value rendering component.
 Do not create `math.json` sidecars or embed exported MathML in article sources.
-The Astro build has no Typst or Demolab dependency.
+The Astro build has no dependency on the legacy Typst engine.
 
 Collections use the configured display labels and order in
 `src/lib/collections.ts`. Reports, notes, and slides accept a single collection
@@ -552,7 +553,7 @@ paths remain readable; new runs retain their authored file paths.
 
 Local reads are the default and make no network calls. Set `PINGLAB_RUN_SOURCE=remote`
 for explicit R2 reads or `auto` to combine local and remote metadata. Existing local
-runs remain authoritative. `PINGLAB_RUNS_ROOT` overrides the local runs directory;
+runs remain authoritative. `PINGLAB_RUNS_ROOT` overrides the local experiments tree (`expXXX/data/<id>/`);
 `PINGLAB_ASSET_BASE` overrides the public R2 asset origin. Remote metadata comes from
 `/pingstore-v2/index.json`, a rebuildable backup inventory, and files from
 `/pingstore-v2/runs/<id>/...`. Backup completion is not a read-back audit.
@@ -560,13 +561,13 @@ runs remain authoritative. `PINGLAB_RUNS_ROOT` overrides the local runs director
 Figures prefer SVG, then PNG. Animation JSON, images and video use the selected run.
 Bound values come from recorded data; missing or nonfinite values fail explicitly.
 Dataset tables show report dependencies and other stored runs without retention or
-verification classifications. Run sizes come from the disposable `.pingstore/index.json`, read once per request
+verification classifications. Run sizes come from the disposable `experiments/index.json`, read once per request
 or build. If it is absent, sizes show unknown. `pingstore reindex` explicitly
 rebuilds statistics from file names and sizes without hashing payloads.
 
 ## Publication
 
-Follow [Publishing Rules](../notes/rules/publishing.md). `bun run build` freezes the
+Follow [Publishing Rules](../rules/publishing.md). `bun run build` freezes the
 local metadata selection and bundles referenced assets. `bun run publish` builds,
 then pushes a separate temporary checkout to `gh-pages`. GitHub Pages deploys the
 prebuilt artifact without Python, R2 credentials or storage coordination. The small

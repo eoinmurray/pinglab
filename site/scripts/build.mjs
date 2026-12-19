@@ -11,7 +11,7 @@ if (process.env.PINGLAB_RUN_SOURCE && process.env.PINGLAB_RUN_SOURCE !== 'local'
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const site = join(root, 'site');
 const scratch = join(root, '.publication');
-const runsRoot = resolve(site, process.env.PINGLAB_RUNS_ROOT ?? '../.pingstore/runs');
+const runsRoot = resolve(site, process.env.PINGLAB_RUNS_ROOT ?? '../experiments');
 await mkdir(scratch, { recursive: true });
 const env = { ...process.env, PINGLAB_RUN_SOURCE: 'local', PINGLAB_BUNDLE_REFERENCES: '1', PINGLAB_RUNS_ROOT: runsRoot };
 function run(command, args, options = {}) {
@@ -22,7 +22,8 @@ function run(command, args, options = {}) {
 }
 // Freeze one metadata-only selection before any MDX module is evaluated.
 const { RunStore } = await import('../src/lib/run-store.ts');
-const parsed = await new RunStore({ runsRoot, source: 'local' }).index();
+const store = new RunStore({ runsRoot, source: 'local' });
+const parsed = await store.index();
 const indexPath = join(scratch, 'index.json');
 await writeFile(indexPath, JSON.stringify(parsed));
 env.PINGLAB_REPORT_INDEX_PATH = indexPath;
@@ -53,7 +54,7 @@ while (pending.length) {
       if (!parsed.runs[match[1]]) throw new Error(`Asset is outside the frozen evidence: ${asset}`);
       if (!/\.(svg|png|mp4|webm|ogv|json)$/.test(match[2])) throw new Error(`Unsupported asset: ${asset}`);
       await mkdir(dirname(join(dist, asset)), { recursive: true });
-      await copyFile(join(runsRoot, match[1], 'export', match[2]), join(dist, asset));
+      await copyFile(store.path(match[1], `export/${match[2]}`), join(dist, asset));
       used.add(asset);
       if (asset.endsWith('.json')) pending.push(asset);
     }

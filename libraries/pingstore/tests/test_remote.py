@@ -122,6 +122,47 @@ def test_restore_and_explicit_remote_deletion(tmp_path, cloud):
     assert not (root / "archive/runs/one").exists()
 
 
+def test_grouped_stage_backup_restore_and_canonical_references(tmp_path, cloud):
+    original = Store(tmp_path / "local")
+    with original.create("exp001", stage="compute") as compute:
+        (compute.directory / "raw.bin").write_bytes(b"raw evidence")
+    backup = Remote("r2:grouped")
+    assert backup.backup(original, ["exp001/run001/compute"])["uploaded"] == [
+        compute.run_id
+    ]
+    assert backup.backup(original)["skipped"] == [compute.run_id]
+    restored = Store(tmp_path / "restored")
+    backup.restore(restored, ["exp001/run001/compute"])
+    assert (
+        restored.get("exp001/run001/compute").directory
+        == restored.root / "exp001/data/run001/compute"
+    )
+    assert (
+        restored.get(compute.run_id).directory / "raw.bin"
+    ).read_bytes() == b"raw evidence"
+    assert (restored.root / "exp001/data/run001/run.json").exists()
+    restored.delete(["exp001/run001/compute"])
+    with restored.create("exp001", stage="compute") as next_run:
+        pass
+    assert next_run.directory.parent.name == "run002"
+
+
+def test_restored_migrated_stage_keeps_original_input_aliases(tmp_path, cloud):
+    from pingstore.grouped import migrate_grouped
+
+    original = Store(tmp_path / "local")
+    old_id = "exp001-r001-compute"
+    with original.create("exp001", identity=old_id, stage="compute") as compute:
+        (compute.directory / "raw.bin").write_bytes(b"raw evidence")
+    migrate_grouped(original.root, "exp001", apply=True)
+    backup = Remote("r2:migrated")
+    backup.backup(original)
+    restored = Store(tmp_path / "restored")
+    backup.restore(restored, ["exp001/run001/compute"])
+    assert restored.get(old_id).run_id == "exp001-run001-compute"
+    assert (restored.get(old_id).directory / "raw.bin").read_bytes() == b"raw evidence"
+
+
 def test_missing_index_rebuilds_from_receipts_and_conflicting_id_fails(tmp_path, cloud):
     root, _, _ = cloud
     store = source(tmp_path)

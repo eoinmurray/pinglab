@@ -13,9 +13,11 @@ from pathlib import Path
 
 from .core import (
     PingstoreError,
+    check_legacy_destination,
     inventory,
     operation_lock,
     run_id,
+    run_root,
     utc_now,
     validate_run,
     validate_run_directory,
@@ -110,7 +112,7 @@ class Remote:
             index = self.index()
             identities = list(
                 dict.fromkeys(
-                    identities
+                    [store.get(identity).run_id for identity in identities]
                     if identities is not None
                     else [r["id"] for r in store.list()]
                 )
@@ -167,8 +169,16 @@ class Remote:
             for identity in selected:
                 if identity not in index["runs"]:
                     raise PingstoreError(f"no completed backup: {identity}")
-                if (store.runs / identity).exists():
-                    raise FileExistsError(store.runs / identity)
+                check_legacy_destination(
+                    store.root, index["runs"][identity]["record"]["experiment"]
+                )
+                target = run_root(
+                    store.root,
+                    identity,
+                    experiment=index["runs"][identity]["record"]["experiment"],
+                )
+                if target.exists():
+                    raise FileExistsError(target)
             restored = []
             for identity in selected:
                 # Keep an interrupted transfer outside the completed-run namespace.
@@ -186,7 +196,7 @@ class Remote:
                 )
                 if inventory(temporary) != receipt["files"]:
                     raise PingstoreError(f"restored inventory differs: {identity}")
-                store.runs.mkdir(parents=True, exist_ok=True)
+                temporary.parent.mkdir(parents=True, exist_ok=True)
                 if validate_run_directory(temporary) != receipt["record"]:
                     raise PingstoreError(f"restored metadata differs: {identity}")
                 store._commit(temporary, receipt["record"])

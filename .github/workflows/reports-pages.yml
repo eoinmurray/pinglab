@@ -1,0 +1,102 @@
+name: Publish report catalogue
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Optional full SHA from main for rollback
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pinglab
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: pinglab
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: eoinmurray/demolab
+          ref: 669348482b42f3d821b4764bb31f8fe19676e040 # demolab-v7.2.1
+          path: platform
+          persist-credentials: false
+      - name: Select a revision from main
+        id: source
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          if [[ -n "$REVISION" ]]; then
+            [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$REVISION" "$GITHUB_SHA"
+            git checkout --detach "$REVISION"
+          fi
+          # A rollback may select a pre-Demolab revision.
+          platform="$GITHUB_WORKSPACE/platform/demolab"
+          if [[ -n "$REVISION" && ! -f demolab.yaml && -d system/publishing ]]; then
+            platform="$PWD/system"
+          fi
+          echo "PUBLISHER=$platform/publishing" >> "$GITHUB_ENV"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+      - name: Test and build the selected publication
+        run: |
+          bun install --cwd "$PUBLISHER" --frozen-lockfile
+          bun run --cwd "$PUBLISHER" test
+          if [[ -f demolab.yaml ]]; then
+            bun run --cwd "$PUBLISHER" build --config "$PWD/demolab.yaml"
+          else
+            bun run --cwd "$PUBLISHER" build
+          fi
+      - id: output
+        name: Locate generated output
+        run: |
+          uv run --locked --project "$PUBLISHER" python - <<'PY' >> "$GITHUB_OUTPUT"
+          import os, sys
+          from pathlib import Path
+          publisher = os.environ["PUBLISHER"]
+          sys.path.insert(0, publisher)
+          import config
+          file = Path('demolab.yaml') if Path('demolab.yaml').exists() else Path('system.yaml')
+          print(f"path={config.load_config(file).output}")
+          PY
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ steps.output.outputs.path }}
+          retention-days: 7
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    name: Deploy ${{ needs.build.outputs.revision }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

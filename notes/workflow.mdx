@@ -48,18 +48,23 @@ AGENTS.md                     # Agent rules
 #### Experiments
 
 ```text
-experiments/             # Studies / styles
-├── theme.py             # Plot styles
-├── ruff.toml            # Lint rules
-└── expXXX/              # One study
-    ├── README.md        # Goals / commands
-    ├── compute.py       # Sim / training
-    ├── analyse.py       # Validation
-    ├── present.py       # Figures / export
-    ├── custom/          # Extensions
-    └── report/          # Article / code
-        ├── report.mdx   # Main article
-        ├── appendix.mdx # Methods / params
+experiments/                 # Studies / styles
+├── theme.py                 # Plot styles
+├── ruff.toml                # Lint rules
+└── expXXX/                  # One study
+    ├── code/                # Scientific source / tools
+    │   ├── __init__.py      # Package interface
+    │   ├── README.md        # Goals / commands
+    │   ├── recipe.py        # Settings / network
+    │   ├── dataset.py       # Optional preprocessing
+    │   ├── compute.py       # Sim / training
+    │   ├── analyse.py       # Validation
+    │   ├── present.py       # Figures / export
+    │   ├── test.py          # Experiment tests
+    │   └── custom/          # Extensions
+    └── report/              # Article / browser code
+        ├── report.mdx       # Main article
+        └── appendix.mdx     # Methods / params
 ```
 
 #### Notes

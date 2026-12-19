@@ -1,0 +1,68 @@
+schema_version: 1
+
+publishing:
+  homepage: homepage
+  redirects:
+    exp180: 180a
+    notes/fyp: exp184
+  title: Pinglab
+  profile:
+    name: Eoin Murray
+    affiliation: University of Cambridge
+    links:
+      - label: Email
+        url: mailto:em586@cam.ac.uk
+  description: Scientific articles and presentations from Pinglab.
+  output_dir: .build/site
+  base_path: /
+  custom_domain: pinglab.eoinmurray.info
+  preview_port: 3000
+
+reports:
+  - id: 180a
+    path: experiments/exp180/slides
+    title: "Slides: Spiking Classifiers with Inhibition"
+    date: 2026-12-15
+    format: slides
+    publish: true
+  - id: 180b
+    path: experiments/exp180/article
+    title: "Manuscript: Spiking classifiers with inhibition"
+    date: 2026-12-15
+    format: article
+    publish: true
+  - id: exp183
+    path: experiments/exp183/report
+    title: Entrainment in PING networks
+    description: How two neural circuits with different rhythms fall into step.
+    format: slides
+    date: 2026-12-16
+    publish: true
+  - id: exp022
+    path: experiments/exp022/report
+    title: EI Networks trained on MNIST
+    description: How much accuracy can a network retain when firing is costly?
+    date: 2026-06-28
+    format: slides
+    publish: true
+  - id: exp054
+    path: experiments/exp054/report
+    title: Rhythmicity and Robustness in PING networks
+    description: Can a population rhythm identify feedback between excitation and inhibition?
+    date: 2026-06-15
+    format: slides
+    publish: true
+  - id: exp117
+    path: experiments/exp117/report
+    title: Mean-Field Hopf Bifurcation in PING networks
+    description: When does steady population activity give way to a rhythm?
+    date: 2026-09-19
+    format: slides
+    publish: true
+  - id: exp184
+    path: experiments/exp184/report
+    title: "FYP: The Role of Gamma Oscillations"
+    description: First-year PhD report on inhibitory feedback, classification and selective communication.
+    date: 2026-12-17
+    format: article
+    publish: true

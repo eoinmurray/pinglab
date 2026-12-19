@@ -1,0 +1,28 @@
+---
+import type { Report } from '../catalogue';
+interface Props { report: Report; reportBase?: string }
+const { report, reportBase = '' } = Astro.props;
+const monthYear = report.date
+  ? new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${report.date.slice(0,7)}-01T00:00:00Z`))
+  : null;
+---
+<li>
+  <a href={`${reportBase}${report.id}/`} title={report.description}>{report.title}</a>
+  <div class="details">
+    #{report.id.replace(/^exp([0-9]+)$/, "$1")} · {report.date ? <time datetime={report.date}>{monthYear}</time> : 'Undated'}
+  </div>
+</li>
+<style>
+  li { position:relative; margin:0; padding:13px 0; border-bottom:1px solid var(--rule); break-inside:avoid; }
+  a::after { content:""; position:absolute; inset:0; }
+  a {
+    display:block;
+    color:var(--ink);
+    font:400 clamp(19px,2vw,22px)/1.35 var(--font-heading),serif;
+    letter-spacing:-.012em;
+    text-decoration:none;
+    text-wrap:balance;
+  }
+  a:is(:hover,:focus-visible) { color:var(--red); text-decoration:underline; text-decoration-thickness:1px; }
+  .details { margin-top:.15rem; font:14px/1.5 var(--font-ui),sans-serif; color:#666662; }
+</style>

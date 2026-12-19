@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from pingstore.core import run_root
 
 from libraries.hpc import __main__ as hpc
 
@@ -13,9 +14,11 @@ from libraries.hpc import __main__ as hpc
 @pytest.fixture
 def deployment(tmp_path):
     repo = tmp_path / "source"
-    (repo / "experiments/exp999").mkdir(parents=True)
-    (repo / "experiments/exp999/compute.py").write_text("print('fixture')\n")
-    (repo / ".gitignore").write_text(".pingstore/\n")
+    (repo / "experiments/exp999/code").mkdir(parents=True)
+    (repo / "experiments/exp999/code/compute.py").write_text("print('fixture')\n")
+    (repo / ".gitignore").write_text(
+        "experiments/exp*/data/\nexperiments/index.json\nexperiments/.write.lock\nexperiments/.allocations.json\n"
+    )
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(
@@ -109,8 +112,8 @@ def test_live_bundle_preserves_clean_commit_and_receipt(deployment, monkeypatch)
         )
         == ""
     )
-    assert (checkout / "experiments/exp999/compute.py").read_bytes() == (
-        repo / "experiments/exp999/compute.py"
+    assert (checkout / "experiments/exp999/code/compute.py").read_bytes() == (
+        repo / "experiments/exp999/code/compute.py"
     ).read_bytes()
     script = Path(args.remote_dir, "job.sbatch").read_text()
     assert "worker ../deployment.json" in script
@@ -141,7 +144,7 @@ def test_live_bundle_preserves_clean_commit_and_receipt(deployment, monkeypatch)
     monkeypatch.chdir(checkout)
     monkeypatch.setenv("SLURM_JOB_ID", "12345")
     hpc.worker(Path(args.remote_dir) / "deployment.json")
-    (checkout / "experiments/exp999/compute.py").write_text("changed")
+    (checkout / "experiments/exp999/code/compute.py").write_text("changed")
     with pytest.raises(ValueError, match="uncommitted"):
         hpc.worker(Path(args.remote_dir) / "deployment.json")
 
@@ -222,7 +225,7 @@ def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct
     repo, args = deployment
     with core.stage_run(repo, "exp999", "compute") as compute:
         (compute.export / "result.json").write_text('{"value": 1}\n')
-    source = core.source_run(repo / ".pingstore", compute.run_id)
+    source = core.source_run(repo / "experiments", compute.run_id)
     with core.stage_run(
         repo, "exp999", "analyse", inputs={"compute": source}
     ) as analyse:
@@ -232,13 +235,13 @@ def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct
     args.live = True
     local_ssh(monkeypatch, args)
     hpc.deploy(args, repo)
-    remote_store = Path(args.remote_dir) / "repo/.pingstore"
+    remote_store = Path(args.remote_dir) / "repo/experiments"
     if direct_only:
-        assert not (remote_store / "runs" / compute.run_id).exists()
+        assert not (run_root(remote_store, compute.run_id)).exists()
     for identity in (
         [analyse.run_id] if direct_only else [compute.run_id, analyse.run_id]
     ):
-        original = core.source_run(repo / ".pingstore", identity)
+        original = core.source_run(repo / "experiments", identity)
         restored = core.source_run(remote_store, identity, reference=original.reference)
         assert restored.reference == original.reference
         assert (restored.directory / "run.json").read_bytes() == (
@@ -266,7 +269,7 @@ def test_worker_restores_reserved_identity_before_compute(deployment, monkeypatc
     from pingstore import core
 
     repo, args = deployment
-    identity = core.reserve_stage(repo / ".pingstore", "exp999", "compute")
+    identity = core.reserve_stage(repo / "experiments", "exp999", "compute")
     args.reserved_run = identity
     args.arguments = ["--", "--run-id", identity]
     args.live = True
@@ -277,8 +280,10 @@ def test_worker_restores_reserved_identity_before_compute(deployment, monkeypatc
     monkeypatch.setenv("SLURM_JOB_ID", "12345")
     hpc.worker(Path(args.remote_dir) / "deployment.json")
     assert core.stage_reservation(
-        checkout / ".pingstore/runs" / f".{identity}.tmp"
-    ) == core.stage_reservation(repo / ".pingstore/runs" / f".{identity}.tmp")
+        run_root(checkout / "experiments", identity).with_name(f".{identity}.tmp")
+    ) == core.stage_reservation(
+        run_root(repo / "experiments", identity).with_name(f".{identity}.tmp")
+    )
     args.arguments[-1] = "exp999-r999-compute"
     with pytest.raises(ValueError, match="reserved run"):
         hpc.plan(args, repo)

@@ -54,12 +54,12 @@ Explicit inputs and their complete ancestry are validated, transferred using
 immutable run-ID volume paths, and restored before compute. Deleting inputs remains an explicit user decision; inspect dependant warnings before deletion. Use `--direct-inputs-only` for complete
 compact input exports whose parent payloads the experiment does not read; parent
 references remain recorded without transferring their payloads. Collection checks submitted identities, roles and execution metadata. Scientific consumers validate their own payloads. `--root PATH` selects a
-local Pingstore for both commands; the worker uses its isolated `.pingstore`.
+local Pingstore for both commands; the worker uses its isolated `experiments/expXXX/data/` directories.
 
 ## Experiment contract and sources
 
 There is no experiment allowlist. The tool discovers
-`experiments/expXXX/compute.py`, checks its declared CLI flags without importing
+`experiments/expXXX/code/compute.py`, checks its declared CLI flags without importing
 it, and supplies one reserved `--run-id`. The entrypoint must accept that option
 and complete that same Pingstore compute run. Arguments cannot override the
 reserved identity. Analysis and presentation remain independently invoked stages.

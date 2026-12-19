@@ -8,7 +8,7 @@ uv run python -m libraries.hpc deploy \
   --remote-dir /rds/user/em586/hpc-work/deployments/exp141-first \
   --service SL3 --walltime 04:00:00 \
   --cpus 4 --memory-gb 32 --gpus 1 \
-  --receipt .pingstore/hpc/exp141-first.json
+  --receipt .scratch/hpc/exp141-first.json
 ```
 
 1. Inspect the printed commit, resources, destination and experiment arguments.
@@ -51,7 +51,7 @@ uv run python -m libraries.hpc deploy \
    for a deliberately new job. No automatic resubmission or cleanup occurs.
 7. Use `ssh csd3 'squeue -j JOB_ID'` for a status check and retain at least
    120 seconds between recurring scheduler queries. Logs are in the deployment's
-   `logs/`; scientific outputs are under `repo/.pingstore/`. Collection is manual:
+   `logs/`; scientific outputs are under `repo/experiments/expXXX/data/`. Collection is manual:
    follow the Pingstore rules to transfer and validate completed runs and ancestry
    before using them locally or deleting remote data.
 

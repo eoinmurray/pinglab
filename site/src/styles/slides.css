@@ -1,3 +1,4 @@
+@font-face { font-family: 'Computer Modern'; src: url('/fonts/computer-modern/cmunrm.woff') format('woff'); font-style: normal; font-weight: 400; font-display: swap; }
 :root { font-family: var(--font-body); color: rgb(var(--ink)); background: var(--surface); }
 * { box-sizing: border-box; }
 body { margin: 0; }
@@ -39,6 +40,16 @@ button:disabled { opacity: .35; cursor: default; }
 .deck-controls { display: flex; justify-content: flex-end; align-items: center; gap: .7rem; padding: .8rem 3vw; background: var(--surface); }
 .deck-controls output { min-width: 5rem; text-align: center; font-size: .85rem; }
 .deck-controls [data-fullscreen] { display: inline-flex; align-items: center; justify-content: center; }
+.deck-toc { position: relative; flex: none; }
+.deck-toc-panel { position: absolute; z-index: 20; top: 100%; left: 0; width: min(30rem, 94vw); max-height: calc(100dvh - 7rem); overflow-y: auto; overscroll-behavior: contain; padding: 1.5rem; border: 1px solid var(--command-border); border-radius: .35rem; background: var(--page); box-shadow: 0 1rem 3rem rgb(0 0 0 / .16); font-family: 'Computer Modern', serif; }
+.deck-toc-panel h2 { margin: 0 0 1rem; padding-bottom: .75rem; border-bottom: 1px solid var(--listing-border); font-size: 1.65rem; font-weight: 400; }
+.deck-toc-panel ol { list-style: none; margin: 0; padding: 0; }
+.deck-toc-panel li + li { margin-top: .15rem; }
+.deck-toc-panel a { display: flex; align-items: baseline; gap: .8rem; padding: .55rem .65rem; border-radius: .2rem; color: inherit; text-decoration: none; font-size: 1.1rem; line-height: 1.35; }
+.deck-toc-panel a:hover, .deck-toc-panel a:focus-visible { background: var(--command-border); }
+.deck-toc-panel a[aria-current='step'] { color: var(--command-selected-foreground); background: var(--command-selected); }
+.deck-toc-number { flex: 0 0 2ch; color: var(--listing-muted); font-variant-numeric: tabular-nums; }
+.deck-toc-label { min-width: 0; overflow-wrap: anywhere; }
 [data-fullscreen] .fullscreen-exit, [data-fullscreen][aria-pressed="true"] .fullscreen-enter { display: none; }
 [data-fullscreen][aria-pressed="true"] .fullscreen-exit { display: block; }
 .deck-noscript { text-align: center; }

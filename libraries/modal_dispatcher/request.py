@@ -8,6 +8,7 @@ import ast
 import re
 from pathlib import Path
 
+from pingstore.core import REFERENCE_RE
 from pingstore.library import EXPERIMENT_RE, STAGE_ID_RE, operation_lock
 
 from . import inputs as source_inputs
@@ -33,7 +34,7 @@ def execution_environment(gpu, cpu, smoke=False):
 def validate_request(repo, experiment, arguments, environment):
     if not isinstance(experiment, str) or not EXPERIMENT_RE.fullmatch(experiment):
         raise ValueError("experiment must be an expXXX identifier")
-    entrypoint = Path(repo) / "experiments" / experiment / "compute.py"
+    entrypoint = Path(repo) / "experiments" / experiment / "code" / "compute.py"
     if not entrypoint.is_file():
         raise ValueError(f"missing experiment compute entrypoint: {entrypoint}")
     tree = ast.parse(entrypoint.read_text())
@@ -98,7 +99,7 @@ def dispatch(
     validate_dispatch(
         repo, experiment, arguments, inputs, environment, cpu, memory, timeout
     )
-    root = Path(store).expanduser().absolute() if store else Path(repo) / ".pingstore"
+    root = Path(store).expanduser().absolute() if store else Path(repo) / "experiments"
     options = dict(
         gpu=None if gpu.lower() == "none" else gpu,
         cpu=cpu,
@@ -106,7 +107,7 @@ def dispatch(
         timeout=timeout,
     )
     plan = {
-        "entrypoint": f"experiments/{experiment}/compute.py",
+        "entrypoint": f"experiments/{experiment}/code/compute.py",
         "arguments": arguments,
         "environment": environment,
         "resources": options,
@@ -145,7 +146,7 @@ def validate_dispatch(
         not isinstance(role, str)
         or not role
         or not isinstance(identity, str)
-        or not STAGE_ID_RE.fullmatch(identity)
+        or not (STAGE_ID_RE.fullmatch(identity) or REFERENCE_RE.fullmatch(identity))
         for role, identity in inputs.items()
     ):
         raise ValueError("inputs must map explicit roles to completed run IDs")
@@ -154,7 +155,7 @@ def validate_dispatch(
         token
         for arg in arguments
         for token in re.split(r"[=,]", arg)
-        if STAGE_ID_RE.fullmatch(token)
+        if STAGE_ID_RE.fullmatch(token) or REFERENCE_RE.fullmatch(token)
     }
     if referenced - set(inputs.values()):
         raise ValueError(

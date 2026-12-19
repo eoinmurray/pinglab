@@ -63,7 +63,7 @@ def working_directory(
             f"{experiment} requires {expected_count} shards and an index in "
             f"[0, {expected_count})"
         )
-    destination = run_root(repo / ".pingstore", run_id)
+    destination = run_root(repo / "experiments", run_id)
     directory = destination.with_name(f".{run_id}.tmp")
     record = stage_reservation(directory)
     if (

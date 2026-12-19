@@ -1,0 +1,82 @@
+{
+  "schema": "pinglab.report-evidence/v1",
+  "kind": "unbound",
+  "experiment": "exp184",
+  "description": "Document conversion with frozen presentation assets. No exp184 analysis run.",
+  "source": "notes/fyp.mdx",
+  "source_sha256": "cfce004401e0cf6a6c5bd2f02b5fcde98d40fdd47f42894532478bd4a6a59cb0",
+  "pdf_sha256": "935e5098745b1095b7b4cf57f7da0230a0a81d5a9e51292498ee29af3fd4bdab",
+  "exported_at": "2026-12-17T09:49:24.259Z",
+  "figures": [
+    {
+      "path": "assets/figures/figure-01-classifier-circuit.svg",
+      "source": "_astro/classifier-circuit.K4f3AUn1_ZpxyGV.svg",
+      "sha256": "857292c228db416876bd0c1b9b09443f69324913bc3084d4a1eb78d54be5959b"
+    },
+    {
+      "path": "assets/figures/figure-02-overview_compound.svg",
+      "source": "run-images/exp023-r20261209120940356277422541-present/overview_compound.svg",
+      "sha256": "d4a151ed1480051251ff0ec1dc4e1d27c03d2ed1b7feef914186d01edc1d665c"
+    },
+    {
+      "path": "assets/figures/figure-03-turnon_maps_compound.svg",
+      "source": "run-images/exp054-r20261209121146792895766469-present/turnon_maps_compound.svg",
+      "sha256": "3d24a97008314ca68bd1225933a083c828b95e5179e6067b9f8fd509a724fa5b"
+    },
+    {
+      "path": "assets/figures/figure-04-results_compound.svg",
+      "source": "run-images/exp025-r20261209121146747762119759-present/results_compound.svg",
+      "sha256": "67d741c061f19ede12bc8946cb05e36e8c97d95ce1be2b71f0defcb1521b212b"
+    },
+    {
+      "path": "assets/figures/figure-05-firing-rates.svg",
+      "source": "run-images/exp173-r027-present/firing-rates.svg",
+      "sha256": "242b695006983a1549bc7e67f209f20d10c79de66e47088195f11b28986f14f5"
+    },
+    {
+      "path": "assets/figures/figure-06-continuous_stream_compound.png",
+      "source": "run-images/exp082-r033-present/continuous_stream_compound.png",
+      "sha256": "8eb290a484ad89652706925f6886ffa08a62d282eaef131e459a3ec2cd43942a"
+    },
+    {
+      "path": "assets/figures/figure-07-circuit.svg",
+      "source": "run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/circuit.svg",
+      "sha256": "fddbdfb3021997c431bd5cfd5c9fbec5b723e386b612f96d4184b1222e4f03e7"
+    },
+    {
+      "path": "assets/figures/figure-08-rasters.svg",
+      "source": "run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/rasters.svg",
+      "sha256": "f081d4d1f9a56a919573a6f5a8d4e84419b63d8d44ecbb1239eff15977d8885d"
+    },
+    {
+      "path": "assets/figures/figure-09-relative-phase.svg",
+      "source": "run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/relative-phase.svg",
+      "sha256": "2e0749329bf7ca126f34a02d8e33f8eb2980537175aa12e6951c890fdab3a265"
+    },
+    {
+      "path": "assets/figures/figure-10-contrast-examples.svg",
+      "source": "run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/contrast-examples.svg",
+      "sha256": "257056bf61a50f39494061ae469bb9e211aa96f5aac47330ec853444e0abb478"
+    },
+    {
+      "path": "assets/figures/figure-11-contrast-rasters.svg",
+      "source": "run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/contrast-rasters.svg",
+      "sha256": "ba029d942f2c1e8de70305ba80121091d3b3673b81e723bb636c0df42c1631f9"
+    },
+    {
+      "path": "assets/figures/figure-12-contrast-sweep.svg",
+      "source": "run-images/exp172-r20261203102727108274325781-present-phase-contrast-mechanisms/contrast-sweep.svg",
+      "sha256": "f45e64f165425ea39f21b794b18245df61b5d1d85b0b830e349eb8ee2d1d046e"
+    },
+    {
+      "path": "assets/figures/figure-13-binding-task-inputs.svg",
+      "source": "_astro/binding-task-inputs.BY2xJScw_Fuclb.svg",
+      "sha256": "e6842ce74b713bf3d89ca1e936c21c8636269a94c7cf75e7c91a6bf0754ac333"
+    },
+    {
+      "path": "assets/figures/figure-14-prediction-patches.svg",
+      "source": "_astro/prediction-patches.DItA-Uga_1DiOxc.svg",
+      "sha256": "e99015e0eef797063c2f29cf8d623c1d024c76ff87e29fd802a6298adf342c59"
+    }
+  ]
+}

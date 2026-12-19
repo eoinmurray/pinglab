@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Five comparisons of spike timing, accuracy and spike counts in MNIST classifiers."><title>Manuscript: Spiking Classifiers with Inhibition · exp180</title>
+<link rel="icon" type="image/x-icon" href="assets/favicon.ico">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="preload" href="assets/fonts/cmunbx.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/cmunrm.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="assets/tokens.css?v=1bacc77e9d8e"><link rel="stylesheet" href="assets/base.css?v=c5cf435534bb"><link rel="stylesheet" href="assets/slides.css?v=e55401e48b9e"><script defer src="assets/slides.js?v=92516d72e132"></script><link rel="stylesheet" href="assets/manuscript.css"><meta name="demolab-version" content="7.0.1"></head>
+<body><a class="skip-link" href="#content">Skip to slides</a><nav class="controls" aria-label="Presentation controls" hidden><output aria-live="polite"></output><button data-previous aria-label="Previous slide">←</button><button data-next aria-label="Next slide">→</button></nav>
+<main class="deck" id="content"><section class="slide slide--title" aria-labelledby="title"><div class="title-layout"><header class="title-intro"><h1 id="title">Manuscript: Spiking Classifiers with Inhibition</h1><p class="lead">How does feedback inhibition change the number of spikes and the time needed to recognise a handwritten digit?</p><p class="meta">Eoin Murray · 15 December 2026 · exp180</p></header></div></section>
+<section class="slide slide--contents" aria-labelledby="deck-contents"><nav class="title-contents" aria-labelledby="deck-contents"><h2 id="deck-contents">Table of Contents</h2><ol class="title-toc" data-title-toc></ol></nav></section>
+<section class="slide slide--figure-only" aria-labelledby="result-1">
+<h2 id="result-1">Feedback groups spikes into volleys</h2>
+<figure class="central-figure" id="figure-1" aria-labelledby="result-1">
+<img src="assets/figures/figure_grid_1.svg" alt="Figure 1. The same zero drives three networks. Only the reciprocal circuit shows regular bands of inhibitory spikes above the excitatory raster." loading="lazy" decoding="async" width="2834" height="1594">
+<figcaption class="visually-hidden">The rate curves average over the spike timing visible in the three rasters.</figcaption>
+</figure></section>
+<section class="slide slide--figure-only" aria-labelledby="result-2">
+<h2 id="result-2">Slower inhibition changes the rhythm</h2>
+<figure class="central-figure" id="figure-2" aria-labelledby="result-2">
+<img src="assets/figures/figure_grid_2.svg" alt="Figure 2. Coupling maps, excitatory participation per cycle and the stability of a population model as drive increases." loading="lazy" decoding="async" width="907" height="510">
+<figcaption class="visually-hidden">As inhibitory decay increases from 6 to 27 ms, the fraction of silent neuron–cycle pairs rises to 81.7%.</figcaption>
+</figure></section>
+<section class="slide slide--figure-only" aria-labelledby="result-3">
+<h2 id="result-3">Fewer spikes can mean a later decision</h2>
+<figure class="central-figure" id="figure-3" aria-labelledby="result-3">
+<img src="assets/figures/figure_grid_3.svg" alt="Figure 3. Learning curves, firing-rate limits, inhibitory pool sizes and test accuracy versus time and cumulative excitatory spikes." loading="lazy" decoding="async" width="907" height="605">
+<figcaption class="visually-hidden">At 80% accuracy, feedback reduced the excitatory spike count from 2,277 to 1,217 and increased the decision time from 30 to 61.5 ms.</figcaption>
+</figure></section>
+<section class="slide slide--figure-only" aria-labelledby="result-4">
+<h2 id="result-4">Training and spike timing both matter</h2>
+<figure class="central-figure" id="figure-4" aria-labelledby="result-4">
+<img src="assets/figures/figure_grid_4.svg" alt="Figure 4. Adding a loop after training, training with recurrence, deleting or inserting spikes and shifting inhibitory events." loading="lazy" decoding="async" width="907" height="510">
+<figcaption class="visually-hidden">Panels A and B compare changes during and after training. Panels C and D test changes to spikes and their timing.</figcaption>
+</figure></section>
+<section class="slide slide--figure-only" aria-labelledby="result-5">
+<h2 id="result-5">Longer presentations improve accuracy</h2>
+<figure class="central-figure" id="figure-5" aria-labelledby="result-5">
+<img src="assets/figures/figure_grid_5.svg" alt="Figure 5. Five correctly classified digits and a grid of mean test accuracy across eleven input rates and four durations." loading="lazy" decoding="async" width="2834" height="1417">
+<figcaption class="visually-hidden">Each row compares presentation durations at a fixed input rate. The five individual examples above the grid all give correct decisions.</figcaption>
+</figure></section>
+</main><small class="demolab-version" data-demolab-version="7.0.1" aria-label="Demolab version 7.0.1">Demolab v7.0.1</small></body></html>

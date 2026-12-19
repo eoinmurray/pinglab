@@ -40,7 +40,7 @@ export default defineConfig({
   vite: {
     // Background-server logs change on requests; watching them can feed error
     // recovery reloads back into another request and another log write.
-    server: { allowedHosts: ['l.hetzner.eoinmurray.info', 'l0.hetzner.eoinmurray.info'], watch: { ignored: ['**/.astro/dev.log', '**/.astro/dev.json'] } },
+    server: { hmr: false, allowedHosts: ['l.hetzner.eoinmurray.info', 'l0.hetzner.eoinmurray.info'], watch: { ignored: ['**/.astro/dev.log', '**/.astro/dev.json'] } },
     resolve: { dedupe: ['pixi.js'] },
     // Transform the common SSR shell ahead of the first navigation. Warmup does
     // not evaluate article bindings or freeze their scientific run selection.
@@ -62,7 +62,11 @@ export default defineConfig({
   integrations: [mdx(), react(), {
     name: 'pinglab:dev-run-images',
     hooks: {
-      'astro:config:setup': ({ addClientDirective, injectScript, command }) => {
+      'astro:config:setup': ({ addClientDirective, injectScript, command, updateConfig }) => {
+        // Concurrent previews must not overwrite each other's generated content modules.
+        if (command === 'dev') updateConfig({
+          cacheDir: new URL(`./.astro/dev-${process.pid}/`, import.meta.url),
+        });
         addClientDirective({ name: 'search', entrypoint: './src/scripts/search-hydration.ts' });
         if (command === 'dev') injectScript('page', 'import "/src/scripts/refresh-diagnostics.ts";');
       },

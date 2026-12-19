@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Feedback inhibition reduced the excitatory spike count at 80% digit recognition accuracy, but doubled the time to reach it."><title>Spiking classifiers with inhibition · exp180</title>
+<link rel="icon" type="image/x-icon" href="assets/favicon.ico">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="preload" href="assets/fonts/cmunbx.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/cmunrm.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexSans-Bold.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="assets/tokens.css?v=1bacc77e9d8e"><link rel="stylesheet" href="assets/base.css?v=c5cf435534bb"><link rel="stylesheet" href="assets/article.css?v=b68fa5f5c115"><script defer data-article src="assets/article.js?v=3cc3db704530"></script><meta name="demolab-version" content="7.2.1"></head>
+<body><a class="skip-link" href="#content">Skip to article</a><main id="content">
+<header class="article-header">
+<h1>Spiking classifiers with inhibition</h1>
+<div class="article-meta"><span class="authors">Eoin Murray</span>
+<time datetime="2026-12-17">17 December 2026</time>
+</div>
+<p class="article-description">How does feedback inhibition change the number of spikes and the time needed to recognise a handwritten digit?</p>
+</header>
+<nav class="article-toc" aria-labelledby="contents">
+<div><h2 id="contents">Contents</h2><ol>
+<li><a href="#volleys"><span>I</span>How feedback groups spikes</a></li>
+<li><a href="#cycles"><span>II</span>Who fires on each cycle?</a></li>
+<li><a href="#decision"><span>III</span>Fewer spikes, later decisions</a></li>
+<li><a href="#timing"><span>IV</span>Training and inhibitory timing</a></li>
+<li><a href="#duration"><span>V</span>How long should a digit remain visible?</a></li>
+<li><a href="#methods"><span>VI</span>Measurements and evidence</a></li>
+</ol></div>
+</nav>
+<section class="article-abstract" aria-labelledby="abstract">
+<h2 id="abstract">Abstract</h2>
+<p>How many spikes does a network need to recognise a handwritten digit? At 80% accuracy, a classifier with feedback inhibition had produced an average of 1,217 excitatory spikes, compared with 2,277 with the loop switched off. Reaching that accuracy took 61.5 ms with feedback and 30 ms without it. The saving in spikes therefore came at a cost in time. A third classifier with artificial inhibition took almost as long as the feedback network and used nearly as many spikes as the network without feedback.</p>
+</section>
+<div class="article-body">
+<section aria-labelledby="volleys">
+<h2 id="volleys">I. How feedback groups spikes</h2>
+<p>The same handwritten zero drives all three circuits in Figure 1. In the feedback circuit, excitatory neurons recruit inhibitory neurons, which briefly suppress further excitation. As inhibition fades, another volley can begin. This mechanism is called pyramidal–interneuron network gamma (PING).</p>
+</section>
+<figure class="figure-wide" id="figure-1">
+<div class="figure-visual">
+<a href="assets/figures/figure_grid_1.svg"><img loading="lazy" decoding="async" width="2834" height="1594" src="assets/figures/figure_grid_1.svg" alt="Figure 1. The same zero drives three networks. Only the reciprocal circuit shows regular bands of inhibitory spikes above the excitatory raster."></a>
+</div>
+<figcaption>
+<p><span class="figure-number">Figure 1.</span> <strong>Feedback groups spikes into volleys.</strong></p>
+<p><span class="panel-letter">A–C</span> Each mark records one spike. Read across the three rasters to compare the loop switched off, the loop switched on and artificial inhibition. Regular bands of inhibitory spikes appear with reciprocal feedback.</p>
+<p><span class="panel-letter">D</span> The rate curves show how the populations respond as the input rate increases. These averages hide the timing of individual volleys.</p>
+</figcaption>
+</figure>
+<section aria-labelledby="cycles">
+<h2 id="cycles">II. Who fires on each cycle?</h2>
+<p>A regular population rhythm can coexist with sparse firing by individual neurons. At an inhibitory decay time of 6 ms, an excitatory neuron fired no spikes on about 73.5% of cycles and one spike on about 26.0%. The averages give each network equal weight.</p>
+</section>
+<figure class="figure-wide" id="figure-2">
+<div class="figure-visual">
+<a href="assets/figures/figure_grid_2.svg"><img loading="lazy" decoding="async" width="907" height="510" src="assets/figures/figure_grid_2.svg" alt="Figure 2. Coupling maps, excitatory participation per cycle and the stability of a population model as drive increases."></a>
+</div>
+<figcaption>
+<p><span class="figure-number">Figure 2.</span> <strong>Slower inhibition changes the rhythm.</strong></p>
+<p><span class="panel-letter">A</span> The coupling maps show how the rhythm depends on the strengths of the connections between excitatory and inhibitory neurons.</p>
+<p><span class="panel-letter">B</span> As the decay time increases from 6 to 27 ms, the fraction of silent neuron–cycle pairs rises to 81.7%.</p>
+<p><span class="panel-letter">C</span> The population model tracks the stability of steady firing as drive changes. It describes the onset of oscillations, while the spike recordings show how individual neurons participate.</p>
+</figcaption>
+</figure>
+<section aria-labelledby="decision">
+<h2 id="decision">III. Fewer spikes, later decisions</h2>
+<p>To compare classifiers at the same accuracy, we follow each accuracy curve until it reaches and stays at or above 80% and count the excitatory spikes accumulated by then. Feedback reduced that count by about 47%. The extra 31.5 ms matters if the next image arrives before the classifier has gathered enough evidence.</p>
+</section>
+<figure class="figure-wide" id="figure-3">
+<div class="figure-visual">
+<a href="assets/figures/figure_grid_3.svg"><img loading="lazy" decoding="async" width="907" height="605" src="assets/figures/figure_grid_3.svg" alt="Figure 3. Learning curves, firing-rate limits, inhibitory pool sizes and test accuracy versus time and cumulative excitatory spikes."></a>
+</div>
+<figcaption>
+<p><span class="figure-number">Figure 3.</span> <strong>Fewer spikes can mean a later decision.</strong></p>
+<p><span class="panel-letter">A–C</span> Training curves, firing-rate limits and changes in the number of inhibitory neurons show how performance depends on the network configuration.</p>
+<p><span class="panel-letter">D</span> Each point shows the spike count and time needed to reach 80% accuracy for a different inhibitory decay time.</p>
+<p><span class="panel-letter">E–F</span> The loop-off network reached 80% accuracy in 30 ms with about 2,277 excitatory spikes per image. Artificial inhibition took 59 ms and about 2,276 excitatory spikes. The feedback network took 61.5 ms and about 1,217 spikes. Waiting longer alone cannot explain the lower count.</p>
+</figcaption>
+</figure>
+<section aria-labelledby="timing">
+<h2 id="timing">IV. Training and inhibitory timing</h2>
+<p>Does a trained classifier benefit if we simply switch on feedback? When the loop was added after training, increasing its strength from zero to 0.2 reduced mean test accuracy from 90.4% to 76.8%. A network trained with the loop in place has a chance to adapt to the inhibition it receives.</p>
+</section>
+<figure class="figure-wide" id="figure-4">
+<div class="figure-visual">
+<a href="assets/figures/figure_grid_4.svg"><img loading="lazy" decoding="async" width="907" height="510" src="assets/figures/figure_grid_4.svg" alt="Figure 4. Adding a loop after training, training with recurrence, deleting or inserting spikes and shifting inhibitory events."></a>
+</div>
+<figcaption>
+<p><span class="figure-number">Figure 4.</span> <strong>Training and spike timing both matter.</strong></p>
+<p><span class="panel-letter">A–B</span> The first comparison varies loop strength after training. The second varies the conditions during training.</p>
+<p><span class="panel-letter">C–D</span> Deleting or inserting spikes changes the input to the circuit. Shifting inhibitory events tests sensitivity to timing. With independent timing shifts, increasing the standard deviation from 0 to 1 ms lowered mean accuracy from 89.8% to 73.5%. The excitatory firing rate also fell, so this comparison cannot isolate timing from rate.</p>
+</figcaption>
+</figure>
+<section aria-labelledby="duration">
+<h2 id="duration">V. How long should a digit remain visible?</h2>
+<p>The five digits in Figure 5 illustrate how the winning class builds a lead over its nearest competitor. To measure performance across images, we compare eleven input rates at four presentation durations. At 25 Hz, extending the presentation from 25 to 200 ms raised mean test accuracy from 75.2% to 90.3%.</p>
+</section>
+<figure class="figure-wide" id="figure-5">
+<div class="figure-visual">
+<a href="assets/figures/figure_grid_5.svg"><img loading="lazy" decoding="async" width="2834" height="1417" src="assets/figures/figure_grid_5.svg" alt="Figure 5. Five correctly classified digits and a grid of mean test accuracy across eleven input rates and four durations."></a>
+</div>
+<figcaption>
+<p><span class="figure-number">Figure 5.</span> <strong>Longer presentations improve accuracy.</strong></p>
+<p><span class="panel-letter">A</span> The sequence 1, 7, 9, 5, 2 was classified correctly. The traces compare the true class with the runner-up for each digit.</p>
+<p><span class="panel-letter">B</span> Each cell gives mean accuracy for one rate and duration. Read along a row to compare durations at a fixed input rate. The five examples above illustrate individual decisions and do not estimate test accuracy.</p>
+</figcaption>
+</figure>
+<section aria-labelledby="methods">
+<h2 id="methods">VI. Measurements and evidence</h2>
+<p>The decision comparison uses 200 ms recordings with a 0.1 ms time step. Latency measures when accuracy across examples reaches the threshold and stays there or higher for the rest of the recording. It does not measure the response time of an individual digit. The spike count excludes inhibitory spikes and cannot establish total energy use.</p>
+<p>Experiment 180 combines trained classifiers from exp022, coupling maps from exp054 and population stability calculations from exp117. The <a href="assets/evidence.json">evidence manifest</a> records the source runs and fingerprints of the compute and analysis data used for all five figures.</p>
+</section>
+</div>
+</main><small class="demolab-version" data-demolab-version="7.2.1" aria-label="Demolab version 7.2.1">Demolab v7.2.1</small></body></html>

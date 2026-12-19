@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <title>Pinglab — spike raster</title>
-  <rect width="64" height="64" rx="14" fill="#123c43"/>
-  <path d="M17 15v8m18-8v8m-9 5v8m20-8v8M17 41v8m18-8v8" fill="none" stroke="#f4f3eb" stroke-width="6" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>Pinglab — Gamma</title>
+  <rect width="32" height="32" rx="4" fill="#681f32"/>
+  <path d="M3 13C5 6 9 4 12 6C15 8 15 14 16 18C18 14 21 9 23 5L29 5C25 11 20 15 16.8 21C17.9 26 16 29 13.8 29C11.3 29 12 26 14.8 21C13.3 15 11 10 8 10Q6 10 4 14Z" fill="#f7f3e7"/>
 </svg>

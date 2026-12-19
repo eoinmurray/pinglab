@@ -668,15 +668,6 @@ wheels = [
 ]
 
 [[package]]
-name = "demolab-cli"
-version = "5.5.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/55/d6/488d1ce5273d159fef8e4b94bd1d35b2cedac6c79449f9f0c7a8c270f709/demolab_cli-5.5.1.tar.gz", hash = "sha256:45fd7a9700bd15dbd184a66bb36aa180d64303347902d71b3fe5f1ca9716db04", size = 158568, upload-time = "2026-09-07T15:25:46.138Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0d/7b/c15f386c3a7b39df9de69eef67b7bea06aadeecf61c3005fdb3ed443f7a5/demolab_cli-5.5.1-py3-none-any.whl", hash = "sha256:8229f4741b898c11ba009d2a7047aa9998e0a4273658501f31ccd720b61fde47", size = 127026, upload-time = "2026-09-07T15:25:44.83Z" },
-]
-
-[[package]]
 name = "distlib"
 version = "0.4.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1994,7 +1985,6 @@ name = "pinglab"
 version = "0.1.1"
 source = { editable = "." }
 dependencies = [
-    { name = "demolab-cli" },
     { name = "h5py" },
     { name = "manim", version = "0.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "manim", version = "0.21.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -2027,7 +2017,6 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "demolab-cli", specifier = ">=5.5.1" },
     { name = "h5py", specifier = ">=3.16.0" },
     { name = "manim", specifier = ">=0.19.1" },
     { name = "matplotlib", specifier = ">=3.10.8" },

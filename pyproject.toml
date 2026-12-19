@@ -8,7 +8,6 @@ license = { text = "MIT" }
 authors = [{ name = "Eoin Murray" }]
 dependencies = [
     "snnlab>=0.34.0",
-    "demolab-cli>=5.5.1",
     "numpy>=2.2.6",
     "scipy>=1.15.3",
     "pytest>=9.0.1",
@@ -53,7 +52,9 @@ torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 
 [tool.pytest.ini_options]
 # Portable engine tests live in snnlab; Pinglab retains integration coverage.
-addopts = ["--import-mode=importlib"]
+addopts = ["--import-mode=importlib", "--ignore=experiments/archive"]
+# Each expXXX/code is a distinct package beneath namespace experiment folders.
+consider_namespace_packages = true
 testpaths = ["libraries/pingstore/tests", "libraries/modal_dispatcher/tests", "experiments", "notes"]
 python_files = ["test.py", "test_*.py", "*_test.py"]
 pythonpath = ["."]

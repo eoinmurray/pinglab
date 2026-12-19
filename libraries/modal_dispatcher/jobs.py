@@ -10,9 +10,11 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from pingstore.core import run_id, run_root
 from pingstore.library import (
     STAGE_ID_RE,
     PingstoreError,
+    Store,
     load_json,
     operation_lock,
     reserve_stage,
@@ -39,7 +41,7 @@ def submit(
         identity = reserve_stage(
             root, experiment, "compute", origin=f"modal-{dispatch}"
         )
-        temporary = root / "runs" / f".{identity}.tmp"
+        temporary = run_root(root, identity).with_name(f".{identity}.tmp")
         reservation = stage_reservation(temporary)
         receipt = {
             "schema": "pinglab.modal-dispatch/v1",
@@ -49,7 +51,7 @@ def submit(
             "app_id": app_id,
             "function_call_id": None,
             "volume": VOLUME,
-            "remote_path": f"{dispatch}/.pingstore/runs/{identity}",
+            "remote_path": f"{dispatch}/experiments/{run_root(root, identity).relative_to(root).as_posix()}",
             "prepared_at": utc_now(),
             "resources": options,
             "inputs": inputs,
@@ -67,10 +69,11 @@ def submit(
 
 
 def pending(root, identity):
+    identity = run_id(identity)
     match = STAGE_ID_RE.fullmatch(identity)
     if match is None or match.group(3) != "compute":
         raise PingstoreError("expected an explicit compute run ID")
-    directory = root / "runs" / f".{identity}.tmp"
+    directory = run_root(root, identity).with_name(f".{identity}.tmp")
     reservation = stage_reservation(directory)
     receipt = load_json(directory / RECEIPT)
     dispatch = receipt.get("dispatch", "")
@@ -82,7 +85,8 @@ def pending(root, identity):
         or len(dispatch) != 32
         or any(c not in "0123456789abcdef" for c in dispatch)
         or receipt.get("volume") != VOLUME
-        or receipt.get("remote_path") != f"{dispatch}/.pingstore/runs/{identity}"
+        or receipt.get("remote_path")
+        != f"{dispatch}/experiments/{run_root(root, identity).relative_to(root).as_posix()}"
     ):
         raise PingstoreError("dispatch receipt does not match reservation")
     return directory, reservation, receipt
@@ -156,10 +160,10 @@ def collect_files(root, identity, receipt, files, volume):
     validate_operational_run_directory(download)
     if stage_reservation(temporary) != reservation:
         raise PingstoreError("reservation changed during collection")
-    destination = root / "runs" / identity
+    destination = run_root(root, identity)
     if destination.exists():
         raise FileExistsError(destination)
-    download.rename(destination)
+    Store(root)._commit(download, validate_operational_run_directory(download))
     shutil.rmtree(temporary)
     return destination
 
@@ -180,11 +184,12 @@ def collection_lock(directory):
 
 
 def check(root, identity, *, collect=False, volume=None, call_factory=None):
+    identity = run_id(identity)
     match = STAGE_ID_RE.fullmatch(identity)
     if match is None or match.group(3) != "compute":
         raise PingstoreError("expected an explicit compute run ID")
     with operation_lock(root, exclusive=False):
-        destination = root / "runs" / identity
+        destination = run_root(root, identity)
         if destination.exists():
             validate_operational_run_directory(destination)
             return {"run_id": identity, "status": "collected"}

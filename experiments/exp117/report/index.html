@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="When does steady population activity give way to a rhythm?"><title>Mean-Field Hopf Bifurcation in PING networks</title>
+<link rel="icon" type="image/x-icon" href="assets/favicon.ico">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="preload" href="assets/fonts/cmunbx.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/cmunrm.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="assets/tokens.css?v=1bacc77e9d8e"><link rel="stylesheet" href="assets/base.css?v=c5cf435534bb"><link rel="stylesheet" href="assets/slides.css?v=e55401e48b9e"><script defer src="assets/slides.js?v=92516d72e132"></script><meta name="demolab-version" content="7.0.1"></head>
+<body><a class="skip-link" href="#content">Skip to slides</a><nav class="controls" aria-label="Presentation controls" hidden><output aria-live="polite"></output><button data-previous aria-label="Previous slide">←</button><button data-next aria-label="Next slide">→</button></nav>
+<main class="deck" id="content"><section class="slide slide--title" aria-labelledby="title"><div class="title-layout"><header class="title-intro"><h1 id="title">Mean-Field Hopf Bifurcation in PING networks</h1><p class="lead">When does steady population activity give way to a rhythm?</p><p class="meta">Eoin Murray · exp117 · 19 September 2026</p></header></div></section>
+<section class="slide slide--contents" aria-labelledby="deck-contents"><nav class="title-contents" aria-labelledby="deck-contents"><h2 id="deck-contents">Table of Contents</h2><ol class="title-toc" data-title-toc></ol></nav></section>
+<section class="slide slide--figure" aria-labelledby="eigenvalues">
+<h2 id="eigenvalues">An oscillatory pair crosses the stability boundary</h2>
+<p class="slide-subtitle">Each colour marks one level of excitatory drive in the four-state population model.</p>
+<figure class="panel-figure" id="figure-1">
+<div class="figure-visual"><span class="figure-number">Figure 1</span><img loading="lazy" decoding="async" src="assets/figures/eigenvalues.svg" alt="Four eigenvalues per drive trace paths in the complex plane. Two cross the imaginary axis together above and below zero."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3>Reading the eigenvalues</h3><p>The horizontal coordinate tells us whether a small disturbance decays on the left or grows on the right. Distance from the horizontal axis gives its angular frequency.</p><p>The circles mark the Hopf pair. Both eigenvalues cross the dotted line at the same drive, with a nonzero frequency. The other two stay on the stable side.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="crossing">
+<h2 id="crossing">A steady state loses stability</h2>
+<p class="slide-subtitle">The oscillatory mode changes from decay to growth as excitatory drive rises</p>
+<figure class="panel-figure" id="figure-2">
+<div class="figure-visual"><span class="figure-number">Figure 2</span><img loading="lazy" decoding="async" src="assets/figures/crossing.svg" alt="The growth rate crosses zero at 0.594 nA with positive slope."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3>A Hopf crossing</h3><p>The model follows excitatory and inhibitory firing rates and two synaptic conductances. Small oscillations decay below the crossing and grow above it.</p><p>At 0.593905 nA, a complex pair of eigenvalues crosses the imaginary axis. The other modes still decay. The predicted onset frequency is 27.57 Hz.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="branches">
+<h2 id="branches">Oscillations grow smoothly from onset</h2>
+<p class="slide-subtitle">Peak-to-peak excitatory rate during the last 500 ms of each two-second step</p>
+<figure class="panel-figure" id="figure-3">
+<div class="figure-visual"><span class="figure-number">Figure 3</span><img loading="lazy" decoding="async" src="assets/figures/branches.svg" alt="Ascending and descending sweeps overlap to within 0.007 Hz."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3>Sweeping both ways</h3><p>The ramps approach each drive from opposite directions. Their amplitudes differ by at most 0.0069 Hz. Squared amplitude grows nearly linearly near onset.</p><p>This supports a supercritical Hopf bifurcation. Finite drive steps could miss a narrow range with two stable states or an unstable periodic orbit.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="decay">
+<h2 id="decay">Slower inhibition lowers the frequency</h2>
+<p class="slide-subtitle">We located the stability crossing separately at each inhibitory decay time</p>
+<figure class="panel-figure" id="figure-4">
+<div class="figure-visual"><span class="figure-number">Figure 4</span><img loading="lazy" decoding="async" src="assets/figures/decay.svg" alt="Onset frequency falls from 30.20 Hz at 4.5 ms to 17.94 Hz at 27 ms."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3>A longer feedback cycle</h3><p>As inhibition lasts longer, the onset frequency falls across all six sampled settings, from 30.20 to 17.94 Hz.</p><p>These estimates come from the original four-state mean-field calculation. They describe the population model. A spiking circuit requires its own stability test.</p></section></figcaption>
+</figure></section>
+</main><small class="demolab-version" data-demolab-version="7.0.1" aria-label="Demolab version 7.0.1">Demolab v7.0.1</small></body></html>

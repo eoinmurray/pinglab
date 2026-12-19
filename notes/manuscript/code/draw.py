@@ -1071,7 +1071,7 @@ SHARED_TAU_GRID_MS = [4.5, 6.0, 9.0, 12.0, 18.0, 27.0]
 
 def _source_figure(identity: str, experiment: str, name: str):
     source = source_run(
-        REPO / ".pingstore", identity, stage="present", experiment=experiment
+        REPO / "experiments", identity, stage="present", experiment=experiment
     )
     path = source.export / name
     if not path.is_file():
@@ -1082,7 +1082,7 @@ def _source_figure(identity: str, experiment: str, name: str):
 def _presentation_analysis(presentation, experiment: str):
     reference = presentation.details["inputs"]["analysis"]
     return source_run(
-        REPO / ".pingstore",
+        REPO / "experiments",
         reference["run_id"],
         stage="analyse",
         experiment=experiment,
@@ -1122,13 +1122,13 @@ def _read_exp054_evidence(directory):
 
 def _exp054_analysis(identity: str):
     analysis = source_run(
-        REPO / ".pingstore", identity, stage="analyse", experiment="exp054"
+        REPO / "experiments", identity, stage="analyse", experiment="exp054"
     )
     if set(analysis.details["inputs"]) != {"compute"}:
         raise PingstoreError("exp110 requires an independent exp054 analysis")
     reference = analysis.details["inputs"]["compute"]
     compute = source_run(
-        REPO / ".pingstore",
+        REPO / "experiments",
         reference["run_id"],
         stage="compute",
         experiment="exp054",
@@ -1148,13 +1148,13 @@ def _exp054_analysis(identity: str):
 
 def _exp117_analysis(identity: str):
     analysis = source_run(
-        REPO / ".pingstore", identity, stage="analyse", experiment="exp117"
+        REPO / "experiments", identity, stage="analyse", experiment="exp117"
     )
     if set(analysis.details["inputs"]) != {"compute"}:
         raise PingstoreError("exp110 requires an independent exp117 analysis")
     reference = analysis.details["inputs"]["compute"]
     compute = source_run(
-        REPO / ".pingstore",
+        REPO / "experiments",
         reference["run_id"],
         stage="compute",
         experiment="exp117",

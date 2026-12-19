@@ -1,0 +1,2 @@
+/* Each manuscript grid includes its own number above the panels. */
+.slide .central-figure{grid-template-rows:minmax(0,1fr);gap:0;height:calc(var(--figure-height) - 32px)}

@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from pingstore.core import run_root
 from pingstore.library import (
     PingstoreError,
     initialize_layout,
@@ -24,7 +25,10 @@ class Worker:
     def spawn(self, experiment, reservation, dispatch, **arguments):
         self.calls += 1
         self.identity = reservation["run_id"]
-        receipt = load_json(self.root / "runs" / f".{self.identity}.tmp" / jobs.RECEIPT)
+        receipt = load_json(
+            run_root(self.root, self.identity).with_name(f".{self.identity}.tmp")
+            / jobs.RECEIPT
+        )
         assert receipt["function_call_id"] is None
         assert arguments["submission"] == receipt
         # No get() exists: dispatch must return without waiting for this call.
@@ -102,7 +106,10 @@ def no_call(_):
 def test_dispatch_returns_with_saved_call_id(tmp_path):
     receipt = submission(tmp_path)
     assert (
-        load_json(tmp_path / "runs" / f".{receipt['run_id']}.tmp" / jobs.RECEIPT)
+        load_json(
+            run_root(tmp_path, receipt["run_id"]).with_name(f".{receipt['run_id']}.tmp")
+            / jobs.RECEIPT
+        )
         == receipt
     )
 
@@ -140,7 +147,9 @@ def test_failed_spawn_keeps_prepared_receipt_and_never_retries(tmp_path):
             tmp_path, "exp999", worker, options={}, arguments={}, app_id="ap-fixture"
         )
     assert worker.calls == 1
-    receipt = load_json(next((tmp_path / "runs").glob(".*.tmp")) / jobs.RECEIPT)
+    receipt = load_json(
+        next((tmp_path / "exp999/data").glob("run*/.*.tmp")) / jobs.RECEIPT
+    )
     assert receipt["function_call_id"] is None
     _, state = jobs.completed_files(receipt, Volume({}), no_call)
     assert state == "submission_unknown"
@@ -166,7 +175,7 @@ def test_pending_poll_is_nonblocking_and_does_not_download(tmp_path):
         call_factory=factory,
     )
     assert result["status"] == "pending"
-    assert not (tmp_path / "runs" / receipt["run_id"]).exists()
+    assert not (run_root(tmp_path, receipt["run_id"])).exists()
 
 
 def test_remote_failure_propagates_without_resubmission(tmp_path):
@@ -191,10 +200,12 @@ def test_collect_after_dispatcher_exits_and_repeat_without_network(tmp_path):
         tmp_path, receipt["run_id"], collect=True, volume=volume, call_factory=no_call
     )
     assert result["status"] == "collected"
-    destination = tmp_path / "runs" / receipt["run_id"]
+    destination = run_root(tmp_path, receipt["run_id"])
     record = load_json(destination / "details.json")
     assert record["execution"]["modal"]["function_call_id"] == "fc-fixture"
-    assert not (tmp_path / "runs" / f".{receipt['run_id']}.tmp").exists()
+    assert not (
+        run_root(tmp_path, receipt["run_id"]).with_name(f".{receipt['run_id']}.tmp")
+    ).exists()
     assert jobs.check(tmp_path, receipt["run_id"])["status"] == "collected"
 
 
@@ -210,7 +221,7 @@ def test_interrupted_transfer_retries_without_spawning(tmp_path):
             volume=volume,
             call_factory=no_call,
         )
-    assert not (tmp_path / "runs" / receipt["run_id"]).exists()
+    assert not (run_root(tmp_path, receipt["run_id"])).exists()
     assert (
         jobs.check(
             tmp_path,
@@ -250,7 +261,7 @@ def test_invalid_download_never_becomes_visible(tmp_path, corruption):
             volume=volume,
             call_factory=no_call,
         )
-    assert not (tmp_path / "runs" / receipt["run_id"]).exists()
+    assert not (run_root(tmp_path, receipt["run_id"])).exists()
 
 
 def test_collect_phase_preserves_scope(tmp_path):
@@ -265,9 +276,12 @@ def test_collect_phase_preserves_scope(tmp_path):
     receipt = {
         **receipt,
         "run_id": identity,
-        "remote_path": f"{receipt['dispatch']}/.pingstore/runs/{identity}",
+        "remote_path": f"{receipt['dispatch']}/experiments/{run_root(tmp_path, identity).relative_to(tmp_path).as_posix()}",
     }
-    write_json_atomic(tmp_path / "runs" / f".{identity}.tmp" / jobs.RECEIPT, receipt)
+    write_json_atomic(
+        run_root(tmp_path, identity).with_name(f".{identity}.tmp") / jobs.RECEIPT,
+        receipt,
+    )
     volume = completed_volume(tmp_path, receipt)
     key = f"{receipt['remote_path']}/details.json"
     record = json.loads(volume.files[key])
@@ -278,6 +292,6 @@ def test_collect_phase_preserves_scope(tmp_path):
     )
     assert result["status"] == "collected"
     assert (
-        load_json(tmp_path / "runs" / identity / "details.json")["phase"]
+        load_json(run_root(tmp_path, identity) / "details.json")["phase"]
         == "gpu-benchmark"
     )

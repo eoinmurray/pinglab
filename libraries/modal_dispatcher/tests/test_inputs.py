@@ -3,6 +3,7 @@
 import shutil
 
 import pytest
+from pingstore.core import run_root
 from pingstore.library import (
     PingstoreError,
     initialize_layout,
@@ -20,7 +21,7 @@ from libraries.modal_dispatcher.tests.test_jobs import (
 
 
 def fixture_source(root, identity="exp998-r001-compute", inputs=None):
-    directory = root / "runs" / identity
+    directory = run_root(root, identity)
     initialize_layout(directory, identity.split("-")[0])
     (directory / "export" / "data.json").write_text('{"sample": 1}')
     record = dict(
@@ -83,7 +84,7 @@ def test_corrupt_transfer_never_becomes_visible(tmp_path):
     worker = tmp_path / "worker"
     with pytest.raises(PingstoreError):
         modal_inputs.restore_inputs(worker, volume, [source.reference])
-    assert not (worker / "runs" / source.details["run_id"]).exists()
+    assert not (run_root(worker, source.details["run_id"])).exists()
 
 
 @pytest.mark.parametrize("mismatch", [False, True])
@@ -101,7 +102,7 @@ def test_collection_requires_exact_submitted_dependencies(tmp_path, mismatch):
                 volume=volume,
                 call_factory=no_call,
             )
-        assert not (tmp_path / "runs" / receipt["run_id"]).exists()
+        assert not (run_root(tmp_path, receipt["run_id"])).exists()
     else:
         assert (
             modal_jobs.check(
@@ -129,4 +130,4 @@ def test_local_input_change_is_rejected_before_collection(tmp_path):
             volume=volume,
             call_factory=no_call,
         )
-    assert not (tmp_path / "runs" / receipt["run_id"]).exists()
+    assert not (run_root(tmp_path, receipt["run_id"])).exists()

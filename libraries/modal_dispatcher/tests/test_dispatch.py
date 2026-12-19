@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pingstore.core import run_root
 
 from libraries.modal_dispatcher import __main__ as cli
 from libraries.modal_dispatcher import jobs, request
@@ -21,7 +22,7 @@ REPO = Path(__file__).resolve().parents[3]
 @pytest.fixture
 def experiment(tmp_path):
     repo = tmp_path / "repo"
-    path = repo / "experiments" / "exp999" / "compute.py"
+    path = repo / "experiments" / "exp999" / "code" / "compute.py"
     path.parent.mkdir(parents=True)
     path.write_text(
         "import argparse\nparser = argparse.ArgumentParser()\n"
@@ -33,7 +34,7 @@ def experiment(tmp_path):
 
 
 def test_unlisted_experiment_freezes_command_resources_and_device(experiment):
-    root = experiment / ".pingstore"
+    root = experiment / "experiments"
     worker = Worker(root)
     environment = request.execution_environment("none", 3)
     receipt = request.dispatch(
@@ -52,7 +53,7 @@ def test_unlisted_experiment_freezes_command_resources_and_device(experiment):
     )
     assert worker.calls == 1
     assert receipt["plan"] == {
-        "entrypoint": "experiments/exp999/compute.py",
+        "entrypoint": "experiments/exp999/code/compute.py",
         "arguments": ["--protocol", "fixture"],
         "environment": environment,
         "resources": dict(gpu=None, cpu=3, memory=2048, timeout=60),
@@ -77,7 +78,7 @@ def test_unlisted_experiment_freezes_command_resources_and_device(experiment):
     ],
 )
 def test_invalid_arguments_never_reserve_or_spawn(experiment, arguments):
-    root = experiment / ".pingstore"
+    root = experiment / "experiments"
     worker = Worker(root)
     with pytest.raises(ValueError):
         request.dispatch(
@@ -91,7 +92,7 @@ def test_invalid_arguments_never_reserve_or_spawn(experiment, arguments):
             environment={},
         )
     assert worker.calls == 0
-    assert not root.exists()
+    assert not list(root.glob("exp*/data/*"))
 
 
 @pytest.mark.parametrize("experiment_id", ["../exp999", "exp999/..", "exp998"])
@@ -114,7 +115,7 @@ def test_invalid_resources_fail_before_submission(experiment, options):
             environment={},
             **options,
         )
-    assert not (experiment / ".pingstore").exists()
+    assert not list((experiment / "experiments").glob("exp*/data/*"))
 
 
 def test_unpinned_source_argument_fails_before_provider(experiment):
@@ -177,8 +178,8 @@ def test_cli_check_does_not_import_training_app(monkeypatch, capsys):
 
 
 def test_every_current_compute_entrypoint_supports_dispatch():
-    for path in (REPO / "experiments").glob("exp[0-9][0-9][0-9]/compute.py"):
-        request.validate_request(REPO, path.parent.name, [], {})
+    for path in (REPO / "experiments").glob("exp[0-9][0-9][0-9]/code/compute.py"):
+        request.validate_request(REPO, path.parent.parent.name, [], {})
 
 
 @pytest.mark.parametrize("image_sources", ["tools", "libraries"])
@@ -208,17 +209,18 @@ def test_remote_worker_subprocess_and_collector_round_trip(
     (source / "pyproject.toml").write_text("")
     (source / "uv.lock").write_text('[[package]]\nname="snnlab"\nversion="fixture"\n')
     # This subprocess only writes a tiny valid fixture, never imports SNNLab.
-    path = source / "experiments" / "exp999" / "compute.py"
+    path = source / "experiments" / "exp999" / "code" / "compute.py"
     path.write_text(
         path.read_text()
         + f"""
 import json, os, sys
 from pathlib import Path
 sys.path.insert(0, {str(REPO / "libraries")!r})
-from pingstore.library import write_json_atomic
+from pingstore.library import write_json_atomic, run_root
 from pingstore.tests.fixtures import write_fixture_json
 args = parser.parse_args()
-directory = Path(".pingstore/runs") / ("." + args.run_id + ".tmp")
+destination = run_root(Path("experiments"), args.run_id)
+directory = destination.with_name("." + args.run_id + ".tmp")
 reservation = json.loads((directory / ".reservation.json").read_text())
 record = dict(reservation, scope="full", collection="fixture", inputs={{}},
               execution={{}}, provenance={{}}, created_at="2026-10-20T12:00:00+00:00")
@@ -227,7 +229,7 @@ record = dict(reservation, scope="full", collection="fixture", inputs={{}},
 (directory / ".reservation.json").unlink()
 
 write_fixture_json(directory / "details.json", record)
-directory.rename(directory.with_name(args.run_id))
+directory.rename(destination)
 """
     )
 
@@ -247,7 +249,7 @@ directory.rename(directory.with_name(args.run_id))
     receipt = request.dispatch(
         experiment,
         "exp999",
-        Worker(experiment / ".pingstore"),
+        Worker(experiment / "experiments"),
         volume,
         app_id="ap-fixture",
         arguments=arguments,
@@ -256,7 +258,7 @@ directory.rename(directory.with_name(args.run_id))
         gpu="none",
         cpu=1,
     )
-    _, reservation, _ = jobs.pending(experiment / ".pingstore", receipt["run_id"])
+    _, reservation, _ = jobs.pending(experiment / "experiments", receipt["run_id"])
     app_path = Path(__file__).resolve().parents[1] / "app.py"
     tree = ast.parse(app_path.read_text())
     function = next(
@@ -296,14 +298,14 @@ directory.rename(directory.with_name(args.run_id))
     assert not (remote / "libraries" / "obsolete.py").exists()
     assert not (remote / "tools").exists()
     result = jobs.check(
-        experiment / ".pingstore",
+        experiment / "experiments",
         receipt["run_id"],
         collect=True,
         volume=volume,
         call_factory=lambda _: pytest.fail("must use volume marker"),
     )
     assert result["status"] == "collected"
-    directory = experiment / ".pingstore" / "runs" / receipt["run_id"]
+    directory = run_root(experiment / "experiments", receipt["run_id"])
     assert json.loads((directory / "export" / "result.json").read_text()) == {
         "protocol": "fixture value",
         "device": "cpu",

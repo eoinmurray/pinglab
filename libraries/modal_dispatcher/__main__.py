@@ -31,7 +31,7 @@ def main(argv=None):
     launch.add_argument(
         "--timeout", type=int, default=86400, help="worker timeout in seconds"
     )
-    launch.add_argument("--root", type=Path, default=REPO / ".pingstore")
+    launch.add_argument("--root", type=Path, default=REPO / "experiments")
     launch.add_argument(
         "--direct-inputs-only",
         action="store_true",
@@ -51,7 +51,7 @@ def main(argv=None):
     )
     status.add_argument("--run-id", required=True)
     status.add_argument("--collect", action="store_true")
-    status.add_argument("--root", type=Path, default=REPO / ".pingstore")
+    status.add_argument("--root", type=Path, default=REPO / "experiments")
     args = parser.parse_args(argv)
     if args.command == "check":
         from .jobs import check

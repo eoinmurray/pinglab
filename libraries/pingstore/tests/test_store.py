@@ -86,7 +86,7 @@ def test_symlink_and_old_schema_are_rejected(tmp_path):
     (source / "link").symlink_to("/etc/hosts")
     with pytest.raises(PingstoreError, match="unsupported"):
         store.insert(source, record=record())
-    directory = store.runs / "old"
+    directory = store.root / "exp001/data/old"
     directory.mkdir(parents=True)
     write_json_atomic(
         directory / "run.json", {"schema": "pingstore.run/v4", "run_id": "old"}
@@ -109,12 +109,12 @@ def test_stage_completion_keeps_scientific_details_outside_record(
     with stage_run(tmp_path, "exp001", "compute", configuration={"seed": 42}) as first:
         (first.export / "nested").mkdir()
         (first.export / "nested/data.json").write_text('{"value": 3}')
-    source = source_run(tmp_path / ".pingstore", first.run_id)
+    source = source_run(tmp_path / "experiments", first.run_id)
     with stage_run(
         tmp_path, "exp002", "present", inputs={"simulation": source}
     ) as second:
         (second.export / "numbers.json").write_text('{"score": 1}')
-    final = Store(tmp_path / ".pingstore").get(second.run_id)
+    final = Store(tmp_path / "experiments").get(second.run_id)
     assert final.record["depends_on"] == [first.run_id]
     assert "execution" not in final.record and "payload_digest" not in final.record
     assert source.details["execution"]["configuration"] == {"seed": 42}
@@ -170,3 +170,33 @@ def test_concurrent_completions_do_not_lose_index_entries(tmp_path):
     assert set(json.loads((store.root / "index.json").read_text())) == {
         r["id"] for r in store.list()
     }
+
+
+def test_experiment_directories_keep_global_ids_and_cross_experiment_inputs(tmp_path):
+    store = Store(tmp_path / "experiments")
+    with store.create("exp001", identity="shared", stage="compute") as first:
+        (first.directory / "native.bin").write_bytes(b"native evidence")
+    with store.create("exp002", depends_on=[first.run_id], stage="present") as second:
+        (second.directory / "figure.svg").write_text("<svg/>")
+    assert first.directory == store.root / "exp001/data/shared"
+    assert second.directory == store.root / "exp002/data/run001/present"
+    assert store.get(second.run_id).record["depends_on"] == ["shared"]
+    assert store.dependants(["shared"]) == {second.run_id: ["shared"]}
+    with pytest.raises(FileExistsError), store.create("exp002", identity="shared"):
+        pass
+    assert not (store.root / "runs").exists()
+
+
+def test_experiment_paths_reject_misfiled_ids_and_symlinked_data(tmp_path):
+    store = Store(tmp_path / "experiments")
+    with (
+        pytest.raises(PingstoreError, match="prefix"),
+        store.create("exp002", identity="exp001-wrong"),
+    ):
+        pass
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (store.root / "exp001").mkdir(parents=True)
+    (store.root / "exp001/data").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(PingstoreError, match="symlink"), store.create("exp001"):
+        pass

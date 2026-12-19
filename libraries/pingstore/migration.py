@@ -12,6 +12,7 @@ from .core import (
     inventory,
     load_json,
     operation_lock,
+    run_root,
     safe_file,
     utc_now,
     validate_run,
@@ -141,7 +142,7 @@ def migrate(source, destination, *, apply=False, link_payloads=False):
     store = Store(destination)
     with operation_lock(store.root):
         for identity, (record, details, directory, mapping) in converted.items():
-            target = store.runs / identity
+            target = run_root(store.root, identity, experiment=record["experiment"])
             if target.exists():
                 if (
                     store.get(identity).record != record
@@ -149,7 +150,7 @@ def migrate(source, destination, *, apply=False, link_payloads=False):
                 ):
                     raise ValueError(f"migration destination differs: {identity}")
                 continue
-            temporary = store.runs / f".{identity}.tmp"
+            temporary = target.with_name(f".{identity}.tmp")
             temporary.mkdir(parents=True)
             original = records.get(identity)
             if original is None:

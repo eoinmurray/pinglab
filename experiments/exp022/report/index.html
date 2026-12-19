@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="How much accuracy can a network retain when firing is costly?"><title>EI Networks trained on MNIST</title>
+<link rel="icon" type="image/x-icon" href="assets/favicon.ico">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="preload" href="assets/fonts/cmunbx.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/cmunrm.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="assets/tokens.css?v=1bacc77e9d8e"><link rel="stylesheet" href="assets/base.css?v=c5cf435534bb"><link rel="stylesheet" href="assets/slides.css?v=e55401e48b9e"><script defer src="assets/slides.js?v=92516d72e132"></script><meta name="demolab-version" content="7.0.1"></head>
+<body><a class="skip-link" href="#content">Skip to slides</a><nav class="controls" aria-label="Presentation controls" hidden><output aria-live="polite"></output><button data-previous aria-label="Previous slide">←</button><button data-next aria-label="Next slide">→</button></nav>
+<main class="deck" id="content"><section class="slide slide--title" aria-labelledby="title"><div class="title-layout"><header class="title-intro"><h1 id="title">EI Networks trained on MNIST</h1><p class="lead">How much accuracy can a network retain when firing is costly?</p><p class="meta">Eoin Murray · exp022 · 28 June 2026</p></header></div></section>
+<section class="slide slide--contents" aria-labelledby="deck-contents"><nav class="title-contents" aria-labelledby="deck-contents"><h2 id="deck-contents">Table of Contents</h2><ol class="title-toc" data-title-toc></ol></nav></section>
+<section class="slide slide--figure" aria-labelledby="baseline">
+<h2 id="baseline">TR01 - COBA and PING on the full training split</h2>
+<figure class="panel-figure" id="figure-1">
+<div class="figure-visual"><span class="figure-number">Figure 1</span><img loading="lazy" decoding="async" src="assets/figures/baseline.svg" alt="A. The black curves finish above the red curves across all three seeds. B. Spike raster for digit 0 in the full-split PING network."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> Without feedback</h3><p>The conductance-based control (COBA) reaches 96.0% mean validation accuracy. The PING network, which couples excitation to inhibition, reaches 91.5%.</p><p>Each line follows one seed. Training uses 54,000 MNIST images and reserves 6,000 for validation. The official test set stays separate.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 without a rate penalty</h3><p>Each dot marks one spike during a 200 ms trial after training (seed 42). Excitatory neurons are in black and inhibitory neurons in red.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="ceilings">
+<h2 id="ceilings">TR02 - Excitatory rate target sweep</h2>
+<figure class="panel-figure" id="figure-2">
+<div class="figure-visual"><span class="figure-number">Figure 2</span><img loading="lazy" decoding="async" src="assets/figures/ceilings.svg" alt="A. Accuracy falls more steeply in COBA as the excitatory rate target decreases. B. Spike raster for digit 0 in the PING network without a firing-rate penalty."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> A reversal at low rates</h3><p>With the penalty off, COBA leads by about one percentage point. At a 1 Hz target, PING averages 77.3% and COBA 61.5%.</p><p>The loss penalises firing above the target. Actual rates can exceed it. Vertical lines span three seeds. This and subsequent sweeps use 6,300 training and 700 validation images.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 in the network</h3><p>Each dot marks one spike during a 200 ms trial after training (seed 42). Excitatory neurons are in black and inhibitory neurons in red.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="decay">
+<h2 id="decay">TR03 - Inhibitory decay time sweep</h2>
+<figure class="panel-figure" id="figure-3">
+<div class="figure-visual"><span class="figure-number">Figure 3</span><img loading="lazy" decoding="async" src="assets/figures/decay.svg" alt="A. Validation accuracy declines from about 91% at 4.5 ms to 80% at 27 ms. B. Spike raster for digit 0 in the PING network with 9 ms decay."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> A longer inhibitory current</h3><p>The decay time sets how long an inhibitory event continues to suppress its targets. We trained a separate network for each setting and seed.</p><p>The mean falls by 11.3 percentage points across the sweep. Changes in firing rate and timing could both contribute.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 in the network</h3><p>Each dot marks one spike during a 200 ms trial after training (seed 42). Excitatory neurons are in black and inhibitory neurons in red.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="step">
+<h2 id="step">TR04 - Integration timestep sweep</h2>
+<figure class="panel-figure" id="figure-4">
+<div class="figure-visual"><span class="figure-number">Figure 4</span><img loading="lazy" decoding="async" src="assets/figures/step.svg" alt="A. The three-seed means remain between 88.9% and 90.0%. B. Spike raster for digit 0 in the PING network with a 0.1 ms step."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> A numerical control</h3><p>The integration step determines how often the simulator updates each neuron. The largest mean accuracy difference is about one percentage point.</p><p>Similar digit accuracy alone cannot establish that individual spike times or population rhythms have converged.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 in the network</h3><p>Each dot marks one spike during a 200 ms trial after training (seed 42). Excitatory neurons are in black and inhibitory neurons in red.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="learning">
+<h2 id="learning">TR05 - Recurrent weight initialisation</h2>
+<figure class="panel-figure" id="figure-5">
+<div class="figure-visual"><span class="figure-number">Figure 5</span><img loading="lazy" decoding="async" src="assets/figures/learning.svg" alt="A. PING and small initial weights yield higher average accuracy than zero initialisation. B. Spike raster for digit 0 in the network trained from PING weights."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> Recurrent connections</h3><p>The frozen circuit averages 89.8%. Training from PING weights raises this to 91.8%, while starting from zero gives 89.7%.</p><p>Starting from small weights also gives a higher mean of 91.5%. Three seeds per setting give a limited picture of variability.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 in the network</h3><p>Each dot marks one spike during a 200 ms trial after training (seed 42). Excitatory neurons are in black and inhibitory neurons in red.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="variable">
+<h2 id="variable">TR06 - Variable input rates and spike-count readout</h2>
+<figure class="panel-figure" id="figure-6">
+<div class="figure-visual"><span class="figure-number">Figure 6</span><img loading="lazy" decoding="async" src="assets/figures/variable.svg" alt="A. Three PING learning curves finish near 67% validation accuracy. B. Spike raster for digit 0 in the variable-rate PING network."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> Varying the sensory drive</h3><p>Each presentation draws an input rate from a discrete set spanning 0.5 to 25 Hz. The output neuron with the most spikes supplies the prediction.</p><p>Mean selected accuracy is 66.8%. The input distribution and readout both change here, so this comparison cannot isolate either effect.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 in the network</h3><p>Each dot marks one spike during a 200 ms trial after training (seed 42). Excitatory neurons are in black and inhibitory neurons in red.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="strength">
+<h2 id="strength">TR07 - Input weight scale sweep</h2>
+<figure class="panel-figure" id="figure-7">
+<div class="figure-visual"><span class="figure-number">Figure 7</span><img loading="lazy" decoding="async" src="assets/figures/strength.svg" alt="A. The four mean accuracies lie within half a percentage point. B. Spike raster for digit 0 in the PING network with input scale 0.3."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> Weak to strong inputs</h3><p>The initial input scale varies eighteenfold. Every network trains with a 1 Hz excitatory rate target.</p><p>Mean accuracy stays between 76.6% and 77.1%. This comparison concerns the trained classifier. It does not measure how many neurons each input recruits.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 in the network</h3><p>Each dot marks one spike during a 200 ms trial after training (seed 42). Excitatory neurons are in black and inhibitory neurons in red.</p></section></figcaption>
+</figure></section>
+<section class="slide slide--figure" aria-labelledby="artificial">
+<h2 id="artificial">TR08 - Rate target sweep with artificial inhibition</h2>
+<figure class="panel-figure" id="figure-8">
+<div class="figure-visual"><span class="figure-number">Figure 8</span><img loading="lazy" decoding="async" src="assets/figures/artificial.svg" alt="A. Accuracy with artificial inhibition falls from 86.1% to 61.6% as the target tightens. B. Red artificial inhibitory inputs above black excitatory spikes for digit 0 in the fine-tuned COBA network without a firing-rate penalty."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> Replacing feedback</h3><p>Each COBA student starts from its TR-02 checkpoint. A frozen PING teacher sets the strength of independent inhibitory events for each image.</p><p>After ten fine-tuning epochs, selected accuracy is 61.6% at 1 Hz. One seed and a different training history limit comparison with the original networks.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 without a rate penalty</h3><p>The model (seed 42, epoch 10) classified the first validation zero correctly. Black dots show excitatory spikes. Red dots show artificial inhibitory inputs reconstructed from the replay seed. Each red row corresponds to one excitatory target.</p></section></figcaption>
+</figure></section>
+</main><small class="demolab-version" data-demolab-version="7.0.1" aria-label="Demolab version 7.0.1">Demolab v7.0.1</small></body></html>

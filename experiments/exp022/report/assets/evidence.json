@@ -1,0 +1,13 @@
+{
+  "schema": "pinglab.report-evidence/v1",
+  "kind": "experiment",
+  "experiment": "exp022",
+  "analysis_run": "exp022/live/analyse",
+  "compute_runs": {
+    "compute": "exp022/live/compute"
+  },
+  "fingerprints": {
+    "compute": "be977bd08563b2262f9cd5a4c00a13cbd4eed1d670bc17de290deb59a8169d5c",
+    "analyse": "c5dc289a468a154055fb61a5322851b232f3c2d0c6ce888d243107e6be47c196"
+  }
+}

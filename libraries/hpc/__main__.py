@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 
+from pingstore.core import run_root
 from pingstore.library import (
     PingstoreError,
     file_sha256,
@@ -60,7 +61,7 @@ def plan(args, repo=REPO):
     """Resolve a shell-safe remote deployment without contacting CSD3."""
     if not re.fullmatch(r"exp[0-9]{3,}", args.experiment):
         raise ValueError("experiment must be an expXXX identifier")
-    entrypoint = f"experiments/{args.experiment}/{args.stage}.py"
+    entrypoint = f"experiments/{args.experiment}/code/{args.stage}.py"
     if not (repo / entrypoint).is_file():
         raise ValueError(f"missing entrypoint: {entrypoint}")
     remote = PurePosixPath(args.remote_dir)
@@ -81,7 +82,7 @@ def plan(args, repo=REPO):
     reservation = None
     if identity := getattr(args, "reserved_run", None):
         reservation = stage_reservation(
-            repo / ".pingstore" / "runs" / f".{identity}.tmp"
+            run_root(repo / "experiments", identity).with_name(f".{identity}.tmp")
         )
         if (
             reservation["run_id"] != identity
@@ -202,7 +203,7 @@ def deploy(args, repo=REPO):
             "deployment already attempted; inspect receipt and Slurm before recovery"
         )
     sources = source_inputs(
-        repo / ".pingstore",
+        repo / "experiments",
         args.input,
         include_ancestry=payload["include_input_ancestry"],
     )
@@ -219,8 +220,28 @@ def deploy(args, repo=REPO):
         with tarfile.open(archive, "w") as tar:
             for name in ("source.bundle", "deployment.json", "job.sbatch"):
                 tar.add(staging / name, arcname=name)
-            for identity, source in sources.items():
-                tar.add(source.directory, arcname=f"inputs/{identity}")
+            for source in sources.values():
+                tar.add(
+                    source.directory,
+                    arcname=f"inputs/{source.directory.relative_to(repo / 'experiments').as_posix()}",
+                )
+                group_record = source.directory.parent / "run.json"
+                if group_record.is_file():
+                    tar.add(
+                        group_record,
+                        arcname=f"inputs/{group_record.relative_to(repo / 'experiments').as_posix()}",
+                    )
+                aliases = (
+                    repo
+                    / "experiments"
+                    / source.record["experiment"]
+                    / "data/.legacy-runs.json"
+                )
+                if aliases.is_file():
+                    tar.add(
+                        aliases,
+                        arcname=f"inputs/{aliases.relative_to(repo / 'experiments').as_posix()}",
+                    )
         for source in sources.values():
             source.check_unchanged()
         directory = shlex.quote(payload["remote_dir"])
@@ -240,8 +261,7 @@ def deploy(args, repo=REPO):
             f"cd {directory} && git clone source.bundle repo && "
             f"git -C repo checkout --detach {shlex.quote(payload['commit'])} && "
             "mkdir logs && "
-            "if test -d inputs; then mkdir -p repo/.pingstore/runs && "
-            "mv inputs/* repo/.pingstore/runs/; fi"
+            "if test -d inputs; then cp -R inputs/. repo/experiments/; fi"
         )
         checkout = payload["remote_dir"] + "/repo"
         run(["ssh", payload["host"], setup])
@@ -261,7 +281,7 @@ def deploy(args, repo=REPO):
         receipt.update(status="submitted", job_id=job_id)
         write_json_atomic(args.receipt, receipt)
         print(
-            f"Submitted {job_id}; receipt: {args.receipt}; outputs: {checkout}/.pingstore",
+            f"Submitted {job_id}; receipt: {args.receipt}; outputs: {checkout}/experiments",
             flush=True,
         )
         return receipt
@@ -280,9 +300,11 @@ def worker(path):
     if dirty:
         raise ValueError("deployed checkout has uncommitted changes")
     for reference in payload["input_refs"]:
-        source_run(Path(".pingstore"), reference["run_id"], reference=reference)
+        source_run(Path("experiments"), reference["run_id"], reference=reference)
     if reservation := payload.get("reservation"):
-        directory = Path(".pingstore/runs") / f".{reservation['run_id']}.tmp"
+        directory = run_root(Path("experiments"), reservation["run_id"]).with_name(
+            f".{reservation['run_id']}.tmp"
+        )
         if directory.exists():
             if stage_reservation(directory) != reservation:
                 raise ValueError("worker reservation differs from submission")
@@ -320,7 +342,7 @@ def main(argv=None):
         help="transfer a validated local run and its ancestry; repeatable",
     )
     launch.add_argument(
-        "--receipt", type=Path, default=REPO / ".pingstore/hpc-deployment.json"
+        "--receipt", type=Path, default=REPO / ".scratch/hpc-deployment.json"
     )
     launch.add_argument(
         "--direct-inputs-only",
