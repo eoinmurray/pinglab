@@ -19,6 +19,13 @@ publishing:
   preview_port: 3000
 
 reports:
+  - id: exp001
+    path: experiments/exp001/report
+    title: From neurons to neural rhythms
+    description: An introduction to spiking neural networks and the functional role of gamma rhythms.
+    date: 2026-12-21
+    format: slides
+    publish: false
   - id: 180a
     path: experiments/exp180/slides
     title: "Slides: Spiking Classifiers with Inhibition"
