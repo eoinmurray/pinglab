@@ -98,7 +98,10 @@ def baseline_data(parts, records):
 
 def execute(name, parts, records):
     module = recipe.adapter(name, "compute")
-    bank = recipe.TASKS[name].pins[0]
+    task = recipe.TASKS[name]
+    if task.bank is None:
+        return [records[module.compute()]]
+    bank = task.pins[0]
     if name == "baseline":
         from experiments.exp180.code.custom.baseline import full_mnist_baseline
 

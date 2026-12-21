@@ -1,16 +1,15 @@
-"""Exp054 stage contracts with synthetic recordings, never production simulation.
-
-Run with `uv run pytest experiments/exp054/code/test.py`. Fixtures use temporary stores;
-bounded native checks validate numerical behavior without production runs.
-"""
+"""Coupling protocol and synthetic recording checks."""
 
 import numpy as np
 import pytest
 
-from experiments.exp054.code import analyse, compute, recipe
-from experiments.exp054.code import analyse as measurements
-from experiments.exp054.code.custom import evidence
-from experiments.recordings import metadata_hashes, read_recording
+from experiments.exp180.code.custom.coupling import (
+    analyse as measurements,
+)
+from experiments.exp180.code.custom.coupling import (
+    evidence,
+    recipe,
+)
 
 
 def recording(cfg):
@@ -32,34 +31,6 @@ def recording(cfg):
             }
         )
     return result
-
-
-@pytest.fixture
-def lab(tmp_path, monkeypatch):
-    for module in (compute, analyse):
-        monkeypatch.setattr(module, "REPO", tmp_path)
-    monkeypatch.setenv("PINGLAB_SMOKE", "1")
-    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
-    calls = []
-    cfg = recipe.configuration(smoke=True)
-    data = recording(cfg)
-
-    def simulate(cfg, item, output, device):
-        calls.append(item)
-        compact = {k: v for k, v in data.items() if not k.startswith("out_")}
-        burn = int(cfg["burn_ms"] / cfg["dt_ms"])
-        for population in ("e", "i"):
-            keep = compact[f"{population}_t"] >= burn
-            for field in ("trial", "t", "cell"):
-                compact[f"{population}_{field}"] = compact[f"{population}_{field}"][
-                    keep
-                ]
-        compact["recording_start_step"] = np.int32(burn)
-        np.savez_compressed(output, **compact)
-        return {"job": item, "graph_digest": "fixture"}
-
-    monkeypatch.setattr(compute, "simulate_probe", simulate)
-    return tmp_path, calls
 
 
 @pytest.mark.parametrize("smoke", [False, True])
@@ -192,24 +163,3 @@ def test_postburn_sparse_evidence_preserves_all_analysis_inputs(tmp_path):
     np.savez_compressed(path, **lean)
     with pytest.raises(ValueError, match="dimensions differ"):
         evidence.raster(path, cfg)
-
-
-def test_live_pipeline_and_failed_replacement(lab, monkeypatch):
-    root, calls = lab
-    slot = root / "experiments" / recipe.SLUG / "data/live"
-    compute.compute()
-    assert len(calls) == 51
-    analyse.analyse()
-    before = metadata_hashes(slot)
-    assert read_recording(slot / "analyse").file("results.json").is_file()
-
-    def fail(*args):
-        raise RuntimeError("interrupted")
-
-    monkeypatch.setattr(compute, "simulate_probe", fail)
-    with pytest.raises(RuntimeError, match="interrupted"):
-        compute.compute()
-    assert metadata_hashes(slot) == before
-    read_recording(slot / "compute").file("recordings.json").write_text("{}")
-    with pytest.raises(ValueError):
-        analyse.analyse()

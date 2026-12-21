@@ -5,46 +5,27 @@ This stage retains the experiment's drive/decay sweeps, transversality check and
 ascending/descending criticality protocol. Exports retain spikes/ms rate units.
 """
 
-from __future__ import annotations
-
-import argparse
 import platform
-import sys
 from importlib.metadata import version
-from pathlib import Path
-
-from experiments.recordings import (
-    describe_trial,
-    metadata_hashes,
-    trial_summary,
-)
-from libraries.atomic import replacement, write_json_atomic
-
-REPO = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(REPO), str(REPO / "libraries")]
 
 import numpy as np
 import scipy
 from snnlab import meanfield as mf
 
-from experiments.exp117.code import recipe
+from experiments.exp180.code.custom.context import component
+from libraries.atomic import write_json_atomic
+
+from . import recipe
 
 # The article/analysis payload uses spikes/ms; SNNLab's numerical states use Hz.
 EXPORT_SCALE = np.array([0.001, 0.001, 1.0, 1.0])
 
 
 def compute():
-    target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
-    stage_inputs = {}
-    with (
-        replacement(target_dir) as candidate,
-    ):
-        result_dir = candidate / "compute"
-        result_dir.mkdir(exist_ok=True)
-        trial_metadata = describe_trial(
-            recipe.SLUG, "compute", recipe.configuration(), stage_inputs
-        )
-        cfg = recipe.validate(trial_metadata["execution"]["configuration"])
+    cfg = recipe.configuration()
+    with component(None, recipe.SLUG, "compute", inputs={}, configuration=cfg) as run:
+        result_dir = run.export
+        cfg = recipe.validate(run.details["execution"]["configuration"])
         bundle = recipe.author_network(cfg)
         bundle.write(result_dir / "network.bundle", visualise=False)
         bundle.visualise(result_dir / "circuit.svg", view="circuit")
@@ -74,19 +55,14 @@ def compute():
             },
         )
         np.savez_compressed(result_dir / "recording.npz", **ramps)
-        trial_metadata["execution"]["backend"] = "snnlab.meanfield rate-conductance ODE"
-        trial_metadata["execution"]["environment"] = {
+        run.details["execution"]["backend"] = "snnlab.meanfield rate-conductance ODE"
+        run.details["execution"]["environment"] = {
             "python": platform.python_version(),
             "numpy": np.__version__,
             "scipy": scipy.__version__,
             "snnlab": version("snnlab"),
         }
-        if not any(result_dir.iterdir()):
-            raise ValueError("No results produced")
-        write_json_atomic(result_dir / "details.json", trial_metadata)
-        write_json_atomic(result_dir / "run.json", trial_summary(trial_metadata))
-        write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
-    return trial_metadata["run_id"]
+    return run.run_id
 
 
 def continuation(model, configuration):
@@ -251,8 +227,3 @@ def criticality_ramps(model, hopf, configuration):
         "states_up": branches["up"],
         "states_down": branches["down"],
     }
-
-
-if __name__ == "__main__":
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    print(compute())

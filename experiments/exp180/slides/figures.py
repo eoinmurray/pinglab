@@ -2452,9 +2452,9 @@ def read_evidence(analysis, compute):
     selection = load_json(compute / "selection.json")
     sources = cfg.get("sources", {})
     if (
-        cfg["schema"] != "exp180.recipe/v20"
+        cfg["schema"] != "exp180.recipe/v21"
         or cfg != compute_details["execution"]["configuration"]
-        or set(sources) != {"exp022", "exp054", "exp117"}
+        or set(sources) != {"exp022"}
         or set(selection) != {i for pins in sources.values() for i in pins}
         or compute_details["inputs"] != {i: {"run_id": i} for i in selection}
         or analysis_details["inputs"]

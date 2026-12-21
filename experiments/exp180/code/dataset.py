@@ -20,10 +20,6 @@ SOURCE_PATHS = {
     "exp022-r171050-compute": "exp022/archive/artificial-training-4/compute",
     "exp022-r171051-compute": "exp022/archive/artificial-training-5/compute",
     "exp022-r171052-compute": "exp022/archive/artificial-training-6/compute",
-    "exp054-r015-compute": "exp054/archive/rhythmicity/compute",
-    "exp054-r016-analyse": "exp054/archive/rhythmicity/analyse",
-    "exp117-r023-compute": "exp117/archive/mean-field/compute",
-    "exp117-r024-analyse": "exp117/archive/mean-field/analyse",
 }
 
 

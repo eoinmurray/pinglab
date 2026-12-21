@@ -63,11 +63,11 @@ def test_article_shares_slide_figures_and_evidence():
 
 
 def test_only_pinned_source_experiments():
-    assert set(recipe.SOURCES) == {"exp022", "exp054", "exp117"}
+    assert set(recipe.SOURCES) == {"exp022"}
     assert set(recipe.FINGERPRINTS) == {
         i for pins in recipe.SOURCES.values() for i in pins
     }
-    assert len(recipe.TASKS) == 13
+    assert len(recipe.TASKS) == 15
     seen = set()
     for task in recipe.TASKS.values():
         assert set(task.pins) <= set(recipe.FINGERPRINTS)
@@ -116,7 +116,7 @@ def test_change_detection():
 @pytest.mark.regression
 def test_report_science(report_evidence):
     coordinates, numbers = report_evidence
-    assert len(numbers["tasks"]) == 13
+    assert len(numbers["tasks"]) == 15
     artificial = coordinates["classifiers"]["artificial"]
     assert artificial["raster"]["E_spikes"].shape == (2000, 1024)
     assert artificial["raster_selection"]["label"] == 0
@@ -169,7 +169,7 @@ def report_evidence():
 
 def test_report_records_verified_sources_and_fingerprints(report_evidence):
     data, numbers = report_evidence
-    assert len(numbers["sources"]) == 3
+    assert set(numbers["sources"]) == {"exp022"}
     f = data["onset"]
     for tau, median in f["median_hz"].items():
         values = [
@@ -971,3 +971,55 @@ def test_distinct_decision_criteria():
     assert np.flatnonzero(values >= 0.8)[0] == 1
     assert threshold_index(values, 0.8) == 3
     assert threshold_index(values[:3], 0.8) is None
+
+
+def test_bank_free_tasks():
+    for name in ("coupling", "mean_field"):
+        task = recipe.TASKS[name]
+        assert task.pins == task.needs == ()
+        assert task.figures == (2,)
+        assert recipe.affected([name]) == [name]
+
+
+def test_historical_mean_field_settings():
+    from experiments.exp180.code.custom.mean_field import recipe as model
+
+    old = model.configuration()
+    old["schema"] = "exp117.recipe/v3"
+    old["numerical_protocol"]["equilibrium_root"] = {"method": "recorded"}
+    assert model.validate(old, historical=True) is old
+    with pytest.raises(ValueError, match="inconsistent"):
+        model.validate(old)
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("name", ["coupling", "mean_field"])
+def test_imported_onset_measurements(name, tmp_path):
+    """The two independent adapters must reproduce the archived evidence."""
+    from experiments.exp180.code.custom.context import working_set
+    from libraries.atomic import load_json
+
+    if not compute.SLOT.exists():
+        pytest.skip("No local recordings")
+    stage = read_recording(compute.SLOT / "compute")
+    entry = load_json(stage.file("tasks.json"))[name]
+    if entry["origin"] != "imported":
+        pytest.skip("Live task has since been recomputed")
+    archive = compute.SLOT.parent / "archive" / entry["archive"]
+    original = read_recording(archive / "analyse")
+    records = {}
+    with working_set(tmp_path, records):
+        (source,) = compute.open_parts(stage.export / name, entry, records)
+        assert original.record["depends_on"] == [source.run_id]
+        assert set(entry["original_selection"]) == {source.run_id, original.run_id}
+        measured = records[recipe.adapter(name, "analyse").analyse(source.run_id)]
+        if name == "coupling":
+            from experiments.exp180.code.custom.coupling import evidence
+
+            analyse.compare(
+                evidence.read(original.export), evidence.read(measured.export)
+            )
+        else:
+            assert load_json(original.file("plot_coordinates.json")) == load_json(
+                measured.file("plot_coordinates.json")
+            )

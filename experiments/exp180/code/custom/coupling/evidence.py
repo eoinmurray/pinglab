@@ -9,8 +9,9 @@ import math
 
 import numpy as np
 
-from experiments.exp054.code import recipe
 from libraries.atomic import load_json, write_json_atomic
+
+from . import recipe
 
 
 def write(directory, document):

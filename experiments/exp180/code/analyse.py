@@ -575,7 +575,7 @@ def measure(export, records, scratch):
         or load_json(export / "selection.json") != recipe.FINGERPRINTS
     ):
         raise ValueError("Incomplete task inventory or changed source pins")
-    inputs = {k: records[v[-1]] for k, v in recipe.SOURCES.items() if k != "exp022"}
+    inputs = {}
     with working_set(scratch, records):
         parts = {}
         for name, task in recipe.TASKS.items():

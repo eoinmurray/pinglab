@@ -45,21 +45,6 @@ reports:
     date: 2026-06-28
     format: slides
     publish: true
-  - id: exp054
-    path: experiments/exp054/report
-    title: Rhythmicity and Robustness in PING networks
-    description: Can a population rhythm identify feedback between excitation and inhibition?
-    date: 2026-06-15
-    format: slides
-    publish: true
-  - id: exp117
-    path: experiments/exp117/report
-    title: Mean-Field Hopf Bifurcation in PING networks
-    description: When does steady population activity give way to a rhythm?
-    date: 2026-09-19
-    format: slides
-    publish: true
-
   # Archived experiments
   - id: exp023
     path: experiments/archive/exp023/report

@@ -7,8 +7,8 @@
     "compute": "exp180/live/compute"
   },
   "fingerprints": {
-    "compute": "90225b6b0654ed703b24ad80158cd2113a8a13eb08c3b728c99b660eb733a99e",
-    "analyse": "34c3532001beac3139bf906678bb1168141cf23681bee456d72d324745258637"
+    "compute": "58dc17e4e092d7d27e1a3168a99cb46d0d81493a894ec3e5e9fc74db9a755aa7",
+    "analyse": "dda93ff35fbe3f0b46785ed8c0a1fea969a3ea82349d63fee4d1eaceecc75ff7"
   },
   "scientific_sources": {
     "exp022": [
@@ -21,14 +21,6 @@
       "exp022-r171050-compute",
       "exp022-r171051-compute",
       "exp022-r171052-compute"
-    ],
-    "exp054": [
-      "exp054-r015-compute",
-      "exp054-r016-analyse"
-    ],
-    "exp117": [
-      "exp117-r023-compute",
-      "exp117-r024-analyse"
     ]
   }
 }
