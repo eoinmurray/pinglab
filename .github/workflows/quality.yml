@@ -55,7 +55,7 @@ jobs:
                 case "$path:$digest" in
                   experiments/exp180/slides/assets/figures/figure_grid_1.svg:7756dcd29936ae5ef8496828fd9ea7fe11570a7c89318d7f24cbc78d641397f1|\
                   experiments/exp180/article/assets/figures/figure_grid_1.svg:7756dcd29936ae5ef8496828fd9ea7fe11570a7c89318d7f24cbc78d641397f1|\
-                  experiments/exp184/report/assets/figures/figure-04-results_compound.svg:67d741c061f19ede12bc8946cb05e36e8c97d95ce1be2b71f0defcb1521b212b)
+                  experiments/archive/exp184/report/assets/figures/figure-04-results_compound.svg:67d741c061f19ede12bc8946cb05e36e8c97d95ce1be2b71f0defcb1521b212b)
                     continue ;;
                 esac
                 rejected+=("$path: new tracked file exceeds 5 MiB; archive it or justify a narrower policy exception")
