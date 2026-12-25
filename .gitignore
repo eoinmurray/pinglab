@@ -87,3 +87,6 @@ canvas-output/**/*.mp4
 # Local experiment scratch work and Cloudflare CLI cache.
 /.scratch/
 /.cloudflare/cache/
+
+# Independent gamma-paper-1 repository.
+/experiments/exp180/publication-pdf/

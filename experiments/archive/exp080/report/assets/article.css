@@ -27,6 +27,7 @@ main{
 .article-header h1{margin:0;font-size:clamp(28px,4vw,34px);line-height:1.13;letter-spacing:-.02em}
 .article-meta{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin:10px 0 0;font:13px/1.45 var(--font-ui),sans-serif;color:var(--muted)}
 .article-meta .article-kind{margin-inline-start:auto;color:var(--blue)}
+:is(.article-abstract,.article-body) :is(p,li,blockquote,figcaption){text-wrap:pretty}
 .article-description{margin:16px 0 0;font-size:18px;line-height:1.45;text-wrap:pretty}
 .article-abstract{max-width:var(--prose);margin:0;padding-bottom:var(--block-gap);border-bottom:1px solid var(--rule);line-height:1.55}
 .article-abstract h2{font-size:21px;margin:0 0 8px}

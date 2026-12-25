@@ -1,0 +1,5 @@
+{
+  "schema": "pinglab.report-evidence/v1",
+  "kind": "synthetic",
+  "description": "Slide 3 uses constructed spike trains with independent arrivals, regular 20 Hz firing and variable participation at 20 and 40 Hz. Slide 4 shows a scripted PING feedback loop with slowed playback. No experimental recordings or classification results are shown."
+}

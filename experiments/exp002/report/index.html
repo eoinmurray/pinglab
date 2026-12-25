@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="My PhD research asks how gamma rhythms affect communication between networks and performance on a task."><title>Introduction to Gamma Oscillations (unfinished)</title>
+<link rel="icon" type="image/x-icon" href="assets/favicon.ico">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<link rel="preload" href="assets/fonts/cmunbx.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/cmunrm.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="preload" href="assets/fonts/IBMPlexSans-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="assets/tokens.css?v=1bacc77e9d8e"><link rel="stylesheet" href="assets/base.css?v=c5cf435534bb"><link rel="stylesheet" href="assets/slides.css?v=3a7792c96845"><script defer src="assets/slides.js?v=ef9df1f5d088"></script><meta name="demolab-version" content="8.1.0">
+<link rel="stylesheet" href="assets/lesson.css">
+<script defer src="assets/vendor/anime.umd.min.js"></script>
+<script defer src="assets/neuron-layout.js"></script>
+<script defer src="assets/rhythms.js"></script>
+<script defer src="assets/lesson.js"></script>
+</head>
+<body><a class="skip-link" href="#content">Skip to slides</a><nav class="controls" aria-label="Presentation controls" hidden><output aria-live="polite"></output><button data-previous aria-label="Previous slide">←</button><button data-next aria-label="Next slide">→</button></nav>
+<main class="deck" id="content">
+  <section class="slide slide--title" aria-labelledby="title">
+    <div class="title-layout">
+      <header class="title-intro">
+        <h1 id="title">Introduction to Gamma Oscillations (unfinished)</h1>
+        <p class="lead">My PhD research on timing in spiking neural networks</p>
+        <p class="meta">Eoin Murray · University of Cambridge · <time datetime="2026-06">June 2026</time></p>
+      </header>
+    </div>
+  </section>
+
+  <section class="slide slide--contents" aria-labelledby="deck-contents">
+    <nav class="title-contents" aria-labelledby="deck-contents">
+      <h2 id="deck-contents">Table of Contents</h2>
+      <ol class="title-toc" data-title-toc></ol>
+    </nav>
+  </section>
+
+  <section class="slide" aria-labelledby="states" data-duration="9000">
+    <h2 id="states">Neurons can fire together or independently</h2>
+    <p>Look for vertical bands of spikes in each raster. Different neurons can join each beat. In the last example the network fires at 40 Hz, in the <strong>gamma</strong> range (roughly 30–80 Hz).</p>
+    <canvas role="img" aria-label="Four networks of 36 neurons above rasters spanning 200 milliseconds. In the first, spikes are scattered. In the second, neurons fire together regularly. In the third, different neurons join each wave. The fourth shows the same irregular participation at a faster, 40 Hz gamma rhythm."></canvas>
+  </section>
+
+  <section class="slide slide--figure" aria-labelledby="gamma" data-duration="12000" data-still="0.775">
+    <h2 id="gamma">Excitation and inhibition can generate a gamma rhythm</h2>
+    <figure class="panel-figure" id="figure-1">
+      <div class="figure-visual">
+        <canvas width="868" height="548" role="img" aria-label="A slowed feedback loop between 20 excitatory and 12 inhibitory neurons. Red spikes travel to the inhibitory neurons and blue spikes travel back. Excitatory cells fire first, then inhibitory cells fire and briefly suppress the excitatory cells. The raster shows four cycles in 100 milliseconds, with different neurons joining each cycle."></canvas>
+      </div>
+      <figcaption class="panel-captions">
+        <section class="panel-caption">
+          <h3>One way to make gamma <span class="figure-number">Fig. 1</span></h3>
+          <p>The network repeats a cycle 40 times a second. Individual neurons can skip cycles.</p>
+          <p data-phase="0"><strong>Excitation.</strong> Excitatory neurons fire and prompt inhibitory neurons to fire.</p>
+          <p data-phase="1"><strong>Inhibition.</strong> These neurons briefly make it harder for the excitatory neurons to fire again.</p>
+          <p data-phase="2"><strong>Recovery.</strong> As inhibition fades, ongoing input can start another cycle.</p>
+          <p>This mechanism is called <strong>pyramidal–interneuron network gamma</strong> (PING).</p>
+        </section>
+      </figcaption>
+    </figure>
+  </section>
+
+  <section class="slide slide--text" aria-labelledby="function">
+    <div class="text-content">
+      <h2 id="function">Does it matter when a spike arrives?</h2>
+      <p>Imagine one network sending spikes to another. In the receiving network, inhibition rises and falls with each cycle.</p>
+      <p>A spike that arrives when inhibition is strong may have little effect. The same spike arriving a few milliseconds later could trigger a response.</p>
+      <p>If we shift the timing between the two networks while keeping the input spike count fixed, how much does the response change?</p>
+    </div>
+  </section>
+
+  <section class="slide slide--text" aria-labelledby="research">
+    <div class="text-content">
+      <h2 id="research">Can a gamma rhythm help a network recognise digits?</h2>
+      <p>In my PhD, I study whether firing in rhythm helps a network perform a task. For digit recognition, I use gradient descent to adjust the connections so that the network makes fewer mistakes.</p>
+      <p>A network could develop a rhythm during training without using it to recognise digits. To test whether timing matters, I would keep the learned weights fixed and disrupt the rhythm.</p>
+      <p>Would accuracy fall even if the neurons still fired just as often?</p>
+    </div>
+  </section>
+
+  <section class="slide slide--text" aria-labelledby="methods">
+    <div class="text-content">
+      <h2 id="methods">How to interpret the animations</h2>
+      <p>The rasters use constructed spike trains. Each dot marks one spike, and each row follows one neuron. The feedback loop shows four cycles in 100 milliseconds, slowed down for viewing.</p>
+      <p>These illustrations explain how a rhythm can arise. Whether it helps a network recognise digits is an open question here.</p>
+      <p>For a review of gamma mechanisms, see Buzsáki and Wang, <a href="https://doi.org/10.1146/annurev-neuro-062111-150444">Mechanisms of Gamma Oscillations</a> (2012).</p>
+    </div>
+  </section>
+
+</main><small class="demolab-version" data-demolab-version="8.1.0" aria-label="Demolab version 8.1.0">Demolab v8.1.0</small></body></html>

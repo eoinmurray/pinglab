@@ -13,7 +13,7 @@ if (controls && deck && slides.length) {
   const output = controls.querySelector('output');
   const hint = document.createElement('span');
   hint.className = 'navigation-hint';
-  for (const [className, text] of [['hint-full', 'Use arrows to navigate'], ['hint-compact', 'Use arrows']]) {
+  for (const [className, text] of [['hint-full', 'Scroll or use arrows'], ['hint-compact', 'Scroll or ← →']]) {
     const label = document.createElement('span');
     label.className = className;
     label.textContent = text;
@@ -46,8 +46,7 @@ if (controls && deck && slides.length) {
       link.addEventListener('click', event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        index = position;
-        show();
+        goTo(position);
         deck.focus({ preventScroll: true });
       });
       const number = document.createElement('span');
@@ -75,9 +74,7 @@ if (controls && deck && slides.length) {
     ['.parameter-table', 17, 20],
     ['.title-toc', 19, 28],
   ];
-  function fitText() {
-    const slide = deck.querySelector('.slide.is-active');
-    if (!slide) return;
+  function fitText(slide, position) {
     const columns = slide.querySelector('.methods-columns');
     if (columns) {
       const count = getComputedStyle(columns).columnCount;
@@ -116,16 +113,27 @@ if (controls && deck && slides.length) {
     const fitsSlide = fits(size);
     if (slide.matches('.slide--text,.slide--contents,[data-reading-columns]')) {
       if (!fitsSlide && !slide.hasAttribute('data-overflow')) {
-        console.warn('Slide ' + (index + 1) + ' exceeds its reading area. Shorten or split it.');
+        console.warn('Slide ' + (position + 1) + ' exceeds its reading area. Shorten or split it.');
       }
       slide.toggleAttribute('data-overflow', !fitsSlide);
     }
   }
+  // Each frame occupies a viewport. Keep the canvas centred inside it.
+  const frames = slides.map(slide => {
+    const frame = document.createElement('div');
+    frame.className = 'slide-frame';
+    slide.replaceWith(frame);
+    frame.append(slide);
+    slide.hidden = false;
+    return frame;
+  });
   function fit() {
-    // Reserve at least 56 pixels for navigation and a matching lower band.
-    const scale = Math.min(deck.clientWidth / 1440, Math.max(0, deck.clientHeight - 112) / 810);
+    if (!matchMedia('screen').matches) return;
+    const { width, height } = frames[0].getBoundingClientRect();
+    const scale = Math.min(width / 1440, Math.max(0, height - 112) / 810);
     document.documentElement.style.setProperty('--deck-scale', String(scale));
-    document.documentElement.style.setProperty('--bar-height', `${(deck.clientHeight - 810 * scale) / 2}px`);
+    document.documentElement.style.setProperty('--bar-height', `${(height - 810 * scale) / 2}px`);
+    frames[index].scrollIntoView();
   }
   function decodeImages(slide) {
     return [...slide.querySelectorAll('img')].map(image => {
@@ -133,59 +141,44 @@ if (controls && deck && slides.length) {
       return image.decode();
     });
   }
-  let navigation = 0;
-  async function show() {
-    const request = ++navigation;
-    const target = slides[index];
-    deck.querySelector('.is-preparing')?.classList.remove('is-preparing');
-    if (!target.classList.contains('is-active')) {
-      // Lay out the destination invisibly so its own fonts (including maths) load.
-      target.classList.add('is-preparing');
-      const images = decodeImages(target);
-      void target.offsetWidth;
-      const ready = Promise.allSettled([document.fonts.ready, ...images]);
-      // A stalled asset must never trap the reader on the previous slide.
-      let timeout;
-      await Promise.race([ready, new Promise(resolve => { timeout = setTimeout(resolve, 2000); })]);
-      clearTimeout(timeout);
-      if (request !== navigation) return;
-      target.classList.remove('is-preparing');
-    }
-    controls.hidden = false;
-    // Focus must not remain inside a slide that is about to be hidden.
+  function activate(position) {
     const focusedSlide = document.activeElement?.closest('.slide');
-    if (focusedSlide && focusedSlide !== slides[index]) deck.focus({ preventScroll: true });
-    slides.forEach((slide, i) => {
-      if (slide.hidden !== (i !== index)) slide.hidden = i !== index;
-      slide.classList.toggle('is-active', i === index);
-    });
+    if (focusedSlide && focusedSlide !== slides[position]) deck.focus({ preventScroll: true });
+    slides[index].classList.remove('is-active');
+    index = position;
+    slides[index].classList.add('is-active');
     previous.disabled = index === 0;
     next.disabled = index === slides.length - 1;
     output.textContent = `Slide ${index + 1}/${slides.length}`;
     const hash = `#slide-${index + 1}`;
     if (location.hash !== hash) history.replaceState(history.state, '', hash);
-    fitText();
-    for (const neighbor of [slides[index + 1], slides[index - 1]]) {
+    const images = Promise.allSettled(decodeImages(slides[index]));
+    for (const neighbor of [slides[index - 1], slides[index + 1]]) {
       if (neighbor) Promise.allSettled(decodeImages(neighbor));
     }
+    return images;
   }
-  previous.addEventListener('click', () => { index = Math.max(0, index - 1); show(); });
-  next.addEventListener('click', () => { index = Math.min(slides.length - 1, index + 1); show(); });
+  function goTo(position) {
+    activate(Math.max(0, Math.min(slides.length - 1, position)));
+    frames[index].scrollIntoView();
+  }
+  window.addEventListener('scroll', () => {
+    if (!matchMedia('screen').matches) return;
+    const { top, height } = frames[0].getBoundingClientRect();
+    const position = Math.max(0, Math.min(slides.length - 1, Math.round(-top / height)));
+    if (position !== index) activate(position);
+  });
+  previous.addEventListener('click', () => goTo(index - 1));
+  next.addEventListener('click', () => goTo(index + 1));
   document.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target.closest('input,textarea,select,[contenteditable]')) return;
-    if (event.key === 'ArrowRight') index = Math.min(slides.length - 1, index + 1);
-    else if (event.key === 'ArrowLeft') index = Math.max(0, index - 1);
+    if (event.key === 'ArrowRight') goTo(index + 1);
+    else if (event.key === 'ArrowLeft') goTo(index - 1);
     else return;
-    event.preventDefault(); show();
+    event.preventDefault();
   });
   deck.tabIndex = -1;
-  for (const slide of slides) slide.hidden = true;
-  // Controls are hidden during startup, so layout cannot request their fonts yet.
-  for (const family of ['--font-ui', '--font-body']) {
-    const font = getComputedStyle(deck).getPropertyValue(family);
-    document.fonts.load(family === '--font-ui' ? `14px ${font}` : `bold 20px ${font}`).catch(() => {});
-  }
-  // Share the content measure with its heading, even when printing hidden slides.
+  controls.hidden = false;
   for (const slide of slides) {
     const columns = slide.querySelector('.methods-columns');
     if (columns?.style.width) slide.style.setProperty('--column-width', columns.style.width);
@@ -199,12 +192,20 @@ if (controls && deck && slides.length) {
     setAspect();
     image.addEventListener('load', setAspect);
   }
-  new ResizeObserver(fit).observe(deck);
-  window.addEventListener('resize', fit);
-  document.fonts.ready.then(fitText);
-  document.fonts.addEventListener('loadingdone', fitText);
-  window.addEventListener('hashchange', () => {
-    index = indexFromHash(); show();
+  history.scrollRestoration = 'manual';
+  new ResizeObserver(fit).observe(frames[0]);
+  window.addEventListener('hashchange', () => goTo(indexFromHash()));
+  fit();
+  const firstImages = activate(index);
+  // Measure once to request the actual fonts, then fit with their final metrics.
+  slides.forEach(fitText);
+  const fitted = document.fonts.ready.then(() => slides.forEach(fitText));
+  function reveal() {
+    document.body.classList.add('slides-ready');
+  }
+  const timeout = setTimeout(reveal, 2000);
+  Promise.all([firstImages, fitted]).then(() => {
+    clearTimeout(timeout);
+    reveal();
   });
-  fit(); show();
 }

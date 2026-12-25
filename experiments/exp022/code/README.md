@@ -1,13 +1,24 @@
-# EI Networks trained on MNIST
+# Training PING networks on MNIST
 
-TR-01 to TR-07 train 102 models over seeds 42–44 and record 34 fixed-image probes. TR-08 adapts six seed-42 COBA students using the corresponding final TR-02 checkpoints and frozen PING teachers. Validation selects checkpoints by cross-entropy. The original source bank is exp022-r039-compute and the six adaptations are exp022-r171047-compute through exp022-r171052-compute. The bank retains older namespaced records for provenance. Only registered cells enter the analysis.
+TR-01 to TR-07 use the 102 models and 34 fixed-image probes from the Wilkes bank
+(`exp022-r038-compute`), the source for exp180's baseline. The 21 retrained
+COBA models and all PING models use a voltage-gradient divisor of 1,000.
+TR-08 uses six seed-42 adaptations (`exp022-r171047-compute` through
+`exp022-r171052-compute`) from final TR-02 COBA checkpoints with frozen PING
+teachers. The previous live selection, based on `exp022-r039-compute`, is
+preserved in `data/archive/pre-wilkes-live` with the original TR-08 probes.
+
+The report uses validation cross-entropy to select checkpoints. For Table 1,
+read `test_rate_e` and `test_rate_i` from `epochs[best_epoch - 1]` in each
+1 Hz TR-02 metrics.json. These legacy fields measure validation activity.
+The rates in analyse/results.json describe the final epoch instead.
 
 ## Workflow
 
 Run from the repository root. Only run compute with explicit authorisation.
 
 1. `uv run python experiments/exp022/code/compute.py` replaces live compute and invalidates the previous analysis on success.
-2. For the Figure 8 diagnostic, `uv run python experiments/exp022/code/compute.py --probe-student-zero` retains the bank and adds a CPU replay of the first validation zero at the selected no-penalty student checkpoint. This requires inference permission.
+2. For the Figure 11 diagnostic, `uv run python experiments/exp022/code/compute.py --probe-student-zero` retains the bank and adds a CPU replay of the first validation zero at the selected no-penalty student checkpoint. This requires inference permission.
 3. `uv run python experiments/exp022/code/analyse.py` measures saved live evidence without simulation.
 4. `uv run python experiments/exp022/report/figures.py` renders the slides’ SVG, PDF and PNG figures from verified analysis. Pass `--archive NAME` to select a named snapshot. Review the text against the selected evidence after changing runs.
 5. `uv run python .demolab/tools/check_report.py experiments/exp022/report` checks the offline report.

@@ -1,5 +1,5 @@
 {
   "schema": "pinglab.report-evidence/v1",
-  "kind": "unbound",
-  "description": "No scientific evidence has been selected yet."
+  "kind": "synthetic",
+  "description": "Slides 3 and 4 are schematic illustrations. Neuron positions, connections, spike times and voltage waveforms are drawn for explanation. Slide 5 illustrates equal voltage jumps with exponential decay and a threshold reset. Slide 6 uses 49 illustrative leaky integrate-and-fire cells with independent Poisson inputs and weak feedforward connections. Each flash and raster dot use the same spike time. Slides 7 and 8 illustrate synaptic weights and scripted changes in relative strength. Slide 9 uses hand-drawn digits and predetermined output counts. Slide 10 compares excitation alone with added inhibition. No trained classifier or experimental recordings are used."
 }

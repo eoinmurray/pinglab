@@ -1,4 +1,4 @@
-html,body{height:100%;overflow:hidden;overscroll-behavior-y:none}
+html{scroll-snap-type:y mandatory;overscroll-behavior-y:none}
 body{background:var(--paper)}
 .controls{position:fixed;inset:0 0 auto;z-index:5;display:flex;gap:10px;align-items:center;height:var(--bar-height,56px);padding:0 20px;background:var(--paper);font-family:var(--font-ui),sans-serif;font-size:14px;line-height:1}
 .controls button{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-width:108px;height:44px;padding:0 12px;font:400 14px/1 var(--font-ui),sans-serif;border:0;background:transparent;color:var(--ink)}
@@ -19,17 +19,16 @@ body{background:var(--paper)}
 @media(max-width:350px){
  .controls{gap:4px}.controls button{min-width:44px;width:44px}
 }
-.deck{position:fixed;inset:0;overflow:hidden}
+.deck{position:relative;min-height:100vh;min-height:100dvh;overflow:clip}
+.slide-frame{position:relative;height:100vh;height:100dvh;overflow:clip;scroll-snap-align:start}
 .slide{display:none;position:absolute;left:50%;top:50%;width:1440px;height:810px;padding:56px;background:var(--paper);font-size:26px;line-height:1.5;overflow:hidden;transform:translate(-50%,-50%) scale(var(--deck-scale,min(calc(100vw / 1440px),calc((100dvh - 112px) / 810px))));transform-origin:center}
-.slide:first-child,.slide.is-active{display:flex;flex-direction:column;justify-content:center}.slide[hidden]{display:none}
+.slide:first-child{display:flex;flex-direction:column;justify-content:center}.slide[hidden]{display:none}
 @media screen and (scripting:enabled){
-  /* Avoid painting the title before a deep link resolves. Fail open if JS fails. */
-  .controls[hidden]~.deck{animation:deck-startup 3s step-end}
+  /* Lay out the deck and controls together. Fail open if the script fails. */
+  body:not(.slides-ready){animation:deck-startup 3s step-end}
   @keyframes deck-startup{from{opacity:0}to{opacity:1}}
 }
-@media screen{
-  .slide.is-preparing{display:flex;flex-direction:column;opacity:0;pointer-events:none}
-}
+
 .slide>*{flex-shrink:0}
 .slide h1{font-size:72px;margin:.4em 0}.slide h2{font-size:34px;line-height:1.2;margin:0 0 24px}.slide h3{font-size:32px}
 .slide .eyebrow{font-size:13px}.slide .lead{font-size:28px}.slide .meta{font-size:14px}
@@ -150,13 +149,15 @@ body{background:var(--paper)}
   .panel-figure--note .panel-caption{font-size:var(--body-size,23px)}
   .slide .parameter-table{font-size:var(--body-size,18px)}
   .title-toc a{font-size:var(--body-size,28px)}
-  .slide :is(p,li,blockquote,.title-toc-label){text-wrap:pretty;overflow-wrap:anywhere}
-  .slide--title .lead{text-wrap:balance}
+  .slide :is(p,li,blockquote,.title-toc-label){overflow-wrap:anywhere}
 }
+.slide :is(p,li,blockquote,figcaption:where(:not(.visually-hidden)),.title-toc-label){text-wrap:pretty}
+.slide--title .lead,.slide .panel-caption p{text-wrap:balance}
 @media print{
   @page{size:landscape;margin:10mm}
   html,body{height:auto;overflow:visible;background:white}
-  .controls{display:none}.deck{position:static;overflow:visible}
+  .controls{display:none}.deck,.slide-frame{position:static;height:auto;min-height:0;overflow:visible}
+  .slide-frame:not(:last-child){break-after:page}
   .slide,.slide[hidden]{display:block!important;position:static;transform:none;width:auto;height:auto;overflow:visible;margin:0;padding:0;font-size:16px;break-after:page;break-inside:avoid}
   .slide:last-child{break-after:auto}.slide h1{font-size:32pt}.slide h2{font-size:24pt}.slide .lead{font-size:18pt}.slide figure img{height:110mm}.slide figcaption{font-size:9pt}.slide table{font-size:12pt}.slide footer{font-size:9pt}
   .slide .panel-figure{height:140mm;grid-template-columns:minmax(0,1fr) 80mm;gap:8mm}.slide .panel-captions{font-size:10pt;gap:3mm;padding:0}.panel-caption h3{font-size:11pt}.panel-letter{font-size:9pt}.caption-row{gap:3mm;padding:0}

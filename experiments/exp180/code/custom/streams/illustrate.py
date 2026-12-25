@@ -89,7 +89,7 @@ def write_showcase(bank, run, contract, *, inference_configuration=None):
                 folder.mkdir(parents=True)
                 np.savez_compressed(
                     folder / "recording.npz",
-                    **arrays,  # ty: ignore[invalid-argument-type]
+                    **arrays,
                 )
                 write_json_atomic(
                     folder / "stream.json",

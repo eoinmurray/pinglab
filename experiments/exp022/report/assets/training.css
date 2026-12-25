@@ -1,0 +1,9 @@
+.title-contents:has(li:nth-child(20)){width:94%}
+.title-contents .title-toc a{padding-block:.16em}
+.slide table.rates{width:100%;font-size:.82em;margin:1em 0;font-variant-numeric:tabular-nums}
+.rates :is(td,th){text-align:right;padding:.22em .4em}
+.rates th:first-child{text-align:left}
+.rates tbody tr:nth-child(4){border-top:1px solid var(--rule)}
+.rates caption{text-align:left;margin-bottom:.45em}
+.text-content pre{font-size:.77em;line-height:1.45}
+@media print{.title-contents .title-toc a{font-size:10pt}.slide--text .text-content{font-size:12pt;width:90%}.slide--text h2{font-size:18pt}}

@@ -6,14 +6,14 @@ and PING (pyramidal–interneuron gamma) dynamics.
 Site: [pinglab.eoinmurray.info](https://pinglab.eoinmurray.info).
 
 Experiment instructions live in
-[the Python experiment guide](https://github.com/eoinmurray/demolab/blob/47acd5bd9f79f4afdfba1484a71672796fe8c1af/demolab/templates/python-experiment/README.md); research documentation lives
+[the Python experiment guide](https://github.com/eoinmurray/demolab/blob/3119165e7bd09474f6b42c9ee65ab807e811ba58/templates/python-experiment/README.md); research documentation lives
 in [`notes/`](notes/):
 
-1. [Experiment Rules](https://github.com/eoinmurray/demolab/blob/47acd5bd9f79f4afdfba1484a71672796fe8c1af/demolab/templates/python-experiment/README.md#experiment-rules): experiment structure, stages and scientific inputs.
+1. [Experiment Rules](https://github.com/eoinmurray/demolab/blob/3119165e7bd09474f6b42c9ee65ab807e811ba58/templates/python-experiment/README.md#experiment-rules): experiment structure, stages and scientific inputs.
 2. [Compute Rules](notes/compute.md#compute-rules): compute providers, access and execution workflows.
-3. [Experiment storage](https://github.com/eoinmurray/demolab/blob/47acd5bd9f79f4afdfba1484a71672796fe8c1af/demolab/templates/python-experiment/README.md#layout-and-configuration) covers live stages and archives.
-4. [Design foundations](https://github.com/eoinmurray/demolab/blob/47acd5bd9f79f4afdfba1484a71672796fe8c1af/demolab/design/foundations.md) cover scientific writing and visual conventions.
-5. [Publishing](https://github.com/eoinmurray/demolab/blob/47acd5bd9f79f4afdfba1484a71672796fe8c1af/demolab/publishing/README.md) covers local builds and static deployment.
+3. [Experiment storage](https://github.com/eoinmurray/demolab/blob/3119165e7bd09474f6b42c9ee65ab807e811ba58/templates/python-experiment/README.md#layout-and-configuration) covers live stages and archives.
+4. [Design foundations](https://github.com/eoinmurray/demolab/blob/3119165e7bd09474f6b42c9ee65ab807e811ba58/design/foundations.md) cover scientific writing and visual conventions.
+5. [Publishing](https://github.com/eoinmurray/demolab/blob/3119165e7bd09474f6b42c9ee65ab807e811ba58/publishing/README.md) covers local builds and static deployment.
 6. [Canonical Parameters](notes/canonical-parameters.mdx): reference network and training settings for COBA and PING.
 7. [COBA and PING: Dynamics and Learning](notes/coba-ping-dynamics.mdx): model and training derivations (formerly exp113).
 8. [Mean-field E/I dynamics](notes/mean-field-model.mdx): exp117/exp148 closures, four recurrent pathways, shared input and private drive.
@@ -30,7 +30,7 @@ compute on Modal and collect completed results.
 Active experiments live in `experiments/expXXX/` and archived experiments in
 `experiments/archive/expXXX/`. Each directory contains `report/` for the article and `code/` for
 its recipe, stages, tests and adapters. CLI instructions live in
-`code/README.md`. New reports follow [the reporting standard](https://github.com/eoinmurray/demolab/blob/47acd5bd9f79f4afdfba1484a71672796fe8c1af/demolab/tools/README.md):
+`code/README.md`. New reports follow [the reporting standard](https://github.com/eoinmurray/demolab/blob/3119165e7bd09474f6b42c9ee65ab807e811ba58/tools/README.md):
 `report/` contains only `index.html`, `figures.py` and `assets/`; plotting reads pinned
 analysis from `data/live/analyse/` or a named archive, with no new `present.py` stage. Run stages from the repository root, for example:
 
@@ -43,7 +43,7 @@ uv run python experiments/expXXX/code/compute.py --help
 Compute writes ordinary files in `data/live/compute/`. A successful compute
 replaces live and clears stale analysis. Analysis publishes `data/live/analyse/`
 alongside its selected compute. A failed stage leaves live unchanged.
-Use `--source exp023/live/compute` or `--source exp023/archive/publication/compute`
+Use `--source exp080/live/compute` or `--source exp080/archive/publication/compute`
 where a stage accepts a source. Each stage records its identity and dependencies
 in `run.json` and the resolved settings, including recipe seeds, in `details.json`.
 Demolab's `fingerprints.json` hashes the stage records only.
@@ -60,28 +60,6 @@ Data directories are local and ignored by Git. There is no automatic backup
 or recovery service. Keep named archives read-only.
 
 For generic CSD3 / Wilkes3 experiment deployment, see [HPC deployment](libraries/hpc/README.md).
-
-Python formatting uses [Ruff](https://docs.astral.sh/ruff/formatter/) with an
-88-character line length. Function signatures that fit stay on one line; longer
-signatures put each parameter on its own indented line, with the closing `):`
-on a separate line. A trailing comma keeps an expanded signature multiline.
-The formatter also applies its standard layout to calls and collections.
-
-```sh
-uv run ruff format         # Apply formatting.
-uv run ruff format --check # Check formatting without editing files.
-uv run ruff check          # Check lint rules separately.
-```
-
-CI checks both lint and formatting.
-
-Install the local Git hook once per checkout after installing development
-dependencies:
-
-```sh
-uv sync --dev
-uv run pre-commit install
-```
 
 ## Archived articles
 
@@ -104,15 +82,8 @@ changing a published article.
 ## Publishing
 
 [demolab.yaml](demolab.yaml) selects the reports and [homepage](homepage/index.html).
-This checkout uses a pre-release of Demolab 8 with a Jinja2 homepage.
-For a fresh clone without `.demolab/`, restore the pinned source from GitHub.
-
-```sh
-stage=$(mktemp -d)
-git clone --no-checkout https://github.com/eoinmurray/demolab.git "$stage/source"
-git -C "$stage/source" archive 47acd5bd9f79f4afdfba1484a71672796fe8c1af demolab | tar -xf - -C "$stage"
-mv "$stage/demolab" .demolab
-```
+This checkout uses [Demolab 8.1.0 (unreleased)](https://github.com/eoinmurray/demolab/tree/3119165e7bd09474f6b42c9ee65ab807e811ba58) with a Jinja2 homepage.
+The stable installer still provides 8.0.0. For a fresh clone without `.demolab/`, follow the [managed installation guide](https://demolab.eoinmurray.info/AGENTS.md).
 
 From the Pinglab root, build this catalogue in `.build/site/` and preview
 it at [localhost:3000](http://localhost:3000/).
@@ -123,6 +94,6 @@ uv run --locked --project .demolab/publishing .demolab/publishing/serve.py previ
 ```
 
 Use `uv run --locked --project .demolab/publishing .demolab/publishing/serve.py dev` for live editing.
-[The Pages workflow](.github/workflows/reports-pages.yml) uses a separate
+[The Pages workflow](.github/workflows/pages.yml) uses a separate
 pinned checkout. When upgrading CI, update its pinned commit and the release
 references in these instructions together.

@@ -30,8 +30,8 @@ uv run python -m libraries.hpc deploy \
    `--gpus 0` selects CPU execution within this same partition.
 4. Choose `--stage compute` or `--stage analyse`. Arguments after `--` go
    directly to the script. Each deployment runs one stage.
-5. For analysis, for example, use `--stage analyse --input exp023/live/compute`
-   with experiment exp023 and pass `-- --source exp023/live/compute` last.
+5. For analysis, for example, use `--stage analyse --input exp080/live/compute`
+   with experiment exp080 and pass `-- --source exp080/live/compute` last.
    Repeat `--input` for each source. Ancestors are transferred unless you
    specify `--direct-inputs-only`. Provision external datasets separately.
    Use `--dataset-cache /shared/cache` to set `PINGLAB_DATASET_CACHE`.

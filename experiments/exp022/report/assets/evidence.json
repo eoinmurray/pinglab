@@ -7,7 +7,16 @@
     "compute": "exp022/live/compute"
   },
   "fingerprints": {
-    "compute": "b858e5565ee9ee92ba962f355957657289faa63a605015b1cf22f60554976534",
-    "analyse": "0bc2fbf726b9c7dd134290bc88c134aa9333a21770bb9cc2710092292351b810"
+    "compute": "d65d6646023ce0f6661531c23d8ac0b7d391ad3d5dc09bda70ddb17bcfa50bf3",
+    "analyse": "0a695b79959cdd6d1df1f0df24b9d3bfb4c666d211c83107f60750249d620f7a"
+  },
+  "scientific_sources": {
+    "base": "exp022-r038-compute",
+    "student0": "exp022-r171047-compute",
+    "student1": "exp022-r171048-compute",
+    "student2": "exp022-r171049-compute",
+    "student3": "exp022-r171050-compute",
+    "student4": "exp022-r171051-compute",
+    "student5": "exp022-r171052-compute"
   }
 }

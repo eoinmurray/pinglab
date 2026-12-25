@@ -37,11 +37,11 @@ Check the experiment's help for its actual protocol names and supported argument
 ## Source directories
 
 Declare each direct input with its experiment role and pass the same selection
-to the script. For example, with the required dataset available on the worker, use
+to the script. For a compute script that accepts a trained network via `--source`, set `EXPERIMENT` to its ID and use
 
 ```sh
 uv run --no-project --python 3.12 --with 'modal>=1.1,<2' \
-  python -m libraries.modal_dispatcher dispatch --experiment exp134 \
+  python -m libraries.modal_dispatcher dispatch --experiment "$EXPERIMENT" \
   --gpu none --cpu 1 --timeout 21600 \
   --input trained_network=exp022/archive/original-bank/compute \
   -- --source exp022/archive/original-bank/compute

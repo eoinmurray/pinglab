@@ -1,98 +1,132 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="An introduction to spiking neural networks and the functional role of gamma rhythms."><title>From neurons to neural rhythms</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="How neurons fire, how connections change and how a spiking network can recognise digits."><title>Introduction to Spiking Neural Networks (unfinished)</title>
 <link rel="icon" type="image/x-icon" href="assets/favicon.ico">
 <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <link rel="preload" href="assets/fonts/cmunbx.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="assets/fonts/cmunrm.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="assets/fonts/IBMPlexSans-Regular.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="assets/tokens.css?v=1bacc77e9d8e"><link rel="stylesheet" href="assets/base.css?v=c5cf435534bb"><link rel="stylesheet" href="assets/slides.css?v=e55401e48b9e"><script defer src="assets/slides.js?v=92516d72e132"></script><meta name="demolab-version" content="8.0.0"></head>
+<link rel="stylesheet" href="assets/tokens.css?v=1bacc77e9d8e"><link rel="stylesheet" href="assets/base.css?v=c5cf435534bb"><link rel="stylesheet" href="assets/slides.css?v=3a7792c96845"><script defer src="assets/slides.js?v=ef9df1f5d088"></script><meta name="demolab-version" content="8.1.0">
+<link rel="stylesheet" href="assets/lesson.css">
+<script defer src="assets/vendor/anime.umd.min.js"></script>
+<script defer src="assets/brain.js"></script>
+<script defer src="assets/spike.js"></script>
+<script defer src="assets/threshold.js"></script>
+<script defer src="assets/neuron-layout.js"></script>
+<script defer src="assets/network.js"></script>
+<script defer src="assets/learning.js"></script>
+<script defer src="assets/digits.js"></script>
+<script defer src="assets/inhibition.js"></script>
+<script defer src="assets/lesson.js"></script>
+</head>
 <body><a class="skip-link" href="#content">Skip to slides</a><nav class="controls" aria-label="Presentation controls" hidden><output aria-live="polite"></output><button data-previous aria-label="Previous slide">←</button><button data-next aria-label="Next slide">→</button></nav>
 <main class="deck" id="content">
-  <section class="slide slide--text" aria-labelledby="brain">
-    <div class="text-content">
-      <h2 id="brain">The brain is a network of neurons</h2>
-      <p>Zoom from a human brain into a small group of connected neurons.</p>
-      <p><em>Draft · Animation 1 placeholder</em></p>
+  <section class="slide slide--title" aria-labelledby="title">
+    <div class="title-layout">
+      <header class="title-intro">
+        <h1 id="title">Introduction to<br> Spiking Neural Networks (unfinished)</h1>
+        <p class="lead">From individual spikes to handwritten digits</p>
+        <p class="meta">Eoin Murray · University of Cambridge · <time datetime="2026-05">May 2026</time></p>
+      </header>
     </div>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="spike">
-    <div class="text-content">
-      <h2 id="spike">Neurons communicate with spikes</h2>
-      <p>Follow a spike along one neuron’s axon. Show how a chemical signal crosses the gap to a second neuron.</p>
-      <p><em>Draft · Animation 2 placeholder</em></p>
-    </div>
+  <section class="slide slide--contents" aria-labelledby="deck-contents">
+    <nav class="title-contents" aria-labelledby="deck-contents">
+      <h2 id="deck-contents">Table of Contents</h2>
+      <ol class="title-toc" data-title-toc></ol>
+    </nav>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="threshold">
-    <div class="text-content">
-      <h2 id="threshold">How does a neuron fire?</h2>
-      <p>Keep the same pair on screen. Trace how inputs add up, fade and eventually trigger a spike and reset in a model neuron.</p>
-      <p><em>Draft · Animation 2 placeholder</em></p>
-    </div>
+  <section class="slide" aria-labelledby="brain" data-duration="6000">
+    <h2 id="brain">The brain is a network of neurons</h2>
+    <p>Neurons are cells that communicate with one another. Each red pulse shows an electrical signal called a spike.</p>
+    <canvas role="img" aria-label="Red pulses travel across a brain on the left. A circle marks nine neurons shown enlarged on the right. Spikes travel to multiple neighbours and converge on shared targets in both views."></canvas>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="network">
-    <div class="text-content">
-      <h2 id="network">From neurons to networks</h2>
-      <p>Pull back to reveal the network. Mark each spike on a timeline, one row per neuron, then show the population firing rate.</p>
-      <p><em>Draft · Animation 3 placeholder</em></p>
-    </div>
+  <section class="slide" aria-labelledby="spike" data-duration="8000">
+    <h2 id="spike">Neurons communicate with electrical pulses</h2>
+    <p>A <strong>spike</strong>, or <strong>action potential</strong>, travels along the axon. In one neuron, spikes look much the same but can come at different times.</p>
+    <canvas role="img" aria-label="Spikes travel along an axon and trigger chemical release at a synapse. A recording point on the axon shows repeated voltage peaks of similar height and shape at uneven intervals."></canvas>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="task">
-    <div class="text-content">
-      <h2 id="task">Networks can perform tasks</h2>
-      <p>Show how a trained network receives a handwritten digit as spikes and signals which digit it recognises.</p>
-      <p><em>Draft · Animation 4 placeholder</em></p>
-    </div>
+  <section class="slide slide--figure" aria-labelledby="threshold" data-duration="9000" data-still="0.75">
+    <h2 id="threshold">A neuron fires when its voltage reaches a threshold</h2>
+    <figure class="panel-figure" id="figure-1">
+      <div class="figure-visual">
+        <canvas width="868" height="548" role="img" aria-label="Three neurons each send one spike to a model neuron. The grey fill shows how close it is to firing. When the spikes arrive far apart, the voltage falls between inputs and stays below threshold. When they arrive close together, the voltage reaches threshold, the neuron fires once and its voltage resets."></canvas>
+      </div>
+      <figcaption class="panel-captions">
+        <section class="panel-caption">
+          <h3>Three spikes, two outcomes <span class="figure-number">Fig. 1</span></h3>
+          <p>The grey level shows how close the target neuron is to firing.</p>
+          <p><strong>Integrate.</strong> Each incoming spike raises the voltage.</p>
+          <p><strong>Leak.</strong> Between spikes, the voltage falls back towards its resting level.</p>
+          <p><strong>Fire.</strong> If the circle fills, the neuron sends a spike and resets.</p>
+          <p>This <strong>leaky integrate-and-fire</strong> model predicts when a spike occurs. The Hodgkin–Huxley model also explains how ions moving across the membrane produce it.</p>
+        </section>
+      </figcaption>
+    </figure>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="excitation">
-    <div class="text-content">
-      <h2 id="excitation">Excitation and inhibition</h2>
-      <p>Follow two inputs to the same neuron. Show how one makes a spike more likely and the other makes it less likely.</p>
-      <p><em>Draft · Animation 5 placeholder</em></p>
-    </div>
+  <section class="slide slide--figure" aria-labelledby="network" data-duration="12000">
+    <h2 id="network">A raster plot shows when each neuron fires</h2>
+    <figure class="panel-figure" id="figure-2">
+      <div class="figure-visual">
+        <canvas width="868" height="548" role="img" aria-label="One model neuron becomes part of a network of 49 neurons. The neurons receive continuous random input and fire at irregular times. Each neuron has a row on the raster plot. The ringed neuron flashes whenever a dot appears on row 25."></canvas>
+      </div>
+      <figcaption class="panel-captions">
+        <section class="panel-caption">
+          <h3>Follow neuron 25 <span class="figure-number">Fig. 2</span></h3>
+          <p>Each time the circled neuron fires, a dot appears on the highlighted row.</p>
+          <p>Read from left to right. A short gap between dots means the neuron fired again soon afterwards.</p>
+          <p><strong>Now look at all 49 rows.</strong> Each row records one neuron. The dots are scattered because the neurons receive random inputs and fire at different times.</p>
+        </section>
+      </figcaption>
+    </figure>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="states">
-    <div class="text-content">
-      <h2 id="states">One network, many behaviours</h2>
-      <p>Compare irregular, independent firing with synchronised bursts and a gamma rhythm. Keep the time scale fixed.</p>
-      <p><em>Draft · Animation 5 placeholder</em></p>
-    </div>
+  <section class="slide" aria-labelledby="weights" data-duration="5000" data-still="0.62">
+    <h2 id="weights">Stronger connections give each spike more influence</h2>
+    <p>A <strong>synapse</strong> connects two neurons. Its <strong>weight</strong> determines how much a spike affects the target. Thicker lines show stronger connections. Both targets receive the same three spikes.</p>
+    <canvas role="img" aria-label="Two target neurons receive three identical excitatory spikes. Thin lines show weak synapses. Thick lines show strong synapses. Each spike raises the voltage more on the right, where the target fills and fires."></canvas>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="gamma">
-    <div class="text-content">
-      <h2 id="gamma">How gamma rhythms emerge</h2>
-      <p>Slow down one cycle. Excitatory neurons recruit inhibitory neurons. As inhibition fades, the excitatory neurons can fire again.</p>
-      <p><em>Draft · Animation 5 placeholder</em></p>
-    </div>
+  <section class="slide slide--figure" aria-labelledby="learning" data-duration="8000" data-still="0.984">
+    <h2 id="learning">Learning can change the strength of synapses</h2>
+    <figure class="panel-figure" id="figure-3">
+      <div class="figure-visual">
+        <canvas width="868" height="548" role="img" aria-label="Ten repetitions of the same input. Bars show the upper synapses strengthening from 1 to 10 and the lower ones weakening from 10 to 1. The lower target fires for the first five inputs and the upper target for the last five."></canvas>
+      </div>
+      <figcaption class="panel-captions">
+        <section class="panel-caption">
+          <h3>Synaptic plasticity <span class="figure-number">Fig. 3</span></h3>
+          <p>Experience can strengthen some connections in the brain and weaken others. This ability to change is called <strong>synaptic plasticity</strong>.</p>
+          <p>Each time the input fires, three intermediate neurons pass the signal on to all five targets. Watch the weights change. At first only target 1 fills and fires. By the end, only target 5 does.</p>
+          <p>One way to train a network is to adjust its weights using <strong>gradient descent</strong>. For a digit task, the goal is to reduce the error between the network’s prediction and the correct label.</p>
+        </section>
+      </figcaption>
+    </figure>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="function">
-    <div class="text-content">
-      <h2 id="function">What are gamma rhythms for?</h2>
-      <p>Shift the timing between two rhythmic networks. Could that change how strongly one responds to the other?</p>
-      <p><em>Draft · Animation 6 placeholder</em></p>
-    </div>
+  <section class="slide" aria-labelledby="task" data-duration="20000" data-still="0.22">
+    <h2 id="task">Spiking neural networks can recognise handwritten digits</h2>
+    <p>Darker pixels send more spikes. The weights shape which outputs fire. The digit with the most output spikes wins.</p>
+    <canvas role="img" aria-label="Scripted example. Hand-drawn digits 7, 3, 8 and 1 appear in turn. Red outlines mark the pixels sending spikes through three layers of neurons. Bars count spikes from the ten outputs, and the largest count determines the displayed digit."></canvas>
   </section>
 
-  <section class="slide slide--text" aria-labelledby="research">
-    <div class="text-content">
-      <h2 id="research">My PhD research</h2>
-      <p>I study the functional role of gamma rhythms. Does firing in rhythm help a network perform a task?</p>
-      <p><em>Draft · Research question placeholder</em></p>
-    </div>
+  <section class="slide" aria-labelledby="excitation" data-duration="6000" data-still="0.68">
+    <h2 id="excitation">Inhibition can prevent a spike</h2>
+    <p>Both targets get the same three excitatory spikes. One also gets an inhibitory spike. In this simplified version of <strong>Dale’s law</strong>, each neuron either excites (+) or inhibits (−) all its targets.</p>
+    <canvas role="img" aria-label="Two model neurons fill as three excitatory spikes arrive. On the right, one inhibitory input lowers the voltage before the third spike. Only the neuron on the left reaches threshold and fires."></canvas>
   </section>
 
   <section class="slide slide--text" aria-labelledby="methods">
     <div class="text-content">
-      <h2 id="methods">Methods and references</h2>
-      <p>Reserve this slide for the model equations, symbol definitions, simulation settings and sources behind the animations.</p>
-      <p><em>Draft · Methods placeholder</em></p>
+      <h2 id="methods">How the examples work</h2>
+      <p>The raster shows spikes from 49 model neurons driven by random inputs. The other animations use scripted examples to show how the timing and strength of inputs affect firing.</p>
+      <p>The changing weights illustrate plasticity. The digit example shows how to read a prediction from spike counts. Neither animation shows a trained network.</p>
+      <p>For more on neuron models and learning, see Gerstner et al., <a href="https://neuronaldynamics.epfl.ch/">Neuronal Dynamics</a> (2014).</p>
     </div>
   </section>
-</main><small class="demolab-version" data-demolab-version="8.0.0" aria-label="Demolab version 8.0.0">Demolab v8.0.0</small></body></html>
+
+</main><small class="demolab-version" data-demolab-version="8.1.0" aria-label="Demolab version 8.1.0">Demolab v8.1.0</small></body></html>
