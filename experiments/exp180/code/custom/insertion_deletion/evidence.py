@@ -28,7 +28,7 @@ def training_contract(bank):
     }
     for cell in cells:
         name = cell["cell_name"]
-        cfg = load_json(bank / name / "config.json")
+        cfg = load_json(bank.unit(name) / "config.json")
         expected = {
             "model": "ping",
             "dataset": "mnist",
@@ -64,7 +64,7 @@ def training_contract(bank):
         ):
             raise ValueError("training requires held-out checkpoint selection")
         checkpoint = public_provenance(
-            resolve_checkpoint(bank / name, recipe.CHECKPOINT_ROLE)
+            resolve_checkpoint(bank.unit(name), recipe.CHECKPOINT_ROLE)
         )
         if (
             not 1 <= checkpoint["epoch"] <= cfg["epochs"]
@@ -89,7 +89,7 @@ def histories(bank, contract):
     result = {}
     for cell in contract["cells"]:
         name = cell["cell_name"]
-        m = load_json(bank / name / "metrics.json")
+        m = load_json(bank.unit(name) / "metrics.json")
         rows = m.get("epochs", [])
         if len(rows) != contract["configs"][name]["epochs"]:
             raise ValueError("incomplete training history")

@@ -10,7 +10,9 @@ from experiments.exp180.code.custom.checkpoints import (
     resolve_checkpoint,
 )
 from experiments.exp180.code.custom.participation import source_exp041_recipe as recipe
+from experiments.recordings import Recording
 from libraries.atomic import load_json
+from libraries.rerun_evidence import validate_draws
 
 
 def finite(value, label: str, *, minimum=0.0, maximum=None) -> float:
@@ -79,24 +81,16 @@ def _validate_common_training(*, common):
         raise ValueError(
             "training requires the retained MNIST train/validation/test split"
         )
-    draws = common["validation_encoder_draws"]
-    if (
-        not isinstance(draws, dict)
-        or type(draws.get("count")) is not int
-        or draws["count"] < 1
-        or len(draws.get("encoder_seeds", [])) != draws["count"]
-        or len(draws.get("input_rate_seeds", [])) != draws["count"]
-    ):
-        raise ValueError("missing validation encoder-draw contract")
+    validate_draws(common["validation_encoder_draws"])
 
 
-def training_contract(bank: Path) -> dict:
+def training_contract(bank: Recording) -> dict:
     common = None
     cells = []
     for tau in recipe.TAU_GABA_SWEEP:
         for seed in recipe.SEEDS:
             name = recipe.cell_name(tau, seed)
-            cfg = load_json(bank / name / "config.json")
+            cfg = load_json(bank.unit(name) / "config.json")
             if not _same(cfg.get("tau_gaba_ms"), tau):
                 raise ValueError(
                     f"{name}: config tau_gaba_ms does not match registered {tau}"
@@ -131,10 +125,10 @@ def training_contract(bank: Path) -> dict:
     }
 
 
-def checkpoints(bank: Path, contract: dict) -> list[dict]:
+def checkpoints(bank: Recording, contract: dict) -> list[dict]:
     rows = []
     for cell in contract["cells"]:
-        row = resolve_checkpoint(bank / cell["cell_name"], recipe.CHECKPOINT_ROLE)
+        row = resolve_checkpoint(bank.unit(cell["cell_name"]), recipe.CHECKPOINT_ROLE)
         if (
             row["epoch"] != contract["common"]["epochs"]
             or row["training_cell"] != cell["cell_name"]
@@ -204,7 +198,7 @@ def retained_contract(saved, current, bank):
     ):
         raise ValueError("training scientific projection differs")
     for cell in current["cells"]:
-        config = load_json(bank / cell["cell_name"] / "config.json")
+        config = load_json(bank.unit(cell["cell_name"]) / "config.json")
         if any(
             key not in config or not _same(config[key], value)
             for key, value in common.items()

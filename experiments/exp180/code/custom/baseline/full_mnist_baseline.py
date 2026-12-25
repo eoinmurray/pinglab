@@ -7,6 +7,7 @@ from experiments.exp180.code.custom.baseline.source_exp044_custom_evidence impor
     snapshot,
 )
 from experiments.exp180.code.custom.checkpoints import (
+    diagnostic_provenance,
     public_provenance,
     resolve_checkpoint,
 )
@@ -69,11 +70,7 @@ def canonical_evidence(bank):
             checkpoints.append(checkpoint)
             histories.append(acc)
             if seed == 42:
-                diagnostic = (
-                    bank.details.get("bank_reuse", {})
-                    .get("diagnostic_provenance", {})
-                    .get(name, {})
-                )
+                diagnostic = diagnostic_provenance(bank, name)
                 if diagnostic.get("checkpoint") != checkpoint:
                     raise ValueError(f"{name}: diagnostic checkpoint differs")
                 recorded_cfg = diagnostic.get("execution_records", {}).get(

@@ -11,6 +11,7 @@ from time import perf_counter
 
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 from snnlab.lang import duration_steps
 from snnlab.sim import GraphExecutor, encode_images_poisson, load_dataset, plan_graph
 
@@ -73,7 +74,8 @@ def inference(model, train, cfg, data, job, checkpoint, destination, device):
                 generator=generator,
             )
             stream.update(drive.cpu().numpy().tobytes())
-            result = model(
+            result = precision.forward(
+                model,
                 {"drive": drive},
                 diagnostics=False,
                 recording=recipe.recording(),
@@ -139,6 +141,18 @@ def inference(model, train, cfg, data, job, checkpoint, destination, device):
     return indices, stream.hexdigest()
 
 
+def inference_job(cfg, checkpoint):
+    """Select the registered model even when its directory is just a seed."""
+    name = checkpoint["training_cell"]
+    jobs = [
+        j for j in recipe.jobs(cfg)
+        if j["cell_name"] == name and j["kind"] == "infer"
+    ]
+    if len(jobs) != 1:
+        raise ValueError(f"Expected one TR-05 inference job for {name}")
+    return jobs[0]
+
+
 def evaluate_cell(train_dir, train, checkpoint, cfg, data, export, device):
     """Bind source/target tensors directly; reset the graph on every call."""
     path = train_dir / checkpoint["filename"]
@@ -149,6 +163,7 @@ def evaluate_cell(train_dir, train, checkpoint, cfg, data, export, device):
     bundle = recipe.author_network(cfg, train)
     model = GraphExecutor(
         plan_graph(bundle.graph),
+        precision=precision.POLICY,
         seed=train["seed"],
         surrogate_slope=train["surrogate_slope"],
     )
@@ -167,49 +182,41 @@ def evaluate_cell(train_dir, train, checkpoint, cfg, data, export, device):
             parameters[name].copy_(value)
     model.to(device).eval()
     pixels, labels, _ = data
-    trials = []
-    for job in (
-        j
-        for j in recipe.jobs(cfg)
-        if j["cell_name"] == train_dir.name and j["kind"] == "infer"
+    job = inference_job(cfg, checkpoint)
+    destination = export / job["path"]
+    destination.mkdir(parents=True, exist_ok=False)
+    started = perf_counter()
+    with model_execution(
+        model,
+        bundle,
+        destination / "inference",
+        kind="infer",
+        seed=train["seed"],
+        settings={"recipe": cfg, "job": job},
     ):
-        destination = export / job["path"]
-        destination.mkdir(parents=True, exist_ok=False)
-        started = perf_counter()
-        encoded_digest = None
-        with model_execution(
-            model,
-            bundle,
-            destination / "inference",
-            kind="infer",
-            seed=train["seed"],
-            settings={"recipe": cfg, "job": job},
-        ):
-            indices, encoded_digest = inference(
-                model, train, cfg, data, job, checkpoint, destination, device
-            )
-        evidence.recordings(destination, train, job)
-        trials.append(
-            {
-                "job": job,
-                "checkpoint": checkpoint,
-                "graph_digest": bundle.manifest["graph_digest"],
-                "input_sha256": array_digest(pixels[indices], labels[indices], indices),
-                "encoded_spikes_sha256": encoded_digest,
-                "duration_seconds": perf_counter() - started,
-            }
+        indices, encoded_digest = inference(
+            model, train, cfg, data, job, checkpoint, destination, device
         )
-        print(f"[{job['kind']}] {job['cell_name']}", flush=True)
+    evidence.recordings(destination, train, job)
+    trial = {
+        "job": job,
+        "checkpoint": checkpoint,
+        "graph_digest": bundle.manifest["graph_digest"],
+        "input_sha256": array_digest(pixels[indices], labels[indices], indices),
+        "encoded_spikes_sha256": encoded_digest,
+        "duration_seconds": perf_counter() - started,
+    }
+    print(f"[{job['kind']}] {job['cell_name']}", flush=True)
     if file_sha256(path) != checkpoint["sha256"]:
         raise ValueError("checkpoint content changed during inference")
-    return trials
+    return trial
 
 
 def compute(identity, *, run_id=None):
     bank = inputs.source(REPO, identity, "compute", experiment="exp022")
     cfg = recipe.configuration(smoke=os.environ.get("PINGLAB_SMOKE") == "1")
-    contract = evidence.training_contract(bank.export)
-    evidence.histories(bank.export, contract)
+    contract = evidence.training_contract(bank)
+    evidence.histories(bank, contract)
     data = evaluation(cfg)
     device = torch.device(
         os.environ.get("PINGLAB_DEVICE")
@@ -261,7 +268,7 @@ def compute(identity, *, run_id=None):
                 contract["cells"], contract["checkpoints"], strict=True
             ):
                 name = cell["cell_name"]
-                run.details["execution"]["trials"].extend(
+                run.details["execution"]["trials"].append(
                     evaluate_cell(
                         bank.unit(name),
                         contract["configs"][name],

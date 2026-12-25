@@ -40,7 +40,7 @@ def compute_evidence(repo, run):
     cfg = configuration(run)
     pin = run.details["inputs"]["bank"]
     bank = source(repo, pin["run_id"], "compute", experiment="exp022", reference=pin)
-    contract = evidence.training_contract(bank.export)
+    contract = evidence.training_contract(bank)
     expected = {
         "schema": "exp038.compute/v1",
         "recipe": cfg,

@@ -41,8 +41,8 @@ def analyse(identity: str, *, run_id: str | None = None) -> str:
         REPO, ref["run_id"], "compute", experiment="exp022", reference=ref
     )
     retained = load_json(compute.export / "evidence.json")
-    contract = evidence.training_contract(bank.export, cfg)
-    checkpoints = evidence.checkpoints(bank.export, contract)
+    contract = evidence.training_contract(bank, cfg)
+    checkpoints = evidence.checkpoints(bank, contract)
     if (
         retained.get("schema") not in {"exp044.compute/v1", "exp044.compute/v2"}
         or retained.get("config") != cfg

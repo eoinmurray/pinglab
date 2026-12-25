@@ -9,23 +9,23 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(REPO), str(REPO / "libraries")]
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import argparse
 import hashlib
 import json
 import os
 import platform
-import random
 import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from time import perf_counter
 from types import SimpleNamespace
@@ -33,34 +33,23 @@ from typing import Any
 
 import numpy as np
 import torch
-import torch.nn.functional as F
-from snnlab.analysis import (
-    active_fraction,
-    firing_rate,
-    population_spike_count_cv,
-    rhythmicity_metrics,
-)
+from snnlab import sim
 from snnlab.lang import duration_steps
-from snnlab.sim import (
-    GraphExecutor,
-    RecordingSpec,
-    SignalRecording,
-    encode_images_poisson,
-    load_dataset,
-    plan_graph,
-    resolve_device,
-)
-from torch.utils.data import DataLoader, TensorDataset
+from snnlab.sim import encode_images_poisson, load_dataset, resolve_device
 
 from experiments.exp022.code import recipe
 from experiments.exp022.code.custom import bank as bank_io
+from experiments.exp022.code.custom import network_artifacts, observations, portable
 from experiments.exp022.code.custom.checkpoints import (
+    public_provenance,
     checkpoint_tensors,
     resolve_checkpoint,
 )
 from experiments.exp022.code.custom.network_artifacts import (
-    model_execution,
+    parameter_file,
     record_snapshot_policy,
+    save_bundle,
+    save_selected_snapshot,
 )
 from experiments.recordings import (
     Recording,
@@ -70,10 +59,24 @@ from experiments.recordings import (
     read_recording,
     trial_summary,
 )
-from libraries.atomic import operation_lock, replacement, write_json_atomic
+from libraries import portable_snapshots
+from libraries import scientific_precision as precision
+from libraries.atomic import load_json, operation_lock, replacement, write_json_atomic
+from libraries.rerun_evidence import (
+    require_student_results,
+    selected_checkpoint,
+    training_digest,
+    training_paths,
+    tree_digest,
+    tr02_name,
+    verify_backup,
+    verify_training_stage,
+)
+
+REPO = Path(__file__).resolve().parents[3]
 
 SCHEMA = "pinglab.exp022.bank"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 REQUIRED_CELL_FILES = (
     "config.json",
     "metrics.json",
@@ -224,6 +227,9 @@ def create_manifest(
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
         "bank_id": bank_id,
+        "campaign_id": bank_id,
+        "compute_run_id": f"exp022-{uuid.uuid4().hex}-compute",
+        "students": recipe.ARTIFICIAL_CELLS if selection_tier == "all" else [],
         "created_at_utc": utc_now(),
         "repository": {"commit": commit, "dirty": dirty},
         "environment": {
@@ -450,7 +456,7 @@ def validate_cell(
 
 
 def preserve_partial(directory: Path) -> Path | None:
-    if not directory.exists() or not any(directory.iterdir()):
+    if not directory.exists():
         return None
     failed_root = directory.parents[1] / "failed" / directory.name
     destination = failed_root / utc_now().replace(":", "-")
@@ -474,12 +480,19 @@ def run_record_base(manifest: dict[str, Any], cell: dict[str, Any]) -> dict[str,
         "cell_name": cell["name"],
         "training_run_id": cell["training_run_id"],
         "resource_tier": cell["resource_tier"],
-        "command": manifest.get("_runtime_commands", {}).get(
+        "command": [
+            python_executable(),
+            str(REPO / "experiments/exp022/code/compute.py"),
+            "--bank-train-student"
+            if cell["resource_tier"] == "student"
+            else "--bank-train-cell",
             cell["name"],
-            cell.get("command"),
-        ),
+            "--bank",
+            str(Path(manifest["bank_root"]) / "bank.json"),
+        ],
         "hostname": socket.gethostname(),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "slurm_array_job_id": os.environ.get("SLURM_ARRAY_JOB_ID"),
         "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
         "pid": os.getpid(),
         "gpu": {"cuda_visible_devices": gpu} if gpu is not None else {},
@@ -553,6 +566,10 @@ def acquire_attempt(
             descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError as exc:
             prior = _json(record_file) if record_file.exists() else {}
+            if prior.get("slurm_job_id"):
+                raise RuntimeError(
+                    f"unresolved Slurm attempt lock for {cell['name']}"
+                ) from exc
             active = attempt_is_active(prior)
             if active is True:
                 raise RuntimeError(
@@ -626,8 +643,8 @@ def summarize_status(
     manifest: dict[str, Any], *, load_checkpoint: bool = True
 ) -> dict[str, Any]:
     rows = []
-    for cell in manifest["cells"]:
-        result = validate_cell(cell, load_checkpoint=load_checkpoint)
+    for cell in [*manifest["cells"], *student_rows(manifest)]:
+        result = result_status(manifest, cell, full=load_checkpoint)
         record_paths = (
             status_path(manifest, cell["name"]),
             Path(cell["output_directory"]) / "attempt.json",
@@ -643,8 +660,12 @@ def summarize_status(
             try:
                 attempt = _json(record_path)
                 if attempt.get("state") == "running":
-                    activity = attempt_is_active(attempt)
-                    if activity is True:
+                    activity = (
+                        None
+                        if attempt.get("slurm_job_id")
+                        else attempt_is_active(attempt)
+                    )
+                    if activity is not False:
                         result["state"] = "running"
                         active = True
                     else:
@@ -749,6 +770,7 @@ def _bank_parser() -> argparse.ArgumentParser:
     action.add_argument("--bank-status", type=Path, metavar="MANIFEST")
     action.add_argument("--bank-list", type=Path, metavar="MANIFEST")
     action.add_argument("--bank-train-cell", metavar="NAME")
+    action.add_argument("--bank-train-student", metavar="NAME")
     action.add_argument("--bank-validate", type=Path, metavar="MANIFEST")
     action.add_argument("--bank-finalize", type=Path, metavar="MANIFEST")
     parser.add_argument("--bank", type=Path, metavar="MANIFEST")
@@ -854,6 +876,13 @@ def _checked_bank_manifest(path: Path) -> dict:
     if manifest["environment"].get("native_identity") != native_identity:
         raise SystemExit("training data, execution request or runtime source changed")
     tier = manifest.get("selection", {}).get("tier")
+    if (
+        manifest.get("campaign_id") != manifest["bank_id"]
+        or not manifest.get("compute_run_id")
+        or manifest.get("students")
+        != (recipe.ARTIFICIAL_CELLS if tier == "all" else [])
+    ):
+        raise SystemExit("missing campaign identity or changed TR-02 student registry")
     try:
         if tier == "exp110-coba-damping-replacement":
             from experiments.exp022.code.custom.reuse_contract import replacement_cells
@@ -924,109 +953,279 @@ def _gpu_metadata() -> dict:
     }
 
 
+def student_rows(manifest):
+    root = Path(manifest["bank_root"]) / "students"
+    return [
+        dict(
+            student,
+            output_directory=str(root / student["name"]),
+            resource_tier="student",
+        )
+        for student in manifest.get("students", ())
+    ]
+
+
+def _student_parents(row):
+    return {
+        kind: tr02_name(kind, row["rate_target_hz"], row["seed"])
+        for kind in ("coba", "ping")
+    }
+
+
+def _check_student(directory, row, parent_root, run_id, *, full):
+    """Match the same inputs that exp180 will check after portable export."""
+    data = load_json(directory / "student.json")
+    cfg, details = data["configuration"], data["details"]
+    require_student_results(
+        directory, details["execution"], cfg, row["rate_target_hz"], row["seed"]
+    )
+    if cfg["source_run"] != run_id or cfg["checkpoint_role"] != "final_epoch":
+        raise ValueError(f"Different source run or epoch role for {row['name']}")
+    for kind, name in _student_parents(row).items():
+        parent = parent_root / name
+        pin = cfg["source_checkpoints"][kind]
+        if full:
+            expected = public_provenance(resolve_checkpoint(parent, "final_epoch"))
+        else:
+            metrics = load_json(parent / "metrics.json")
+            expected = dict(
+                metrics["checkpoints"]["final_epoch"],
+                role="final_epoch",
+                training_cell=metrics["training_cell_name"],
+            )
+        if (
+            pin["epoch"] != 50
+            or pin["training_cell"] != name
+            or pin != expected
+            or cfg["source_configurations"][kind] != load_json(parent / "config.json")
+        ):
+            raise ValueError(f"Changed {kind} parent of {row['name']}")
+    if full:
+        portable.validate_audit(directory, cfg)
+    return cfg, details
+
+
+def _validate_output(manifest, row, directory, *, full):
+    if row["resource_tier"] == "student":
+        _check_student(
+            directory,
+            row,
+            Path(manifest["bank_root"]) / "cells",
+            manifest["compute_run_id"],
+            full=full,
+        )
+        return
+    result = validate_cell(
+        dict(row, output_directory=str(directory)), load_checkpoint=full
+    )
+    if not result["valid"]:
+        raise ValueError(", ".join(result["reasons"]))
+    cfg = load_json(directory / "config.json")
+    if (
+        cfg["bank_manifest_sha256"] != manifest["manifest_sha256"]
+        or cfg["bank_id"] != manifest["bank_id"]
+        or cfg["executor"] != "snnlab.sim.train"
+        or cfg["precision"] != precision.POLICY
+        or cfg["validation_encoder_draws"] != recipe.validation_protocol()
+    ):
+        raise ValueError("Different execution protocol or bank identity")
+    precision.require_cuda_report(load_json(directory / "metrics.json")["precision"])
+    for stage in ("training", "best-validation"):
+        bundle = load_json(directory / stage / "network.bundle/manifest.json")
+        snapshot = directory / stage / "end"
+        if (
+            bundle["graph_digest"] != cfg["graph_digest"]
+            or load_json(snapshot / "snapshot.json")["graph_digest"]
+            != cfg["graph_digest"]
+        ):
+            raise ValueError(f"Different {stage} graph")
+        if full:
+            sim.NetworkSnapshot.read(snapshot, parameters=True)
+
+
+def _file_signature(directory):
+    """Metadata-only change detection for login-node recovery previews."""
+    entries = []
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"Unexpected symlink in training results: {path}")
+        if path.is_file() and path != directory / "attempt.json":
+            stat = path.stat()
+            entries.append(
+                (str(path.relative_to(directory)), stat.st_size, stat.st_mtime_ns)
+            )
+    return manifest_hash(entries)
+
+
+def _check_result(manifest, row, directory, *, full):
+    attempt = load_json(directory / "attempt.json")
+    if (
+        directory.is_symlink()
+        or not attempt.get("attempt_id")
+        or attempt.get("state") != "complete"
+        or attempt.get("exit_code") != 0
+        or attempt.get("cell_name") != row["name"]
+        or attempt.get("bank_manifest_sha256") != manifest["manifest_sha256"]
+        or attempt.get("compute_run_id") != manifest["compute_run_id"]
+        or not attempt.get("payload_sha256")
+    ):
+        raise ValueError("Missing or mismatched completion record")
+    if full:
+        if (
+            tree_digest(directory, exclude=("attempt.json",))
+            != attempt["payload_sha256"]
+        ):
+            raise ValueError("Changed task payload")
+        _validate_output(manifest, row, directory, full=True)
+    return attempt
+
+
+def completed_result(manifest, row, *, full=True):
+    """Only reuse a published, authenticated attempt with no outstanding writer."""
+    name = row["name"]
+    if lock_path(manifest, name).exists():
+        raise ValueError(f"Unresolved attempt lock for {name}")
+    attempt = _check_result(manifest, row, Path(row["output_directory"]), full=full)
+    if attempt["file_signature"] != _file_signature(Path(row["output_directory"])):
+        raise ValueError(f"Task metadata changed for {name}")
+    if attempt != load_json(status_path(manifest, name)):
+        raise ValueError(f"Incomplete attempt status for {name}")
+    return attempt
+
+
+_RESULT_ERRORS = (
+    KeyError,
+    TypeError,
+    ValueError,
+    OSError,
+    RuntimeError,
+    AssertionError,
+)
+
+
+def result_status(manifest, row, *, full=False):
+    """Use metadata for scheduling decisions. Workers always verify all bytes."""
+    directory = Path(row["output_directory"])
+    if not directory.exists():
+        return dict(valid=False, state="missing", reasons=["missing result"])
+    try:
+        completed_result(manifest, row, full=full)
+        if not full and row["resource_tier"] == "student":
+            _check_student(
+                directory,
+                row,
+                Path(manifest["bank_root"]) / "cells",
+                manifest["compute_run_id"],
+                full=False,
+            )
+    except _RESULT_ERRORS as exc:
+        return dict(valid=False, state="invalid", reasons=[str(exc)])
+    return dict(valid=True, state="complete", reasons=[])
+
+
+def _run_attempt(manifest, row, directory):
+    name = row["name"]
+    if row["resource_tier"] == "student":
+        parents = Path(manifest["bank_root"]) / "cells"
+        bank = Recording(parents, {"id": manifest["compute_run_id"]}, {})
+        with tempfile.TemporaryDirectory(dir=directory.parent) as scratch:
+            cfg, details = _train_student(row, bank, directory, Path(scratch) / "work")
+        write_json_atomic(
+            directory / "student.json", dict(configuration=cfg, details=details)
+        )
+    else:
+        params = row["parameters"]
+        train_cell(
+            _cell_by_name(name), directory, params["max_samples"], params["epochs"]
+        )
+        _stamp_bank_identity(directory, manifest, row)
+    _validate_output(manifest, row, directory, full=True)
+
+
 def _train_bank_cell(
-    manifest_path: Path, name: str, *, recover_stale: bool = False
+    manifest_path: Path,
+    name: str,
+    *,
+    recover_stale: bool = False,
+    student: bool = False,
 ) -> int:
     manifest = _checked_bank_manifest(manifest_path)
-    row = manifest_cell(manifest, name)
+    if student:
+        rows = {r["name"]: r for r in student_rows(manifest)}
+        row = rows[name]
+        for parent in _student_parents(row).values():
+            completed_result(manifest, manifest_cell(manifest, parent))
+    else:
+        row = manifest_cell(manifest, name)
     directory = Path(row["output_directory"])
     _writable_compute_root(directory)
-    existing = validate_cell(row)
-    if existing["valid"]:
+    if result_status(manifest, row, full=True)["valid"]:
         print(f"[skip-valid] {name} is complete and will not be touched")
         return 0
-    record, attempt_lock = acquire_attempt(
-        manifest,
-        row,
-        recover_stale=recover_stale,
-    )
-    cell_status_path = status_path(manifest, name)
-    exit_code = 1
-    attempt_started = time.monotonic()
+    record, lock = acquire_attempt(manifest, row, recover_stale=recover_stale)
+    status = status_path(manifest, name)
+    started = time.monotonic()
+    work = Path(manifest["bank_root"]) / "attempts" / name
+    staged = work / record["attempt_id"] / name
     try:
-        existing = validate_cell(row)
-        if existing["valid"]:
-            record.update(
-                {
-                    "ended_at_utc": utc_now(),
-                    "exit_code": 0,
-                    "elapsed_seconds": round(time.monotonic() - attempt_started, 3),
-                    "state": "complete",
-                    "validation": existing,
-                    "note": "became valid before training ownership was acquired",
-                }
-            )
-            atomic_json(cell_status_path, record)
-            print(f"[skip-valid] {name} became complete and will not be touched")
-            return 0
-        preserved = preserve_partial(directory)
-        if preserved:
-            print(f"[preserve-partial] {directory} -> {preserved}")
-        record["gpu"] = _gpu_metadata()
-        atomic_json(cell_status_path, record)
+        # A previous job may have died between writing the verified marker,
+        # renaming the directory and acknowledging it in status/.
         directory.parent.mkdir(parents=True, exist_ok=True)
-
-        spec = _cell_by_name(name)
-        train_cell(
-            spec,
-            directory,
-            row["parameters"]["max_samples"],
-            row["parameters"]["epochs"],
-        )
-        exit_code = 0
-        if exit_code == 0:
-            spec = _cell_by_name(name)
-            assert spec is not None
-            old_root = bank_io.TRAINING_ROOT
+        for candidate in (directory, *sorted(work.glob(f"*/{name}"))):
+            if not (candidate / "attempt.json").is_file():
+                continue
             try:
-                bank_io.TRAINING_ROOT = Path(manifest["bank_root"]) / "cells"
-                _stamp_training_run_identity(spec)
-            finally:
-                bank_io.TRAINING_ROOT = old_root
-            _stamp_bank_identity(directory, manifest, row)
-        validation = validate_cell(row)
-        try:
-            metrics_payload = bank_io.load_metrics(directory)
-        except (OSError, ValueError, json.JSONDecodeError):
-            metrics_payload = {}
+                prior = _check_result(manifest, row, candidate, full=True)
+            except _RESULT_ERRORS:
+                continue
+            if candidate != directory:
+                preserve_partial(directory)
+                candidate.rename(directory)
+            prior["file_signature"] = _file_signature(directory)
+            write_json_atomic(directory / "attempt.json", prior)
+            write_json_atomic(status, prior)
+            print(f"[recovered] {name} from {prior['attempt_id']}")
+            return 0
+
+        staged.parent.mkdir(parents=True)
+        record["compute_run_id"] = manifest["compute_run_id"]
+        record["gpu"] = _gpu_metadata()
+        write_json_atomic(status, record)
+        _run_attempt(manifest, row, staged)
         record.update(
-            {
-                "ended_at_utc": utc_now(),
-                "exit_code": exit_code,
-                "elapsed_seconds": round(time.monotonic() - attempt_started, 3),
-                "state": "complete"
-                if exit_code == 0 and validation["valid"]
-                else "failed",
-                "validation": validation,
-                "gpu_after": _gpu_metadata(),
-                "training_performance": metrics_payload.get("perf"),
-                "output_bytes": sum(
-                    path.stat().st_size
-                    for path in directory.rglob("*")
-                    if path.is_file()
-                ),
-            }
+            state="complete",
+            exit_code=0,
+            ended_at_utc=utc_now(),
+            elapsed_seconds=round(time.monotonic() - started, 3),
+            gpu_after=_gpu_metadata(),
+            peak_gpu_bytes=torch.cuda.max_memory_allocated()
+            if torch.cuda.is_initialized()
+            else None,
+            file_signature=_file_signature(staged),
+            payload_sha256=tree_digest(staged),
+            output_bytes=sum(
+                f.stat().st_size for f in staged.rglob("*") if f.is_file()
+            ),
         )
-        directory.mkdir(parents=True, exist_ok=True)
-        atomic_json(directory / "attempt.json", record)
-        atomic_json(cell_status_path, record)
-        return 0 if record["state"] == "complete" else 1
+        write_json_atomic(staged / "attempt.json", record)
+        preserve_partial(directory)
+        staged.rename(directory)
+        write_json_atomic(status, record)
+        return 0
     except BaseException as exc:
         record.update(
-            {
-                "ended_at_utc": utc_now(),
-                "exit_code": exit_code,
-                "elapsed_seconds": round(time.monotonic() - attempt_started, 3),
-                "state": "failed",
-                "error": f"{type(exc).__name__}: {exc}",
-            }
+            state="failed",
+            exit_code=1,
+            ended_at_utc=utc_now(),
+            elapsed_seconds=round(time.monotonic() - started, 3),
+            error=f"{type(exc).__name__}: {exc}",
         )
-        directory.mkdir(parents=True, exist_ok=True)
-        atomic_json(directory / "attempt.json", record)
-        atomic_json(cell_status_path, record)
+        write_json_atomic(status, record)
+        if not (staged / "attempt.json").exists():
+            write_json_atomic(staged.parent / "failure.json", record)
         raise
     finally:
-        release_attempt(attempt_lock, record["attempt_id"])
+        release_attempt(lock, record["attempt_id"])
 
 
 def _handle_bank_cli(argv: list[str]) -> bool:
@@ -1035,6 +1234,7 @@ def _handle_bank_cli(argv: list[str]) -> bool:
         "--bank-status",
         "--bank-list",
         "--bank-train-cell",
+        "--bank-train-student",
         "--bank-validate",
         "--bank-finalize",
     }
@@ -1065,7 +1265,6 @@ def _handle_bank_cli(argv: list[str]) -> bool:
             plumbing=False,
             selection_tier="all",
         )
-        manifest["campaign_id"] = reserved
         root.mkdir(parents=True)
         for child in ("cells", "logs", "status", "submissions"):
             (root / child).mkdir()
@@ -1082,6 +1281,14 @@ def _handle_bank_cli(argv: list[str]) -> bool:
     if manifest_path is None:
         raise SystemExit("--bank MANIFEST is required")
     manifest = _checked_bank_manifest(manifest_path)
+    if args.recover_stale:
+        raise SystemExit(
+            "use the explicit Slurm recover command for stale bank attempts"
+        )
+    if args.bank_train_student:
+        raise SystemExit(
+            _train_bank_cell(manifest_path, args.bank_train_student, student=True)
+        )
     if args.bank_train_cell:
         raise SystemExit(
             _train_bank_cell(
@@ -1093,16 +1300,15 @@ def _handle_bank_cli(argv: list[str]) -> bool:
     if args.bank_validate:
         print(f"valid bank {manifest['bank_id']} {manifest['manifest_sha256']}")
         return True
-    # Login-node listing/status remains metadata-only. Finalization, which must
-    # run in an allocation, additionally hashes and loads every checkpoint.
-    status = summarize_status(manifest, load_checkpoint=bool(args.bank_finalize))
     if args.bank_finalize:
-        _finalize_bank(manifest_path, manifest, status)
+        print(finalize_parallel(manifest_path, manifest))
         return True
+    # Full validation belongs inside a Slurm allocation.
+    status = summarize_status(manifest, load_checkpoint=False)
     if args.bank_list:
         cells = [
             cell
-            for cell in manifest["cells"]
+            for cell in [*manifest["cells"], *student_rows(manifest)]
             if args.tier == "all" or cell["resource_tier"] == args.tier
         ]
         if args.retry_only:
@@ -1114,6 +1320,9 @@ def _handle_bank_cli(argv: list[str]) -> bool:
     return True
 
 
+_candidate_cells = ContextVar("exp022_candidate_cells", default=None)
+
+
 def _writable_compute_root(directory: Path) -> None:
     resolved = directory.resolve()
     runs = (REPO / "experiments").resolve()
@@ -1121,17 +1330,37 @@ def _writable_compute_root(directory: Path) -> None:
         runs in resolved.parents and len(resolved.relative_to(runs).parts) < 3
     ):
         raise ValueError("compute output must be a dedicated working directory")
+    active = _candidate_cells.get()
+    if active is not None and not resolved.is_relative_to(active):
+        raise ValueError("compute output escaped the active candidate")
     if runs in resolved.parents:
         parts = resolved.relative_to(runs).parts
         if parts[1] != "data":
             raise ValueError("compute output cannot modify experiment source")
-        identity = parts[2]
-        if not (
-            parts[0] == recipe.SLUG
-            and identity.startswith(".stage-")
-            and parts[3:6] == ("candidate", "compute", "export")
-        ):
+        if active is None:
             raise ValueError("compute cannot modify a completed stage")
+
+
+def check_probe_pair(output):
+    """The live bank must supply the actual shared digit-zero drive to exp180."""
+    pair = []
+    for kind in ("coba", "ping"):
+        root = output / f"{kind}__canonical__seed42"
+        cfg = load_json(root / "config.json")
+        with np.load(root / "recording.npz", allow_pickle=False) as raw:
+            spikes = raw["input_spikes"]
+            if (
+                spikes.shape != (2000, 784)
+                or not np.isin(spikes, (0, 1)).all()
+                or int(raw["label"]) != 0
+                or int(raw["image_index"]) != cfg["image_index"]
+                or cfg["input_rate_hz"] != 25
+                or cfg["sample"] != 0
+            ):
+                raise ValueError("Invalid canonical digit-zero recording")
+            pair.append((cfg["image_index"], spikes))
+    if pair[0][0] != pair[1][0] or not np.array_equal(pair[0][1], pair[1][1]):
+        raise ValueError("Different COBA and PING probe inputs")
 
 
 def generate_snapshots(bank: Path, output: Path) -> None:
@@ -1161,12 +1390,9 @@ def generate_snapshots(bank: Path, output: Path) -> None:
         run_inference(
             train=trained,
             output=destination,
-            attachments=output.parent.parent
-            / ".scratch/diagnostic-requests"
-            / cell["name"],
+            attachments=output.parent / ".scratch/diagnostic-requests" / cell["name"],
             training=training,
             request=request,
-            author=recipe.author_network,
         )
         write_json_atomic(
             destination / "probe-command.json",
@@ -1177,6 +1403,8 @@ def generate_snapshots(bank: Path, output: Path) -> None:
                 },
             },
         )
+
+    check_probe_pair(output)
 
 
 def promote_cells(export: Path) -> None:
@@ -1269,82 +1497,193 @@ def copy_bank(bank: Path, destination: Path) -> list[dict]:
     return inventory
 
 
-def _finalize_bank(manifest_path: Path, manifest: dict, status: dict) -> str:
-    """Validate a complete parallel bank and atomically finish its compute run."""
-    if len(manifest["cells"]) != len(recipe.CANONICAL_CELLS):
-        raise SystemExit("bank finalization requires the complete 102-cell recipe")
-    incomplete = [row["name"] for row in status["cells"] if not row["valid"]]
-    if incomplete:
-        raise SystemExit(
-            f"bank finalization refused: {len(incomplete)} cells are invalid"
-        )
-    attempts = {}
-    for row in manifest["cells"]:
-        name = row["name"]
-        if lock_path(manifest, name).exists():
-            raise SystemExit(
-                f"bank finalization refused: {name} still has an attempt lock"
-            )
-        record_path = status_path(manifest, name)
-        if not record_path.is_file():
-            raise SystemExit(f"bank finalization refused: {name} has no attempt record")
-        attempt = json.loads(record_path.read_text())
+def finalize_parallel(manifest_path, manifest):
+    """Retry publication without ever running a trainer or replacing the same bank twice."""
+    live = REPO / "experiments" / recipe.SLUG / "data/live"
+    marker = Path(manifest["bank_root"]) / "published.json"
+    run_id = manifest["compute_run_id"]
+    with operation_lock(live.parent):
+        summary = live / "compute/run.json"
+        if not summary.exists() or load_json(summary).get("id") != run_id:
+            if marker.exists():
+                raise ValueError("This bank was already published and live has changed")
+            _finalize_bank(manifest_path, manifest)
+        bank = read_recording(live / "compute")
         if (
-            attempt.get("state") != "complete"
-            or attempt.get("exit_code") != 0
-            or attempt.get("cell_name") != name
-            or attempt.get("bank_manifest_sha256") != manifest["manifest_sha256"]
+            bank.run_id != run_id
+            or bank.details["execution"]["bank"]["manifest_sha256"]
+            != manifest["manifest_sha256"]
         ):
-            raise SystemExit(
-                f"bank finalization refused: invalid attempt record for {name}"
-            )
-        attempts[name] = attempt
-    reserved = manifest.get("campaign_id")
-    if not reserved:
-        raise ValueError("bank manifest has no campaign identifier")
-    bank = Path(manifest["bank_root"]) / "cells"
-    with bank_stage(
-        configuration=recipe.configuration(
-            plumbing=os.environ.get("PINGLAB_NB022_PLUMBING") == "1"
-        ),
-    ) as run:
-        inventory = copy_bank(bank, run.export / "cells")
+            raise ValueError("Published bank identity changed")
+        digest = verify_training_stage(bank)
+        if load_json(live / "fingerprints.json") != metadata_hashes(live):
+            raise ValueError("Published bank fingerprints changed")
+        write_json_atomic(
+            marker,
+            dict(
+                run_id=run_id,
+                payload_sha256=digest,
+                details_sha256=sha256_file(bank.directory / "details.json"),
+            ),
+        )
+    return run_id
+
+
+def _finalize_bank(manifest_path, manifest):
+    if (
+        len(manifest["cells"]) != len(recipe.CANONICAL_CELLS)
+        or manifest["students"] != recipe.ARTIFICIAL_CELLS
+    ):
+        raise ValueError("bank finalization requires all 102 cells and 18 students")
+    students = student_rows(manifest)
+    tasks = [*manifest["cells"], *students]
+    attempts = {row["name"]: completed_result(manifest, row) for row in tasks}
+    source = Path(manifest["bank_root"]) / "cells"
+    verify_backup(REPO, recipe.SLUG)
+    with bank_stage(recipe.configuration(), identity=manifest["compute_run_id"]) as run:
+        inventory = copy_bank(source, run.export / "cells")
         shutil.copy2(manifest_path, run.scratch / "bank.json")
         run.details["execution"]["bank"] = {
             "manifest_sha256": manifest["manifest_sha256"],
             "trained_cells": len(manifest["cells"]),
+            "trained_students": len(students),
             "scientific_files": len(inventory),
             "attempts": attempts,
         }
+        for row in manifest["cells"]:
+            name = row["name"]
+            if (
+                tree_digest(run.export / "cells" / name)
+                != attempts[name]["payload_sha256"]
+            ):
+                raise ValueError(f"Changed base model during copy: {name}")
         generate_snapshots(run.export / "cells", run.export / "snapshots")
         promote_cells(run.export)
         record_snapshot_policy(run)
-        final = summarize_status(_checked_bank_manifest(manifest_path))
-        if any(not row["valid"] for row in final["cells"]):
-            raise ValueError("bank changed during compute finalization")
+        run.details.update(students={}, student_executions={})
+        for row in students:
+            name = row["name"]
+            dest = run.export / "students" / name
+            shutil.copytree(
+                row["output_directory"],
+                dest,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("attempt.json"),
+            )
+            if tree_digest(dest) != attempts[name]["payload_sha256"]:
+                raise ValueError(f"Changed student during copy: {name}")
+            cfg, details = _check_student(dest, row, run.export, run.run_id, full=True)
+            run.details["students"][name] = cfg
+            run.details["student_executions"][name] = details
+            (dest / "student.json").unlink()
+        for row in tasks:
+            if completed_result(manifest, row, full=False) != attempts[row["name"]]:
+                raise ValueError(f"Task changed during collection: {row['name']}")
         (run.directory / "README.md").write_text(
             "# Exp022 compute — parallel model bank\n\n"
-            f"Completed `{reserved}` from the validated exp022 bank manifest "
-            f"`{manifest['manifest_sha256']}`. Cells were independently trained "
-            "and validated before atomic finalization; diagnostic probes were then "
-            "generated for the complete bank.\n"
+            f"Completed `{manifest['campaign_id']}` from bank manifest "
+            f"`{manifest['manifest_sha256']}`. The collector verified all base models "
+            "and TR-02 students before publication.\n"
         )
-    return run.run_id
+
+
+def require_base_results(root):
+    split_by_size = {}
+    for cell in recipe.CANONICAL_CELLS:
+        directory = root / cell["name"]
+        cfg = load_json(directory / "config.json")
+        if (
+            cfg.get("executor") != "snnlab.sim.train"
+            or cfg.get("validation_encoder_draws") != recipe.validation_protocol()
+        ):
+            raise ValueError(f"Different training protocol in {directory}")
+        split = cfg["dataset_split"]
+        if split != split_by_size.setdefault(cfg["max_samples"], split):
+            raise ValueError(f"Different MNIST sample order in {directory}")
+        for role in ("best_validation", "final_epoch"):
+            checkpoint = resolve_checkpoint(directory, role)
+            if checkpoint["training_cell"] != cell["name"] or (
+                role == "final_epoch" and checkpoint["epoch"] != 50
+            ):
+                raise ValueError(f"Unexpected checkpoint in {directory}")
+        precision.require_cuda_report(
+            load_json(directory / "metrics.json")["precision"]
+        )
+        if cell["seed"] == 42:
+            probe = root / "snapshots" / cell["name"]
+            for filename in ("recording.npz", "probe-command.json", "config.json"):
+                if not (probe / filename).is_file():
+                    raise ValueError(f"Incomplete probe for {cell['name']}")
+            precision.require_cuda_report(
+                load_json(probe / "metrics.json")["precision"]
+            )
+
+
+def _train_student(student, bank, directory, scratch):
+    """Run the same two-parent adaptation in serial and Slurm execution."""
+    from experiments.exp022.code.custom import artificial_compute
+
+    target, seed = student["rate_target_hz"], student["seed"]
+    pins = {}
+    for kind in ("coba", "ping"):
+        name = tr02_name(kind, target, seed)
+        pins[name] = {
+            "checkpoint": public_provenance(
+                resolve_checkpoint(bank.unit(name), "final_epoch")
+            )
+        }
+    directory.mkdir(parents=True)
+    scratch.mkdir(parents=True)
+    task = SimpleNamespace(export=directory, scratch=scratch, details={"execution": {}})
+    cfg = artificial_compute.train_student(
+        task, bank, pins, rate_target_hz=target, seed=seed
+    )
+    require_student_results(directory, task.details["execution"], cfg, target, seed)
+    return cfg, task.details
+
+
+def train_tr02_students(run, parent_root):
+    """Finish TR-02 in the sequential workflow."""
+    bank = Recording(parent_root, {"id": run.run_id}, run.details)
+    run.details["students"] = {}
+    run.details["student_executions"] = {}
+    students = run.details["execution"]["configuration"]["students"]
+    if students != recipe.ARTIFICIAL_CELLS:
+        raise ValueError("Expected all registered TR-02 students")
+    for student in students:
+        key = student["name"]
+        cfg, details = _train_student(
+            student, bank, run.export / "students" / key, run.scratch / key
+        )
+        run.details["students"][key] = cfg
+        run.details["student_executions"][key] = details
+
+
+def group_training_outputs(run):
+    """Move validated model and probe directories once, inside the candidate slot."""
+    paths = training_paths(run.details["execution"]["configuration"])
+    for unit, relative in paths.items():
+        source = run.export / unit
+        destination = run.export / relative
+        if not source.is_dir() or source.is_symlink() or destination.exists():
+            raise ValueError(f"Missing or duplicate training output: {unit}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(destination)
+    (run.export / "snapshots").rmdir()
+    (run.export / "students").rmdir()
+    run.details["unit_paths"] = paths
 
 
 @contextmanager
-def bank_stage(configuration):
-    """Publish the complete bank only after all six adaptations succeed."""
-    from experiments.exp022.code.custom import artificial_compute
-    from experiments.exp022.code.custom.checkpoints import public_provenance
-
+def bank_stage(configuration, *, identity=None):
+    """Publish the complete bank only after all adaptations succeed."""
     target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
     stage_inputs = {}
     with replacement(target_dir) as candidate:
         result_dir = candidate / "compute"
         result_dir.mkdir(exist_ok=True)
         trial_metadata = describe_trial(
-            recipe.SLUG, "compute", configuration, stage_inputs
+            recipe.SLUG, "compute", configuration, stage_inputs, identity=identity
         )
         run = SimpleNamespace(
             directory=result_dir,
@@ -1354,45 +1693,35 @@ def bank_stage(configuration):
             run_id=trial_metadata["run_id"],
         )
         run.scratch.mkdir()
-        yield run
-        pins = {}
-        for cell in recipe.CANONICAL_CELLS:
-            if cell["training_run_id"] == "TR-02" and cell["seed"] == 42:
-                directory = run.export / cell["name"]
-                pins[cell["name"]] = {
-                    "checkpoint": public_provenance(
-                        resolve_checkpoint(directory, "final_epoch")
-                    )
-                }
-        bank = Recording(run.directory, {"id": run.run_id}, run.details)
-        run.details["students"] = {}
-        run.details["student_executions"] = {}
-        for i, target in enumerate(recipe.ARTIFICIAL_RATE_TARGETS_HZ):
-            key = f"student{i}"
-            directory = run.export / "students" / key
-            directory.mkdir(parents=True)
-            scratch = run.scratch / key
-            scratch.mkdir()
-            task = SimpleNamespace(
-                export=directory, scratch=scratch, details={"execution": {}}
-            )
-            cfg = artificial_compute.train_student(
-                task, bank, pins, rate_target_hz=target
-            )
-            run.details["students"][key] = cfg
-            run.details["student_executions"][key] = task.details
+        token = _candidate_cells.set(result_dir.resolve() / "cells")
+        try:
+            yield run
+        finally:
+            _candidate_cells.reset(token)
+        require_base_results(run.export)
+        expected = {cell["name"] for cell in recipe.ARTIFICIAL_CELLS}
+        if any(
+            set(run.details.get(field, {})) != expected
+            for field in ("students", "student_executions")
+        ):
+            raise ValueError("Incomplete TR-02 fine-tuning")
         shutil.rmtree(run.scratch)
-        if not any(result_dir.iterdir()):
-            raise ValueError("No results produced")
+        group_training_outputs(run)
+        portable.compact_bank(run)
+        portable.inventory(result_dir, run.details)
         for input_record in stage_inputs.values():
             input_record.check_unchanged()
+        run.details["payload_sha256"] = training_digest(result_dir)
         write_json_atomic(result_dir / "details.json", run.details)
         write_json_atomic(result_dir / "run.json", trial_summary(run.details))
         write_json_atomic(candidate / "fingerprints.json", metadata_hashes(candidate))
+        if identity is not None:
+            verify_training_stage(read_recording(result_dir))
 
 
+@precision.highest()
 def probe_student():
-    """Add one TR-08 digit-zero diagnostic while retaining all existing training."""
+    """Add one TR-02 student digit-zero diagnostic while retaining all existing training."""
 
     from experiments.exp022.code.custom import artificial_compute as ac
 
@@ -1400,6 +1729,8 @@ def probe_student():
     with operation_lock(slot.parent):
         fingerprints = metadata_hashes(slot)
         source = read_recording(slot / "compute")
+        if "unit_paths" in source.details:
+            verify_training_stage(source)
         if "digit_zero_off" in source.details:
             print(source.details["digit_zero_off"])
             return
@@ -1408,23 +1739,22 @@ def probe_student():
             for k, c in source.details["students"].items()
             if c["rate_target_hz"] is None and c["seed"] == 42
         ]
-        cfg = dict(source.details["students"][key], device="cpu", compile_mode=None)
-        directory = source.export / "students" / key
-        dataset = directory / "dataset.npz"
-        start = cfg["train_images"]
-        with np.load(dataset) as data:
-            index = start + int(
-                np.flatnonzero(
-                    data["labels"][start : start + cfg["validation_images"]] == 0
-                )[0]
-            )
-            sample = int(data["ids"][index])
-        selected = ac.sim.load_training_checkpoint(directory / "best.checkpoint")
+        cfg = dict(
+            source.details["students"][key],
+            device="cpu",
+            compile_mode=None,
+            precision=precision.POLICY,
+        )
+        directory = source.unit("students", key)
+        dataset, index, sample, position = portable.first_validation_zero(
+            directory, cfg
+        )
+        selected = ac.sim.load_training_checkpoint(selected_checkpoint(directory))
         probe = dict(
             student=key,
             label=0,
             original_index=sample,
-            validation_position=index - start,
+            validation_position=position,
             selection="first validation zero",
             draw=0,
             device="cpu",
@@ -1447,6 +1777,7 @@ def probe_student():
                 "student_executions",
                 "digit_zero",
                 "imported_from",
+                "retention",
             ):
                 if field in source.details:
                     trial_metadata[field] = source.details[field]
@@ -1455,7 +1786,8 @@ def probe_student():
             ac.parameter_file(bundle, selected.parameters, cfg, checkpoint)
             encoder = ac.dataset_encoder(bundle, {**cfg, "final_training_draw": 0})
             binding = ac.dataset_binding(dataset, encoder, "validation", [index])
-            result = ac.sim.simulate(
+            result = precision.native(
+                ac.sim.simulate,
                 bundle=bundle,
                 checkpoint=checkpoint,
                 input_bindings=[binding],
@@ -1472,14 +1804,38 @@ def probe_student():
             i = result.outputs["I_spikes"][:, 0].cpu().numpy().astype(bool)
             if i.any() or e.shape != (cfg["steps"], cfg["n_e"]):
                 raise ValueError("Unexpected student spike recording")
-            probe["predicted"] = int(result.outputs["scores"][0].argmax())
-            shutil.copytree(
-                source.export, result_dir, copy_function=os.link, dirs_exist_ok=True
+            probe.update(
+                predicted=int(result.outputs["scores"][0].argmax()),
+                precision=precision.report(),
+                recorded_at=trial_metadata["execution"]["started_at"],
+                provenance=trial_metadata["provenance"],
             )
-            with (result_dir / "student-zero-off.npz").open("xb") as output:
+            shutil.copytree(
+                source.directory, result_dir, copy_function=os.link, dirs_exist_ok=True
+            )
+            probe_dir = result_dir
+            if "unit_paths" in source.details:
+                relative = directory.relative_to(source.directory)
+                probe_dir = result_dir / relative
+                trial_metadata["unit_paths"] = {
+                    **source.details["unit_paths"],
+                    "student-zero-off.npz": (
+                        relative / "student-zero-off.npz"
+                    ).as_posix(),
+                }
+                trial_metadata["execution"] = source.details["execution"]
+                trial_metadata["provenance"] = source.details["provenance"]
+                trial_metadata["scientific_artifacts"] = source.details.get(
+                    "scientific_artifacts", {}
+                )
+            with (probe_dir / "student-zero-off.npz").open("xb") as output:
                 np.savez_compressed(output, spk_e=e, spk_i=i, dt=cfg["dt_ms"], label=0)
             trial_metadata["digit_zero_off"] = probe
             shutil.rmtree(result_dir / ".scratch")
+            if "retention" in trial_metadata:
+                portable.inventory(result_dir, trial_metadata)
+            if "unit_paths" in trial_metadata:
+                trial_metadata["payload_sha256"] = training_digest(result_dir)
             if not any(result_dir.iterdir()):
                 raise ValueError("No results produced")
             write_json_atomic(result_dir / "details.json", trial_metadata)
@@ -1490,26 +1846,41 @@ def probe_student():
         print(probe)
 
 
+def train_sequential(run):
+    """Run each base sweep and its dependent training before the next TR."""
+    bank = run.export / "cells"
+    previous = bank_io.TRAINING_ROOT
+    try:
+        bank_io.TRAINING_ROOT = bank
+        for run_id in dict.fromkeys(recipe.TRAINING_RUN_IDS.values()):
+            for cell in recipe.CANONICAL_CELLS:
+                if cell["training_run_id"] == run_id:
+                    _train_one_cell(cell, False)
+            if run_id == "TR-02":
+                train_tr02_students(run, bank)
+    finally:
+        bank_io.TRAINING_ROOT = previous
+
+
 def main():
     if sys.argv[1:] == ["--probe-student-zero"]:
         probe_student()
         return
     if os.environ.get("PINGLAB_NB022_PLUMBING") == "1":
         raise ValueError(
-            "A shortened bank cannot supply the epoch-50 TR-08 checkpoints"
+            "A shortened bank cannot supply the epoch-50 TR-02 parent checkpoints"
         )
     if _handle_bank_cli(sys.argv[1:]):
         return
     argparse.ArgumentParser(description=__doc__).parse_args()
+    verify_backup(REPO, recipe.SLUG)
+    if not torch.cuda.is_available():
+        raise RuntimeError("The full exp022 rerun requires CUDA")
+    os.environ.update(PINGLAB_DEVICE="cuda", SNNLAB_DEVICE="cuda")
+    torch.set_num_threads(8)
     with bank_stage(recipe.configuration()) as run:
         bank = run.export / "cells"
-        previous = bank_io.TRAINING_ROOT
-        try:
-            bank_io.TRAINING_ROOT = bank
-            for cell in recipe.CANONICAL_CELLS:
-                _train_one_cell(cell, False)
-        finally:
-            bank_io.TRAINING_ROOT = previous
+        train_sequential(run)
         generate_snapshots(bank, run.export / "snapshots")
         promote_cells(run.export)
         record_snapshot_policy(run)
@@ -1524,366 +1895,186 @@ PARAMETERS = {
 }
 
 
-def bind_model(bundle, training, state, *, scale=1.0, fresh_loop=None, device=None):
-    model = GraphExecutor(
-        plan_graph(bundle.graph),
-        seed=training["seed"],
-        surrogate_slope=training["surrogate_slope"],
+def execution_device():
+    requested = os.environ.get("PINGLAB_DEVICE", "auto")
+    device = torch.device(resolve_device(requested))
+    if requested.startswith("cuda") and device.type != "cuda":
+        raise RuntimeError("exp022 requires the requested CUDA device")
+    if torch.get_default_dtype() != torch.float32:
+        raise RuntimeError("exp022 requires FP32")
+    return device
+
+
+def digit_zero(training, device, seed, rate):
+    """Use a private stream for the same official image in matched conditions."""
+    _, pixels, _, labels = load_dataset(
+        "mnist", split=True, evaluation_only=True, evaluation_split="test"
     )
-    parameters = model.parameter_map()
-    if set(parameters) != set(PARAMETERS):
-        raise ValueError("graph parameter roles differ from checkpoint contract")
-    with torch.no_grad():
-        for name, key in PARAMETERS.items():
-            value = state[key].clamp(min=0) if key.startswith("W_ff") else state[key]
-            if fresh_loop is not None and name in ("E_to_I.weight", "I_to_E.weight"):
-                value = fresh_loop[name]
-            if name == "input_to_E.weight":
-                value = value * scale
-            if parameters[name].shape != value.shape:
-                raise ValueError(f"graph/checkpoint shape mismatch: {name}")
-            parameters[name].copy_(value)
-    return model.to(device or resolve_device("auto")).eval()
+    if (
+        pixels.shape != (recipe.MNIST_TEST_SAMPLES, training["n_in"])
+        or labels.shape != (recipe.MNIST_TEST_SAMPLES,)
+        or not np.isfinite(pixels).all()
+        or (pixels < 0).any()
+        or (pixels > 1).any()
+    ):
+        raise ValueError("Invalid official MNIST test partition")
+    index = int(np.flatnonzero(labels == 0)[0])
+    drive = encode_images_poisson(
+        torch.from_numpy(pixels[index : index + 1]).to(device),
+        duration_steps(training["t_ms"], training["dt"]),
+        training["dt"],
+        rate,
+        generator=torch.Generator(device=device).manual_seed(seed),
+    )
+    return drive, index, hashlib.sha256(pixels.tobytes() + labels.tobytes()).hexdigest()
 
 
-def _run_inference_batches(
-    *,
-    model,
-    training,
-    request,
-    device,
-    selected,
-    generator,
-    synthetic,
-    snapshot,
-    steps,
-    pixels,
-    labels,
-    recording,
-    forward,
-    output,
-):
-    """Run fresh-state batches and collect population counts and task metrics."""
-    counts = {"e": [], "i": []}
-    events = {"e": [], "i": []}
-    correct = 0
-    ce_sum = 0.0
-    perturb = {}
-    with torch.inference_mode():
-        for start in range(0, len(selected), request["batch_size"]):
-            indices = selected[start : start + request["batch_size"]]
-            if synthetic:
-                probability = request["input_rate_hz"] * training["dt"] / 1000
-                drive = (
-                    (
-                        torch.rand(
-                            steps,
-                            len(indices),
-                            training["n_in"],
-                            generator=generator,
-                        )
-                        < probability
-                    )
-                    .float()
-                    .to(device)
-                )
-            else:
-                images = (
-                    torch.from_numpy(pixels[indices]).to(device)
-                    if snapshot
-                    else torch.from_numpy(pixels[indices])
-                )
-                drive = encode_images_poisson(
-                    images,
-                    steps,
-                    training["dt"],
-                    request["input_rate_hz"],
-                    generator=generator,
-                ).to(device)
-            if forward:
-                result, accounting = forward(model, drive, request)
-                for key, row in accounting.items():
-                    saved = perturb.setdefault(key, dict.fromkeys(row, 0))
-                    for field, value in row.items():
-                        saved[field] += value
-            else:
-                result = model(
-                    {"drive": drive},
-                    diagnostics=snapshot,
-                    recording=recording,
-                    batch_offset=start,
-                )
-            for label in ("e", "i"):
-                value = result.outputs[f"spk_{label}_count"]
-                population = training["n_hidden" if label == "e" else "n_inh"]
-                if (
-                    value.shape != (len(indices), population)
-                    or not torch.isfinite(value).all()
-                    or (value < 0).any()
-                    or (value > steps).any()
-                    or not torch.equal(value, value.floor())
-                ):
-                    raise ValueError("invalid population count reduction")
-                counts[label].append(
-                    result.outputs[f"spk_{label}_count"].detach().cpu().numpy()
-                )
-                if recording:
-                    events[label].append(
-                        result.recorded_signals[f"{label.upper()}.spikes"].cpu().numpy()
-                    )
-            if snapshot:
-                raw = {
-                    k: v.detach().cpu().numpy()[:, 0]
-                    for k, v in result.diagnostics.items()
-                }
-                np.savez_compressed(
-                    output / "recording.npz",
-                    dt=np.float32(training["dt"]),
-                    n_e=np.int32(training["n_hidden"]),
-                    n_i=np.int32(training["n_inh"]),
-                    label=np.int64(labels[indices[0]]),
-                    **raw,
-                )
-            elif not synthetic:
-                scores = result.outputs["class_scores"]
-                if (
-                    scores.shape != (len(indices), training["n_out"])
-                    or not torch.isfinite(scores).all()
-                ):
-                    raise ValueError("invalid class score reduction")
-                targets = torch.from_numpy(labels[indices]).to(device)
-                correct += int((scores.argmax(1) == targets).sum())
-                ce_sum += float(F.cross_entropy(scores, targets, reduction="sum"))
-    return counts, events, correct, ce_sum, perturb
-
-
-def _select_inference_inputs(*, training, request, cursor, device):
-    """Resolve input selection and random streams before executing batches."""
-    steps = duration_steps(request["t_ms"], training["dt"])
-    snapshot = request["input"] == "snapshot"
-    synthetic = request["input"] == "synthetic"
-    if synthetic:
-        pixels, labels = None, None
-        selected = np.arange(request["trials"])
-        generator = torch.Generator().manual_seed(training["seed"] + 1)
-    else:
-        _, pixels, _, labels = load_dataset(
-            "mnist", split=True, evaluation_only=True, evaluation_split="test"
-        )
-        if (
-            pixels.shape != (10000, training["n_in"])
-            or labels.shape != (10000,)
-            or not np.isfinite(pixels).all()
-            or (pixels < 0).any()
-            or (pixels > 1).any()
+def retain_diagnostic(output, result, training, drive, index):
+    raw = {k: v.detach().cpu().numpy()[:, 0] for k, v in result.diagnostics.items()}
+    scores = result.outputs["class_scores"]
+    if scores.shape != (1, training["n_out"]) or not torch.isfinite(scores).all():
+        raise ValueError("Invalid diagnostic class scores")
+    rates = {}
+    seconds = len(drive) * training["dt"] / 1000
+    for label, key, width in (("e", "hid", "n_hidden"), ("i", "inh", "n_inh")):
+        spikes = raw[f"spk_{label}"]
+        counts = result.outputs[f"spk_{label}_count"][0].detach().cpu().numpy()
+        if spikes.shape != (len(drive), training[width]) or not np.array_equal(
+            spikes.sum(axis=0), counts
         ):
-            raise ValueError("invalid official MNIST test partition")
-        if snapshot:
-            index = request.get("sample_index")
-            if index is None:
-                indices = np.flatnonzero(labels == request["digit"])
-                index = int(indices[request["sample"]])
-            if not 0 <= index < len(labels):
-                raise ValueError("snapshot index out of range")
-            selected = np.array([index])
-            # Historical snapshots encode on the device stream after CPU
-            # initialization; non-CPU initialization consumes no device draws.
-            generator = (
-                cursor
-                if device.type == "cpu"
-                else torch.Generator(device=device).manual_seed(training["seed"])
-            )
-        else:
-            samples = request["samples"]
-            selected = (
-                np.random.RandomState(request["subset_seed"]).choice(
-                    len(labels), samples, replace=False
-                )
-                if samples < len(labels)
-                else np.arange(len(labels))
-            )
-            generator = torch.Generator().manual_seed(request["encoder_seed"])
-    return steps, snapshot, synthetic, pixels, labels, selected, generator
+            raise ValueError("Diagnostic spikes differ from native counts")
+        rates[key] = float(counts.sum()) / (training[width] * seconds)
+    portable.retain_probe(
+        output,
+        raw,
+        scores=scores[0].detach().cpu().numpy(),
+        dt=np.float32(training["dt"]),
+        n_e=np.int32(training["n_hidden"]),
+        n_i=np.int32(training["n_inh"]),
+        label=np.int64(0),
+        input_spikes=drive[:, 0].detach().cpu().numpy().astype(bool),
+        image_index=np.int64(index),
+    )
+    return rates
 
 
-def run_inference(
-    *, train, output, attachments, training, request, author, forward=None
-):
-    """Each batch begins with fresh state; input and checkpoint order are explicit."""
+@precision.highest()
+def run_inference(*, train, output, attachments, training, request):
+    """Run the one fixed diagnostic for a seed-42 final checkpoint."""
+    if (
+        request["input"] != "snapshot"
+        or request["checkpoint_role"] != "final_epoch"
+        or request["digit"] != 0
+        or request["sample"] != 0
+        or request["encoder_seed"] != training["seed"]
+        or training["seed"] != 42
+        or request["t_ms"] != training["t_ms"]
+        or request["batch_size"] != 1
+    ):
+        raise ValueError("Unexpected exp022 diagnostic protocol")
     checkpoint = resolve_checkpoint(train, request["checkpoint_role"])
     state = checkpoint_tensors(checkpoint["path"], training)
-    device = torch.device(
-        resolve_device(request.get("device", os.environ.get("PINGLAB_DEVICE", "auto")))
-    )
-    cursor, fresh = initial_draws(training, ei_strength=request.get("ei_strength"))
-    bundle = author(training, observables=request["observables"])
-    model = bind_model(
-        bundle,
-        training,
-        state,
-        scale=request.get("scale", 1),
-        fresh_loop=fresh if "ei_strength" in request else None,
-        device=device,
-    )
+    device = execution_device()
+    bundle = recipe.author_network(training, observables=request["observables"])
     output.mkdir(parents=True, exist_ok=False)
     attachments.mkdir(parents=True, exist_ok=True)
-    with model_execution(
-        model,
-        bundle,
-        output / "inference",
-        kind="infer",
-        seed=training["seed"],
-        settings=request,
-    ):
-        steps, snapshot, synthetic, pixels, labels, selected, generator = (
-            _select_inference_inputs(
-                training=training, request=request, cursor=cursor, device=device
-            )
+    save_bundle(bundle, output / "inference/network.bundle")
+    drive, index, digest = digit_zero(
+        training, device, request["encoder_seed"], request["input_rate_hz"]
+    )
+    performance = sim.Performance(compile_mode=None, precision=precision.POLICY)
+    # The diagnostic graph exposes additional traces and has its own digest.
+    params = {
+        name: state[key].clamp_min(0) if key.startswith("W_ff") else state[key]
+        for name, key in PARAMETERS.items()
+    }
+    with tempfile.TemporaryDirectory(dir=attachments) as scratch:
+        path = Path(scratch) / "probe.pt"
+        parameter_file(
+            bundle,
+            params,
+            path,
+            seed=training["seed"],
+            device=str(device),
+            performance=performance,
         )
-        recording = (
-            RecordingSpec(
-                tuple(
-                    SignalRecording(f"{label}.spikes", kind="spike_events")
-                    for label in ("E", "I")
-                )
-            )
-            if any(k in request["products"] for k in ("rasters", "population"))
-            else None
+        result = precision.native(
+            sim.simulate,
+            bundle=bundle,
+            checkpoint=path,
+            input_bindings=(sim.DenseArrayBinding("drive", drive),),
+            seed=training["seed"],
+            device=str(device),
+            batch_size=1,
+            performance=performance,
+            diagnostics=True,
+            snapshot=sim.SnapshotSpec(output / "inference/start", stage="start"),
+            retain_parameters=False,
+            retain_final_state=False,
+            retain_runtime_state=False,
         )
-        counts, events, correct, ce_sum, perturb = _run_inference_batches(
-            model=model,
-            training=training,
+    rates = retain_diagnostic(output, result, training, drive, index)
+    config = {
+        k: training[k]
+        for k in (
+            "dt",
+            "t_ms",
+            "seed",
+            "tau_gaba_ms",
+            "n_in",
+            "n_hidden",
+            "n_inh",
+            "ei_strength",
+            "ei_ratio",
+            "refractory_policy",
+        )
+    }
+    config.update(
+        executor="snnlab.sim.simulate",
+        dataset="mnist",
+        graph_digest=bundle.manifest["graph_digest"],
+        input_content_sha256=digest,
+        evaluation_partition="official_mnist_test",
+        evaluation_samples=1,
+        digit=0,
+        sample=0,
+        encoder_seed=request["encoder_seed"],
+        load_weights=checkpoint["filename"],
+        infer=True,
+        input_rate_hz=request["input_rate_hz"],
+        image_index=index,
+        realized_presentation_duration_ms=len(drive) * training["dt"],
+    )
+    metrics = dict(
+        config=config,
+        rates_hz=rates,
+        rate_e_hz=rates["hid"],
+        rate_i_hz=rates["inh"],
+        precision=precision.report(),
+    )
+    if file_sha256(checkpoint["path"]) != checkpoint["sha256"]:
+        raise ValueError("Checkpoint changed during inference")
+    write_json_atomic(output / "config.json", config)
+    write_json_atomic(output / "metrics.json", metrics)
+    write_json_atomic(
+        attachments / "request.json",
+        dict(
             request=request,
-            device=device,
-            selected=selected,
-            generator=generator,
-            synthetic=synthetic,
-            snapshot=snapshot,
-            steps=steps,
-            pixels=pixels,
-            labels=labels,
-            recording=recording,
-            forward=forward,
-            output=output,
-        )
-        count = {k: np.concatenate(v) for k, v in counts.items()}
-        seconds = steps * training["dt"] / 1000
-        rates = {
-            key: float(count[label].sum() / (len(selected) * training[size] * seconds))
-            for label, key, size in (("e", "hid", "n_hidden"), ("i", "inh", "n_inh"))
-        }
-        config = {
-            k: training[k]
-            for k in (
-                "dt",
-                "t_ms",
-                "seed",
-                "tau_gaba_ms",
-                "n_in",
-                "n_hidden",
-                "n_inh",
-                "ei_strength",
-                "ei_ratio",
-            )
-        }
-        config.update(
-            t_ms=request["t_ms"],
-            load_weights=str(checkpoint["path"]),
-            ei_strength=request.get("ei_strength", training["ei_strength"]),
-        )
-        if synthetic:
-            config.update(input_rate_hz=request["input_rate_hz"], n_batch=len(selected))
-        else:
-            config.update(
-                dataset="mnist",
-                evaluation_partition="official_mnist_test",
-                evaluation_samples=len(selected),
-            )
-        metrics = {
-            "config": config,
-            "rates_hz": rates,
-            "rate_e_hz": rates["hid"],
-            "rate_i_hz": rates["inh"],
-        }
-        if not synthetic:
-            metrics.update(
-                best_acc=100 * correct / len(selected),
-                n_correct=correct,
-                n_total=len(selected),
-                ce_loss=ce_sum / len(selected),
-            )
-        if perturb:
-            metrics["perturbation"] = {
-                "mode": request["perturb_mode"],
-                "level": request["perturb_level"],
-                "dt_ms": training["dt"],
-                "populations": perturb,
-            }
-        if not snapshot:
-            write_json_atomic(output / "metrics.json", metrics)
-        if recording:
-            raster = {
-                "dt": np.float32(training["dt"]),
-                "T": np.int32(steps),
-                "n_trials": np.int32(len(selected)),
-                "n_e": np.int32(training["n_hidden"]),
-                "n_i": np.int32(training["n_inh"]),
-            }
-            for label in ("e", "i"):
-                coordinates = np.concatenate(events[label])
-                for suffix, axis in (("t", 0), ("trial", 1), ("cell", 2)):
-                    raster[f"{label}_{suffix}"] = coordinates[:, axis].astype(np.int32)
-            if "rasters" in request["products"]:
-                np.savez_compressed(output / "rasters.npz", **raster)
-            if "population" in request["products"]:
-                linear = raster["e_trial"].astype(np.int64) * steps + raster["e_t"]
-                pop = (
-                    np.bincount(linear, minlength=len(selected) * steps)
-                    .reshape(len(selected), steps)
-                    .astype(np.float32)
-                    / training["n_hidden"]
-                )
-                np.savez_compressed(
-                    output / "pop_traces.npz", pop_e=pop, dt=np.float32(training["dt"])
-                )
-        if "rates" in request["products"]:
-            np.savez_compressed(
-                output / "per_cell_rates.npz",
-                rate_e_per_sample=count["e"].mean(1) / seconds,
-                rate_e_per_cell=count["e"].mean(0) / seconds,
-            )
-        write_json_atomic(
-            attachments / "request.json",
-            {
-                "request": request,
-                "training": training,
-                "checkpoint": {k: v for k, v in checkpoint.items() if k != "path"},
-                "graph_digest": bundle.manifest["graph_digest"],
-                "selected_indices": selected.tolist(),
-                "input_content_sha256": None
-                if synthetic
-                else hashlib.sha256(pixels.tobytes() + labels.tobytes()).hexdigest(),
-                "device": str(device),
-            },
-        )
-        if file_sha256(checkpoint["path"]) != checkpoint["sha256"]:
-            raise ValueError("checkpoint changed during inference")
-        return metrics
-
-
-PARAMETERS = {
-    "input_to_E.weight": "W_ff.0",
-    "readout_projection.weight": "W_ff.1",
-    "E_to_I.weight": "W_ei.1",
-    "I_to_E.weight": "W_ie.1",
-}
+            training=training,
+            checkpoint={k: v for k, v in checkpoint.items() if k != "path"},
+            graph_digest=bundle.manifest["graph_digest"],
+            selected_indices=[index],
+            input_content_sha256=digest,
+            device=str(device),
+        ),
+    )
+    return metrics
 
 
 def initial_draws(training, *, ei_strength=None):
     """Ordered CPU weight draws, including unused zero recurrence.
 
-    Return the generator cursor needed for CPU snapshots and the fresh loop
-    needed for transfer probes. No model is rebuilt to recover these draws.
+    Keep the historical generator position for the two feedback matrices.
     """
     generator = torch.Generator().manual_seed(training["seed"])
     n_in, n_e, n_i, n_out = (
@@ -1939,288 +2130,259 @@ def weight_statistics(value):
     }
 
 
-def export_tensors(model, cfg):
-    parameters = model.parameter_map()
+def export_tensors(parameters, cfg):
+    if set(parameters) != set(PARAMETERS):
+        raise ValueError("Unexpected native parameter names")
+    if any(
+        v.dtype != torch.float32 or not torch.isfinite(v).all()
+        for v in parameters.values()
+    ):
+        raise ValueError("Expected finite FP32 weights")
     return {
-        **{
-            key: parameters[name].detach().cpu().clone()
-            for name, key in PARAMETERS.items()
-        },
+        **{key: parameters[name].detach().cpu() for name, key in PARAMETERS.items()},
         "W_ee.1": torch.zeros(cfg["n_hidden"], cfg["n_hidden"]),
         "W_ii.1": torch.zeros(cfg["n_inh"], cfg["n_inh"]),
     }
 
 
-def reference_measurements(model, spikes, cfg):
-    with torch.no_grad():
-        result = model({"drive": spikes}, diagnostics=True)
-    e = result.diagnostics["spk_e"].cpu().numpy()[:, 0]
-    i = result.diagnostics["spk_i"].cpu().numpy()[:, 0]
-    rhythm = rhythmicity_metrics(e, cfg["dt"])
-    return {
-        "rate_e": firing_rate(e, cfg["dt"]),
-        "rate_i": firing_rate(i, cfg["dt"]),
-        "cv": population_spike_count_cv(e, cfg["dt"]),
-        "act": active_fraction(e),
-        "contrast": rhythm["contrast"] if rhythm["contrast"] is not None else 0.0,
-        "f0_hz": None,
-        "lobe_lag_ms": rhythm["lobe_lag"],
-        "trough_lag_ms": rhythm["trough_lag"],
-        "iei_mode_lag_ms": rhythm["iei_mode_lag"],
-        "lobe_to_trough": rhythm["lobe_to_trough"],
-    }
+WEIGHT_ROLES = {
+    "W_in": "W_ff.0",
+    "W_out": "W_ff.1",
+    "W_EE_1": "W_ee.1",
+    "W_EI_1": "W_ei.1",
+    "W_IE_1": "W_ie.1",
+    "W_II_1": "W_ii.1",
+}
 
 
+def dataset_bindings(scratch, cfg):
+    """Match load_dataset(split=True) while preserving the original MNIST row IDs."""
+    from sklearn.model_selection import train_test_split
+
+    pixels, labels = load_dataset("mnist")
+    if pixels.shape != (recipe.MNIST_TRAIN_SAMPLES, cfg["n_in"]) or labels.shape != (
+        len(pixels),
+    ):
+        raise ValueError("Invalid official MNIST training partition")
+    ids = np.arange(len(labels))
+    if cfg["max_samples"] < len(ids):
+        ids = np.random.RandomState(42).choice(
+            len(ids), cfg["max_samples"], replace=False
+        )
+    train, validation = train_test_split(
+        ids,
+        test_size=max(int(np.ceil(len(ids) * 0.1)), len(np.unique(labels[ids]))),
+        random_state=42,
+        stratify=labels[ids],
+    )
+    cfg["dataset_split"] = dict(
+        source_train_partition="official_mnist_train",
+        source_test_partition="official_mnist_test",
+        validation_fraction=0.1,
+        split_seed=42,
+        optimizer_train_samples=len(train),
+        validation_samples=len(validation),
+        official_test_samples=recipe.MNIST_TEST_SAMPLES,
+        checkpoint_selection_partition="validation",
+        official_test_used_during_training=False,
+        train_ids_sha256=hashlib.sha256(train.astype("<i8").tobytes()).hexdigest(),
+        validation_ids_sha256=hashlib.sha256(
+            validation.astype("<i8").tobytes()
+        ).hexdigest(),
+    )
+
+    def binding(split, indices, root):
+        path = scratch / f"{split}.npz"
+        np.savez(path, features=pixels[indices], labels=labels[indices], ids=indices)
+        rates = (
+            dict(rates_hz=cfg["input_rates"])
+            if cfg["input_rates"]
+            else dict(max_rate_hz=cfg["input_rate"])
+        )
+        encoder = sim.DatasetEncoder(
+            "rate_poisson",
+            duration_ms=cfg["realized_presentation_duration_ms"],
+            seed=root,
+            rng_policy="batch_v1",
+            **rates,
+        )
+        return sim.DatasetSnapshotBinding(
+            path,
+            "drive",
+            "mnist",
+            split,
+            encoder,
+            target_id="digit",
+            sample_ids_key="ids",
+        )
+
+    return (
+        binding("train", train, cfg["seed"]),
+        binding("validation", validation, cfg["validation_encoder_draws"]["root_seed"]),
+    )
+
+
+def train_native(bundle, initial, bindings, reference, cfg, directory):
+    def report(epoch):
+        precision.check_caller()
+        ce = epoch.validation.cross_entropies[observations.OBJECTIVE]
+        print(
+            f"{cfg['training_cell_name']} epoch {epoch.epoch}/{epoch.total_epochs}: "
+            f"CE={ce:g}, accuracy={100 * epoch.validation.accuracy:g}",
+            flush=True,
+        )
+
+    training, validation = bindings
+    return precision.native(
+        sim.train,
+        bundle=bundle,
+        weights=sim.WeightInitialization(initial),
+        seed=cfg["seed"],
+        device=cfg["device"],
+        diagnostics=False,
+        performance=sim.Performance(
+            compile_mode=None, precision=precision.POLICY, fused_optimizer="off"
+        ),
+        epochs=cfg["epochs"],
+        batch_size=cfg["batch_size"],
+        batching=sim.Batching(order="shuffle", remainder="keep"),
+        input_bindings=(training,),
+        validation=sim.ValidationSpec(
+            input_bindings=(validation,),
+            encoding_seeds=recipe.VALIDATION_DRAW_SEEDS,
+        ),
+        metrics=sim.TrainingMetrics(initial=(), test="none", update_history=True),
+        checkpoint_selection=sim.CheckpointSelection(
+            metric=sim.SelectionMetric("cross_entropy", direction="min"),
+            tie_break=(sim.SelectionMetric("accuracy", direction="max"),),
+            include_initial=False,
+        ),
+        observations=observations.epoch_observations(bundle, reference, cfg),
+        on_epoch_end=report,
+        snapshot=sim.SnapshotSpec(directory / "training/end", stage="end"),
+        retain_final_state=False,
+        retain_runtime_state=False,
+    )
+
+
+@precision.highest()
 def train_cell(cell, directory, samples, epochs):
-    """Reset every presentation; select minimum draw-mean CE, then accuracy.
-
-    Training retains the original device encoder stream and shuffled DataLoader;
-    validation restarts its three CPU encoder/rate streams every epoch.
-    """
+    """Train one base network and retain two separately authenticated weight roles."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=False)
     cfg = recipe.training_settings(cell, samples, epochs)
-    cfg["execution_digest"] = execution_digest(execution_identity())
-    device = torch.device(resolve_device(os.environ.get("PINGLAB_DEVICE", "auto")))
-    random.seed(cfg["seed"])
-    np.random.seed(cfg["seed"])
-    torch.manual_seed(cfg["seed"])
-    x_train, x_validation, y_train, y_validation = load_dataset(
-        "mnist", max_samples=samples, split=True
-    )
-    train_loader = DataLoader(
-        TensorDataset(torch.from_numpy(x_train), torch.from_numpy(y_train)),
-        batch_size=cfg["batch_size"],
-        shuffle=True,
-    )
-    validation_loader = DataLoader(
-        TensorDataset(torch.from_numpy(x_validation), torch.from_numpy(y_validation)),
-        batch_size=cfg["batch_size"],
-    )
+    environment = execution_identity()
+    device = execution_device()
     bundle = recipe.author_network(cfg, observables=("spikes",))
-    trainable = ["input_to_E.weight", "readout_projection.weight"]
-    if cfg["trainable_w_ei"]:
-        trainable.append("E_to_I.weight")
-    if cfg["trainable_w_ie"]:
-        trainable.append("I_to_E.weight")
-    model = GraphExecutor(
-        plan_graph(bundle.graph),
-        seed=cfg["seed"],
-        trainable_parameters=trainable,
-        surrogate_slope=cfg["surrogate_slope"],
-    )
+    save_bundle(bundle, directory / "training/network.bundle")
     _, initial = initial_draws(cfg)
-    with torch.no_grad():
-        for name, value in initial.items():
-            model.parameter_map()[name].copy_(value)
-    model.to(device)
-    zero_ee = torch.zeros(cfg["n_hidden"], cfg["n_hidden"])
-    zero_ii = torch.zeros(cfg["n_inh"], cfg["n_inh"])
-    roles = {
-        "W_in": initial["input_to_E.weight"],
-        "W_out": initial["readout_projection.weight"],
-        "W_EI_1": initial["E_to_I.weight"],
-        "W_IE_1": initial["I_to_E.weight"],
-        "W_EE_1": zero_ee,
-        "W_II_1": zero_ii,
-    }
+    weights = export_tensors(initial, cfg)
     cfg["weight_initialization"] = {
-        role: {
-            "distribution": "lower_clamped_normal",
-            "zeros_remain_trainable": True,
-            "requested_initial_zero_fraction": cfg["w_in_initial_zero_fraction"]
+        role: dict(
+            distribution="lower_clamped_normal",
+            zeros_remain_trainable=True,
+            requested_initial_zero_fraction=cfg["w_in_initial_zero_fraction"]
             if role == "W_in"
             else 0.0,
-            "statistics": weight_statistics(value),
-        }
-        for role, value in roles.items()
+            statistics=weight_statistics(weights[key]),
+        )
+        for role, key in WEIGHT_ROLES.items()
     }
-    cfg["dataset_split"] = {
-        "source_train_partition": "official_mnist_train",
-        "source_test_partition": "official_mnist_test",
-        "validation_fraction": 0.1,
-        "split_seed": 42,
-        "optimizer_train_samples": len(y_train),
-        "validation_samples": len(y_validation),
-        "official_test_samples": 10000,
-        "checkpoint_selection_partition": "validation",
-        "official_test_used_during_training": False,
-    }
-    cfg["validation_encoder_draws"] = {
-        "count": 3,
-        "encoder_seeds": list(recipe.VALIDATION_ENCODER_SEEDS),
-        "input_rate_seeds": list(recipe.VALIDATION_RATE_SEEDS),
-        "aggregation_unit": "validation_sample_then_encoder_draw",
-        "checkpoint_selection": "minimum_mean_cross_entropy; tie maximum_mean_accuracy; tie earliest_epoch",
-    }
+    reference, image, digest = digit_zero(
+        cfg, device, recipe.REFERENCE_ENCODER_SEED, cfg["input_rate"]
+    )
     cfg.update(
         training_run_id=cell["training_run_id"],
         training_cell_name=cell["name"],
+        execution_digest=execution_digest(environment),
         mode="train",
-        executor="snnlab.sim.GraphExecutor",
+        executor="snnlab.sim.train",
         graph_digest=bundle.manifest["graph_digest"],
+        precision=precision.POLICY,
+        realized_presentation_duration_ms=len(reference) * cfg["dt"],
         device=str(device),
+        validation_encoder_draws=recipe.validation_protocol(),
+        reference_probe=dict(
+            partition="official_mnist_test",
+            image_index=image,
+            digit=0,
+            encoder_seed=recipe.REFERENCE_ENCODER_SEED,
+            rate_hz=cfg["input_rate"],
+            input_content_sha256=digest,
+            use="observation_only",
+        ),
     )
-    write_json_atomic(directory / "config.json", cfg)
-    with model_execution(
-        model,
-        bundle,
-        directory / "training",
-        kind="train",
-        seed=cfg["seed"],
-        settings=cfg,
-        snapshot_stages=("end",),
-    ):
-        steps = duration_steps(cfg["t_ms"], cfg["dt"])
-        seconds = steps * cfg["dt"] / 1000
-        _, test_pixels, _, test_labels = load_dataset(
-            "mnist", split=True, evaluation_only=True, evaluation_split="test"
-        )
-        index = int(np.flatnonzero(test_labels == 0)[0])
-        torch.manual_seed(recipe.REFERENCE_ENCODER_SEED)
-        reference = encode_images_poisson(
-            torch.from_numpy(test_pixels[index : index + 1]).to(device),
-            steps,
-            cfg["dt"],
-            cfg["input_rate"],
-        )
-        initial_metrics = reference_measurements(model, reference, cfg)
-        optimizer = torch.optim.AdamW(
-            [p for p in model.parameters() if p.requires_grad],
-            lr=cfg["lr"],
-            weight_decay=cfg["weight_decay"],
-        )
-        rates = (
-            torch.tensor(cfg["input_rates"], dtype=torch.float32)
-            if cfg["input_rates"]
-            else None
-        )
-        rate_generator = torch.Generator().manual_seed(
-            cfg["seed"] + recipe.TRAINING_RATE_SEED_OFFSET
-        )
-
-        def sample_rates(batch_size, generator):
-            return (
-                cfg["input_rate"]
-                if rates is None
-                else rates[
-                    torch.randint(len(rates), (batch_size,), generator=generator)
-                ].to(device)
-            )
-
-        history = []
-        best_loss = float("inf")
-        best_accuracy = 0.0
-        best_epoch = 0
-        best_state = None
+    with tempfile.TemporaryDirectory(prefix="exp022-mnist-") as scratch:
+        bindings = dataset_bindings(Path(scratch), cfg)
+        write_json_atomic(directory / "config.json", cfg)
         started = perf_counter()
-        for epoch in range(1, epochs + 1):
-            trained = train_epoch(
-                model,
-                train_loader,
-                optimizer,
-                cfg,
-                device,
-                steps,
-                seconds,
-                sample_rates,
-                rate_generator,
-            )
-            validated = validate_epoch(
-                model, validation_loader, cfg, device, steps, seconds, sample_rates
-            )
-            validation_loss, accuracy = validated["test_loss"], validated["acc"]
-            new_best = validation_loss < best_loss or (
-                validation_loss == best_loss and accuracy > best_accuracy
-            )
-            if new_best:
-                best_loss = validation_loss
-                best_accuracy = accuracy
-                best_epoch = epoch
-                best_state = export_tensors(model, cfg)
-            record = {
-                "ep": epoch,
-                "lr": cfg["lr"],
-                "new_best": new_best,
-                **trained,
-                **validated,
-                "weight_norms": {
-                    PARAMETERS[name]: float(value.detach().norm())
-                    for name, value in model.parameter_map().items()
-                    if value.requires_grad
-                },
-                **reference_measurements(model, reference, cfg),
-            }
-            history.append(record)
-            with (directory / "metrics.jsonl").open("a") as handle:
-                handle.write(json.dumps(record, allow_nan=False) + "\n")
-            print(
-                f"{cell['name']} epoch {epoch}/{epochs}: CE={validation_loss:g}, accuracy={accuracy:g}",
-                flush=True,
-            )
-        if best_state is None:
-            raise ValueError("training never produced a selectable checkpoint")
-        final = export_tensors(model, cfg)
-        torch.save(best_state, directory / "weights.pth")
-        torch.save(final, directory / "weights_final.pth")
-        final_roles = {
-            role: final[key]
-            for role, key in {
-                "W_in": "W_ff.0",
-                "W_out": "W_ff.1",
-                "W_EE_1": "W_ee.1",
-                "W_EI_1": "W_ei.1",
-                "W_IE_1": "W_ie.1",
-                "W_II_1": "W_ii.1",
-            }.items()
-        }
-        write_json_atomic(
-            directory / "metrics.json",
-            {
-                "config": cfg,
-                "epochs": history,
-                "init": initial_metrics,
-                "end": reference_measurements(model, reference, cfg),
-                "best_acc": best_accuracy,
-                "best_epoch": best_epoch,
-                "best_validation_loss": best_loss,
-                "total_elapsed_s": perf_counter() - started,
-                "weight_final": {
-                    role: weight_statistics(value)
-                    for role, value in final_roles.items()
-                },
-                "training_run_id": cell["training_run_id"],
-                "training_cell_name": cell["name"],
-                "checkpoints": {
-                    role: {
-                        "filename": filename,
-                        "epoch": selected_epoch,
-                        "sha256": file_sha256(directory / filename),
-                    }
-                    for role, filename, selected_epoch in (
-                        ("best_validation", "weights.pth", best_epoch),
-                        ("final_epoch", "weights_final.pth", epochs),
-                    )
-                },
-            },
-        )
-
-    # Final capture above precedes loading the selected checkpoint's real tensors.
-    with torch.no_grad():
-        for name, value in model.parameter_map().items():
-            value.copy_(best_state[PARAMETERS[name]].to(device))
-    with model_execution(
-        model,
-        bundle,
-        directory / "best-validation",
-        kind="train",
-        seed=cfg["seed"],
-        settings={**cfg, "selected_epoch": best_epoch},
-        snapshot_stages=("end",),
+        result = train_native(bundle, initial, bindings, reference, cfg, directory)
+    init, history, end = observations.history(result, cfg, PARAMETERS)
+    with (directory / "metrics.jsonl").open("x") as handle:
+        for record in history:
+            handle.write(json.dumps(record, allow_nan=False) + "\n")
+    best_epoch = result.selected_checkpoint.data_state["epoch"]
+    best = history[best_epoch - 1]
+    selected = export_tensors(result.selected_checkpoint.parameters, cfg)
+    final = export_tensors(result.parameters, cfg)
+    save_selected_snapshot(bundle, result, directory / "best-validation")
+    tensors, checkpoints = {}, {}
+    for role, filename, epoch, state in (
+        ("best_validation", "weights.pth", best_epoch, selected),
+        ("final_epoch", "weights_final.pth", epochs, final),
     ):
-        pass
+        path = directory / filename
+        tensors[role] = portable_snapshots.save_weights(path, state)
+        checkpoints[role] = dict(
+            filename=filename, epoch=epoch, sha256=file_sha256(path)
+        )
+    write_json_atomic(
+        directory / "metrics.json",
+        dict(
+            config=cfg,
+            epochs=history,
+            init=init,
+            end=end,
+            precision=precision.report(),
+            checkpoint_tensors=tensors,
+            checkpoints=checkpoints,
+            protocol=dict(
+                training=result.metrics["execution_protocol"]["batch_encoding"],
+                validation=result.metrics["validation_protocol"]["batch_encoding"],
+                batching=dict(
+                    order="shuffle", remainder="keep", batch_size=cfg["batch_size"]
+                ),
+                rng_policy="batch_v1",
+                epoch_index_origin=0,
+                fused_optimizer="off",
+                nonfinite_gradient="error",
+                trainable=result.metrics["trainable_parameters"],
+                selection_policy=result.metrics["checkpoint_selection"]["policy"],
+                selection_values=result.metrics["selection_record"]["values"],
+            ),
+            environment=dict(
+                versions=environment["versions"],
+                dataset_files=environment["dataset_files"],
+                runtime=environment["runtime"],
+                hardware=torch.cuda.get_device_name(device)
+                if device.type == "cuda"
+                else platform.machine(),
+            ),
+            best_acc=best["acc"],
+            best_epoch=best_epoch,
+            best_validation_loss=best["test_loss"],
+            total_elapsed_s=perf_counter() - started,
+            weight_final={
+                role: weight_statistics(final[key])
+                for role, key in WEIGHT_ROLES.items()
+            },
+            training_run_id=cell["training_run_id"],
+            training_cell_name=cell["name"],
+        ),
+    )
 
 
+@precision.highest()
 def execution_identity():
     """Read-only source, backend and raw dataset identity for training retries."""
     import os
@@ -2229,7 +2391,7 @@ def execution_identity():
     import snnlab
 
     source = Path(snnlab.__file__).parent
-    raw = Path("/tmp/mnist/MNIST/raw")
+    raw = Path(os.environ.get("PINGLAB_DATASET_CACHE", "/tmp/mnist")) / "MNIST/raw"
     names = (
         "train-images-idx3-ubyte",
         "train-labels-idx1-ubyte",
@@ -2252,7 +2414,15 @@ def execution_identity():
             if p.is_file() and p.suffix in (".py", ".json")
         },
         "helper_source": {
-            module.__name__: file_sha256(Path(module.__file__)) for module in (recipe,)
+            module.__name__: file_sha256(Path(module.__file__))
+            for module in (
+                recipe,
+                precision,
+                portable_snapshots,
+                portable,
+                observations,
+                network_artifacts,
+            )
         },
         "training_source": file_sha256(Path(__file__)),
         "runtime": {
@@ -2274,197 +2444,6 @@ def execution_digest(identity):
     return hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-
-
-def train_epoch(
-    model, loader, optimizer, cfg, device, steps, seconds, sample_rates, rate_generator
-):
-    model.train()
-    loss_sum = 0.0
-    batch_count = 0
-    sample_count = 0
-    grad_sum = 0.0
-    grad_max = 0.0
-    skipped = 0
-    nan_batches = 0
-    for pixels, labels in loader:
-        pixels, labels = pixels.to(device), labels.to(device)
-        drive = encode_images_poisson(
-            pixels, steps, cfg["dt"], sample_rates(len(labels), rate_generator)
-        )
-        result = model({"drive": drive}, diagnostics=False)
-        scores = result.outputs["class_scores"]
-        if torch.isnan(scores).any():
-            optimizer.zero_grad()
-            nan_batches += 1
-            continue
-        loss = F.cross_entropy(scores, labels)
-        if cfg["fr_reg_upper_strength"]:
-            sample_rate = result.outputs["spk_e_count"].mean(1) / seconds
-            loss = (
-                loss
-                + cfg["fr_reg_upper_strength"]
-                * torch.relu(sample_rate - cfg["fr_reg_upper_target_hz"])
-                .square()
-                .mean()
-            )
-        optimizer.zero_grad()
-        loss.backward()
-        norm = float(
-            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["grad_clip"])
-        )
-        if np.isfinite(norm):
-            optimizer.step()
-            model.enforce_constraints()
-            loss_sum += float(loss.detach())
-            batch_count += 1
-            grad_sum += norm
-            grad_max = max(grad_max, norm)
-        else:
-            optimizer.zero_grad(set_to_none=True)
-            skipped += 1
-        sample_count += len(labels)
-    return {
-        "loss": loss_sum / max(batch_count, 1),
-        "samples": sample_count,
-        "grad_norm": grad_sum / max(batch_count, 1),
-        "grad_norm_max": grad_max,
-        "skipped_steps": skipped,
-        "nan_forward_batches": nan_batches,
-    }
-
-
-def validate_epoch(model, loader, cfg, device, steps, seconds, sample_rates):
-    model.eval()
-    correct = 0
-    total = 0
-    ce_sum = 0.0
-    e_sum = 0.0
-    i_sum = 0.0
-    margin = 0.0
-    confidence = 0.0
-    scale = 0.0
-    draws = []
-    output_spikes = 0.0
-    output_silent = 0
-    output_samples = 0
-    class_spikes = torch.zeros(cfg["n_out"], dtype=torch.float64)
-    by_rate = {}
-    with torch.no_grad():
-        for draw_index, (encoder_seed, rate_seed) in enumerate(
-            zip(
-                recipe.VALIDATION_ENCODER_SEEDS,
-                recipe.VALIDATION_RATE_SEEDS,
-                strict=True,
-            )
-        ):
-            encoder = torch.Generator().manual_seed(encoder_seed)
-            rate_rng = torch.Generator().manual_seed(rate_seed)
-            draw_correct = 0
-            draw_total = 0
-            draw_loss = 0.0
-            for pixels, labels in loader:
-                pixels, labels = pixels.to(device), labels.to(device)
-                sampled_rates = sample_rates(len(labels), rate_rng)
-                drive = encode_images_poisson(
-                    pixels, steps, cfg["dt"], sampled_rates, generator=encoder
-                )
-                result = model({"drive": drive}, diagnostics=False)
-                scores = result.outputs["class_scores"]
-                batch = len(labels)
-                loss = float(F.cross_entropy(scores, labels)) * batch
-                n_correct = int((scores.argmax(1) == labels).sum())
-                ce_sum += loss
-                draw_loss += loss
-                correct += n_correct
-                draw_correct += n_correct
-                total += batch
-                draw_total += batch
-                e_sum += (
-                    float(result.outputs["spk_e_count"].sum())
-                    / cfg["n_hidden"]
-                    / seconds
-                )
-                i_sum += (
-                    float(result.outputs["spk_i_count"].sum()) / cfg["n_inh"] / seconds
-                )
-                if cfg["readout_mode"] == "spike-count":
-                    out = scores.detach().cpu()
-                    per_sample = out.sum(1)
-                    output_spikes += float(per_sample.sum())
-                    output_silent += int((per_sample == 0).sum())
-                    output_samples += batch
-                    class_spikes += out.sum(0).double()
-                    realized = torch.as_tensor(sampled_rates).detach().cpu()
-                    if realized.ndim == 0:
-                        realized = realized.expand(batch)
-                    for rate in torch.unique(realized).tolist():
-                        mask = realized == rate
-                        bucket = by_rate.setdefault(
-                            float(rate),
-                            {
-                                "n_samples": 0,
-                                "n_correct": 0,
-                                "n_silent": 0,
-                                "n_spikes": 0.0,
-                            },
-                        )
-                        bucket["n_samples"] += int(mask.sum())
-                        bucket["n_correct"] += int(
-                            (out.argmax(1)[mask] == labels.detach().cpu()[mask]).sum()
-                        )
-                        bucket["n_silent"] += int((per_sample[mask] == 0).sum())
-                        bucket["n_spikes"] += float(per_sample[mask].sum())
-                z_true = scores.gather(1, labels[:, None]).squeeze(1)
-                other = scores.clone()
-                other.scatter_(1, labels[:, None], float("-inf"))
-                margin += float((z_true - other.max(1).values).sum())
-                confidence += float(scores.softmax(1).gather(1, labels[:, None]).sum())
-                scale += float(scores.abs().mean(1).sum())
-            draws.append(
-                {
-                    "draw": draw_index,
-                    "encoder_seed": encoder_seed,
-                    "input_rate_seed": rate_seed,
-                    "n_correct": draw_correct,
-                    "n_total": draw_total,
-                    "acc": 100 * draw_correct / draw_total,
-                    "test_loss": draw_loss / draw_total,
-                }
-            )
-    validation_loss = ce_sum / total
-    accuracy = 100 * correct / total
-    return {
-        "acc": accuracy,
-        "test_loss": validation_loss,
-        "test_rate_e": e_sum / total,
-        "test_rate_i": i_sum / total,
-        "test_margin": margin / total,
-        "test_confidence": confidence / total,
-        "test_logit_scale": scale / total,
-        "validation_draws": draws,
-        "test_output_spikes_per_sample": output_spikes / output_samples
-        if output_samples
-        else None,
-        "test_output_silent_fraction": output_silent / output_samples
-        if output_samples
-        else None,
-        "test_output_class_spike_fraction": (class_spikes / class_spikes.sum()).tolist()
-        if class_spikes.sum()
-        else [0.0] * cfg["n_out"]
-        if output_samples
-        else None,
-        "test_output_by_input_rate": [
-            {
-                "rate_hz": rate,
-                "n_samples": bucket["n_samples"],
-                "accuracy_pct": 100 * bucket["n_correct"] / bucket["n_samples"],
-                "spikes_per_sample": bucket["n_spikes"] / bucket["n_samples"],
-                "silent_fraction": bucket["n_silent"] / bucket["n_samples"],
-            }
-            for rate, bucket in sorted(by_rate.items())
-        ],
-    }
 
 
 if __name__ == "__main__":

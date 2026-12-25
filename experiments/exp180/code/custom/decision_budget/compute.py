@@ -4,11 +4,13 @@ import json
 import time
 from pathlib import Path
 
+from experiments.exp180.code.custom.checkpoints import diagnostic_provenance
 from experiments.exp180.code.custom.context import component, resolve
 
 ROOT = Path(__file__).resolve().parents[5]
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 from snnlab import extensions, lang, sim
 
 from experiments.exp180.code.custom.decision_budget import dataset, recipe
@@ -43,7 +45,7 @@ def load_sources(cfg):
     for kind in ("coba", "ping"):
         cell = kind + "__off__seed42"
         conf = json.loads(bank.file(cell, "config.json").read_text())
-        provenance = bank.details["bank_reuse"]["diagnostic_provenance"][cell]
+        provenance = diagnostic_provenance(bank, cell)
         pin = provenance["checkpoint"]
         expected = retained["source_checkpoints"][kind]
         if (
@@ -255,7 +257,8 @@ def execute(cfg, *, run_id=None):
                 },
             )
             with torch.inference_mode():
-                result = sim.simulate(
+                result = precision.native(
+                    sim.simulate,
                     bundle=bundle,
                     checkpoint=checkpoint_path,
                     input_bindings=[

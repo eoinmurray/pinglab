@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import snnlab
 import torch
+from libraries import scientific_precision as precision
 import torch.nn.functional as F
 from snnlab.lang import duration_steps
 from snnlab.sim import (
@@ -132,14 +133,15 @@ def load_evaluation(cfg):
     }
 
 
-def load_model(train_dir, cfg, protocol, bank_reference):
+def load_model(train_dir, cfg, protocol, bank_reference, cell):
     """Bind four validated tensors once per training cell; no simulator adapter."""
-    training = inputs.bank_configuration(train_dir)
+    training = inputs.bank_configuration(train_dir, cell)
     path, checkpoint = inputs.final_checkpoint(train_dir, training)
     state = inputs.checkpoint_tensors(path, training)
     bundle = recipe.author_network(cfg, training)
     model = GraphExecutor(
         plan_graph(bundle.graph),
+        precision=precision.POLICY,
         seed=training["seed"],
         surrogate_slope=training["surrogate_slope"],
     )
@@ -268,7 +270,8 @@ def infer_batches(model, training, cfg, data, *, recording, rasters=None, sample
             )
             # Each call resets all state. Native recording/replay operates on
             # emitted spikes, including their recurrent transmission.
-            result = model(
+            result = precision.forward(
+                model,
                 {"drive": drive.to(next(model.parameters()).device)},
                 diagnostics=sample is not None and recording == "spikes",
                 recording=(
@@ -462,7 +465,7 @@ def evaluate_jobs(bank, cfg, data, root, jobs, requests, artifacts):
     """One model and baseline per cell; only the two canonical zero arms reuse metrics."""
     for cell in dict.fromkeys(job["cell"] for job in jobs):
         model, training, identity, bundle = load_model(
-            bank.unit(cell), cfg, data["protocol"], bank.reference
+            bank.unit(cell), cfg, data["protocol"], bank.reference, cell
         )
         base_request = request(identity, recording="inhibitory_events")
         requests.append(base_request)
@@ -518,8 +521,9 @@ def evaluate_jobs(bank, cfg, data, root, jobs, requests, artifacts):
 
 
 def recordings(train_dir, cfg, data, bank_reference, requests, artifacts):
+    cell = recipe.cell_name(cfg["raster"]["seed"])
     model, training, identity, bundle = load_model(
-        train_dir, cfg, data["protocol"], bank_reference
+        train_dir, cfg, data["protocol"], bank_reference, cell
     )
     sample = cfg["raster"]["sample_index"]
     requests.append(request(identity, recording="inhibitory", sample=sample))

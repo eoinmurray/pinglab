@@ -40,8 +40,8 @@ def compute_evidence(repo, compute):
     cfg = configuration(compute)
     ref = compute.details["inputs"]["bank"]
     bank = source(repo, ref["run_id"], "compute", experiment="exp022", reference=ref)
-    contract = evidence.training_contract(bank.export)
-    checkpoints = evidence.checkpoints(bank.export, contract)
+    contract = evidence.training_contract(bank)
+    checkpoints = evidence.checkpoints(bank, contract)
     retained = load_json(compute.export / "evidence.json")
     from experiments.exp180.code.custom.participation.source_exp041_custom_evidence import (
         retained_contract,
@@ -51,7 +51,7 @@ def compute_evidence(repo, compute):
         "schema": "exp046.compute/v1",
         "config": cfg,
         "training_contract": retained_contract(
-            retained.get("training_contract"), contract, bank.export
+            retained.get("training_contract"), contract, bank
         ),
         "checkpoint_provenance": checkpoints,
     }:

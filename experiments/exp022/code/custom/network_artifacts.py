@@ -3,12 +3,10 @@
 Retain only the bundle, snapshot lifecycle and parameter readers used by this
 experiment. SNNLab owns snapshot metadata and parameter serialization."""
 
-from contextlib import contextmanager
 from pathlib import Path
 
-from snnlab import lang
-from snnlab.sim import SnapshotSpec
-from snnlab.sim.artifacts.snapshots import SnapshotSession
+import torch
+from snnlab import lang, sim
 
 
 def save_bundle(bundle, directory, *, visualise=False):
@@ -21,59 +19,42 @@ def save_bundle(bundle, directory, *, visualise=False):
     return directory
 
 
-@contextmanager
-def model_execution(
-    model,
-    bundle,
-    directory,
-    *,
-    kind="simulate",
-    seed=0,
-    protocol=None,
-    settings=None,
-    snapshot_stages=("start",),
-):
-    """Snapshot one scientific execution, including all its batches or time chunks.
+def parameter_file(bundle, parameters, destination, *, seed, device, performance):
+    """Adapt the four active weights to the receiving graph's state dict."""
+    built = sim.build(bundle=bundle, seed=seed, device=device, performance=performance)
+    if set(built.model.parameter_map()) != set(parameters):
+        raise ValueError("Unexpected native parameter membership")
+    with torch.no_grad():
+        for name, value in built.model.parameter_map().items():
+            source = torch.as_tensor(parameters[name], device=value.device)
+            if value.shape != source.shape or value.dtype != source.dtype:
+                raise ValueError(f"Different shape or precision for {name}")
+            value.copy_(source)
+    torch.save(built.model.state_dict(), destination)
 
-    Use SNNLab's native lifecycle for this experiment's custom loop. Simulation
-    retains start evidence only; training explicitly requests end evidence.
-    SNNLab owns metadata and parameter serialization.
-    """
-    from snnlab.sim.requests.spec import ExecutionSpec
 
-    if snapshot_stages not in (("start",), ("end",), ("start", "end")):
-        raise ValueError("snapshot_stages must be start, end, or start/end")
-    stage = "both" if len(snapshot_stages) == 2 else snapshot_stages[0]
-    directory = Path(directory)
+def save_selected_snapshot(bundle, result, directory):
+    """Export the selected epoch without rerunning or mutating the final model."""
+    selected = result.selected_checkpoint
     save_bundle(bundle, directory / "network.bundle")
-    device = str(next(iter(model.parameter_map().values())).device)
-    spec = ExecutionSpec(
-        kind=kind,
-        graph=bundle.graph,
-        training=bundle.training,
-        seed=seed,
-        device=device,
-        protocol=protocol or {},
-        options=settings or {},
-        snapshot=SnapshotSpec(
-            directory if stage == "both" else directory / stage,
-            stage=stage,
-            parameters=True,
-        ),
+    metadata = result.snapshots["end"].metadata
+    execution = dict(
+        metadata["execution"],
+        completed_updates=selected.completed_updates,
+        selected_epoch=selected.data_state["epoch"],
+        role="best_validation",
     )
-    session = SnapshotSession(
-        spec,
-        model,
-        kind=kind,
-        protocol=spec.protocol,
-        training=bundle.training,
-        device_resolved=device,
+    sim.write_run_snapshot(
+        directory / "end",
+        sim.RunSnapshot(dict(metadata, execution=execution), selected.parameters),
     )
-    if "start" in snapshot_stages:
-        session.capture("start")
-    yield session
-    if "end" in snapshot_stages:
-        session.capture("end")
+
+
+def _base_artifacts(root, filename):
+    # Each TR-02 student records its own circuits and start/end snapshot policy.
+    for path in root.rglob(filename):
+        if not path.is_relative_to(root / "students"):
+            yield path
 
 
 def record_snapshot_policy(run):
@@ -83,7 +64,7 @@ def record_snapshot_policy(run):
     policies = run.details.setdefault("scientific_artifacts", {}).setdefault(
         "snapshot_stages", {}
     )
-    for path in run.export.rglob("snapshot.json"):
+    for path in _base_artifacts(run.export, "snapshot.json"):
         metadata = json.loads(path.read_text())
         if metadata.get("schema") != "snnlab.run-snapshot/v1":
             continue
@@ -98,7 +79,7 @@ def save_circuits(run):
     import json
 
     layouts = set()
-    for path in sorted(run.export.rglob("manifest.json")):
+    for path in sorted(_base_artifacts(run.export, "manifest.json")):
         metadata = json.loads(path.read_text())
         if metadata.get("schema") != "snnlang.bundle/v1":
             continue

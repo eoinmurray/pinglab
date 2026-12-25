@@ -76,7 +76,7 @@
 </figcaption>
 </figure></section>
 <section class="slide slide--figure" aria-labelledby="ceilings">
-<h2 id="ceilings">TR02 Training with spike penalty</h2>
+<h2 id="ceilings">TR02. Training with a spike penalty</h2>
 <figure class="panel-figure" id="figure-5">
 <div class="figure-visual"><span class="figure-number">Figure 5</span><img loading="lazy" decoding="async" src="assets/figures/ceilings.svg" alt="A. Without a penalty, PING and COBA reach about 90% validation accuracy. Adding artificial inhibition to COBA lowers accuracy before fine-tuning. B1. PING retains higher accuracy at tight targets. B2. PING also fires faster at those targets."></div>
 <figcaption class="panel-captions">
@@ -89,10 +89,16 @@
 </div>
 </figcaption>
 </figure></section>
+<section class="slide slide--figure" aria-labelledby="artificial">
+<h2 id="artificial">TR02. Fine-tuning with artificial inhibition</h2>
+<figure class="panel-figure" id="figure-6">
+<div class="figure-visual"><span class="figure-number">Figure 6</span><img loading="lazy" decoding="async" src="assets/figures/artificial.svg" alt="A. Accuracy with artificial inhibition falls from 86.1% to 61.6% as the target tightens. B. Blue artificial inhibitory inputs above black excitatory spikes for digit 0 in the fine-tuned COBA network without a firing-rate penalty."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> Replacing feedback</h3><p>For each target, we start from the seed-42 COBA weights at epoch 50. A frozen PING teacher sets the strength of independent inhibitory events for each image.</p><p>After ten fine-tuning epochs, selected accuracy is 61.6% at 1 Hz. One seed and a different training history limit comparison with the original networks.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 without a rate penalty</h3><p>The model (seed 42, epoch 10) classified the first validation zero correctly. Black dots show excitatory spikes. Blue dots show artificial inhibitory inputs reconstructed from the replay seed. Each blue row corresponds to one excitatory target.</p></section></figcaption>
+</figure></section>
 <section class="slide slide--figure" aria-labelledby="decay">
 <h2 id="decay">TR03. Training with different inhibitory decay</h2>
-<figure class="panel-figure" id="figure-6">
-<div class="figure-visual"><span class="figure-number">Figure 6</span><img loading="lazy" decoding="async" src="assets/figures/decay.svg" alt="A. Mean PING validation accuracy falls from 91.0% at 4.5 ms to 79.7% at 27 ms. B and C compare spikes in response to digit 0 at those two decay times."></div>
+<figure class="panel-figure" id="figure-7">
+<div class="figure-visual"><span class="figure-number">Figure 7</span><img loading="lazy" decoding="async" src="assets/figures/decay.svg" alt="A. Mean PING validation accuracy falls from 91.0% at 4.5 ms to 79.7% at 27 ms. B and C compare spikes in response to digit 0 at those two decay times."></div>
 <figcaption class="panel-captions">
 <section class="panel-caption"><h3><span class="panel-letter">A</span> GABA decay time</h3><p>We trained PING on 10% of MNIST without a spike penalty. The line connects the mean validation accuracies across three seeds at each decay time. Circles show individual runs.</p><p>Mean accuracy falls from 91.0% to 79.7% as inhibition lasts longer.</p></section>
 <section class="panel-caption"><h3><span class="panel-letter">B–C</span> Fast and slow inhibition</h3><p>Both rasters show the same digit 0 for 200 ms after training (seed 42). Each dot marks an excitatory (black) or inhibitory (red) spike.</p></section>
@@ -100,8 +106,8 @@
 </figure></section>
 <section class="slide slide--figure" aria-labelledby="step">
 <h2 id="step">TR04. Training with different timesteps</h2>
-<figure class="panel-figure" id="figure-7">
-<div class="figure-visual"><span class="figure-number">Figure 7</span><img loading="lazy" decoding="async" src="assets/figures/step.svg" alt="Across five integration timesteps from 0.05 to 0.6 ms, validation accuracy stays near 89%. Mean excitatory firing rises from 14.0 Hz to 16.7 Hz."></div>
+<figure class="panel-figure" id="figure-8">
+<div class="figure-visual"><span class="figure-number">Figure 8</span><img loading="lazy" decoding="async" src="assets/figures/step.svg" alt="Across five integration timesteps from 0.05 to 0.6 ms, validation accuracy stays near 89%. Mean excitatory firing rises from 14.0 Hz to 16.7 Hz."></div>
 <figcaption class="panel-captions">
 <section class="panel-caption"><h3>Changing the timestep</h3><p>We trained PING separately at each timestep. Each recurrent connection delays spikes by one step, so increasing the timestep also lengthens the feedback delay.</p></section>
 <section class="panel-caption"><h3>Accuracy and firing rate</h3><p>Mean validation accuracy stays within one percentage point across the sweep. The mean excitatory firing rate rises from 14.0 Hz at 0.05 ms to 16.3 Hz at 0.1 ms, then changes little.</p><p>Both curves show epoch 50. Error bars give one standard error across three seeds.</p></section>
@@ -109,8 +115,8 @@
 </figure></section>
 <section class="slide slide--figure" aria-labelledby="learning">
 <h2 id="learning">TR05. Training at different initial weight distributions</h2>
-<figure class="panel-figure" id="figure-8">
-<div class="figure-visual"><span class="figure-number">Figure 8</span><img loading="lazy" decoding="async" src="assets/figures/learning.svg" alt="Frozen PING has the strongest rhythmicity and highest inhibitory firing rate. Training recurrent weights reduces rhythmicity and increases excitatory firing. Final validation accuracy is shown above each group."></div>
+<figure class="panel-figure" id="figure-9">
+<div class="figure-visual"><span class="figure-number">Figure 9</span><img loading="lazy" decoding="async" src="assets/figures/learning.svg" alt="Frozen PING has the strongest rhythmicity and highest inhibitory firing rate. Training recurrent weights reduces rhythmicity and increases excitatory firing. Final validation accuracy is shown above each group."></div>
 <figcaption class="panel-captions">
 <section class="panel-caption"><h3>Recurrent weights</h3><p>Frozen keeps the PING feedback weights fixed. The other networks learn both directions of the loop, starting at standard PING strength, 10% of that strength or zero.</p></section>
 <section class="panel-caption"><h3>Rhythmicity and firing</h3><p>Black bars show the contrast between a peak and trough in the autocorrelation of excitatory spikes. Higher contrast indicates a stronger rhythm. Outlined bars show excitatory (E) and inhibitory (I) firing rates.</p></section>
@@ -119,20 +125,14 @@
 </figure></section>
 <section class="slide slide--figure" aria-labelledby="variable">
 <h2 id="variable">TR06. Training with variable input rates</h2>
-<figure class="panel-figure" id="figure-9">
-<div class="figure-visual"><span class="figure-number">Figure 9</span><img loading="lazy" decoding="async" src="assets/figures/variable.svg" alt="Three PING learning curves finish near 67% validation accuracy."></div>
+<figure class="panel-figure" id="figure-10">
+<div class="figure-visual"><span class="figure-number">Figure 10</span><img loading="lazy" decoding="async" src="assets/figures/variable.svg" alt="Three PING learning curves finish near 67% validation accuracy."></div>
 <figcaption class="panel-captions"><section class="panel-caption"><h3>Varying the sensory drive</h3><p>Each presentation draws an input rate from a discrete set spanning 0.5 to 25 Hz. The output neuron with the most spikes supplies the prediction.</p><p>Mean selected accuracy is 66.8%. The input distribution, readout rule and initial readout weights all change together.</p></section></figcaption>
 </figure></section>
 <section class="slide slide--figure" aria-labelledby="strength">
 <h2 id="strength">TR07. Training at different scale initial input weight scales</h2>
-<figure class="panel-figure" id="figure-10">
-<div class="figure-visual"><span class="figure-number">Figure 10</span><img loading="lazy" decoding="async" src="assets/figures/strength.svg" alt="Mean validation accuracy stays near 77% across all four input weight scales."></div>
-<figcaption class="panel-captions"><section class="panel-caption"><h3>Weak to strong inputs</h3><p>The initial input scale varies eighteenfold. Every network trains with a 1 Hz excitatory rate target.</p><p>The line connects the means across three seeds. Accuracy stays between 76.6% and 77.1%. This comparison concerns the trained classifier. It does not measure how many neurons each input recruits.</p></section></figcaption>
-</figure></section>
-<section class="slide slide--figure" aria-labelledby="artificial">
-<h2 id="artificial">TR08. Training with artificial I</h2>
 <figure class="panel-figure" id="figure-11">
-<div class="figure-visual"><span class="figure-number">Figure 11</span><img loading="lazy" decoding="async" src="assets/figures/artificial.svg" alt="A. Accuracy with artificial inhibition falls from 86.1% to 61.6% as the target tightens. B. Blue artificial inhibitory inputs above black excitatory spikes for digit 0 in the fine-tuned COBA network without a firing-rate penalty."></div>
-<figcaption class="panel-captions"><section class="panel-caption"><h3><span class="panel-letter">A</span> Replacing feedback</h3><p>Each COBA student starts from its final TR02 checkpoint. A frozen PING teacher sets the strength of independent inhibitory events for each image.</p><p>After ten fine-tuning epochs, selected accuracy is 61.6% at 1 Hz. One seed and a different training history limit comparison with the original networks.</p></section><section class="panel-caption"><h3><span class="panel-letter">B</span> Digit 0 without a rate penalty</h3><p>The model (seed 42, epoch 10) classified the first validation zero correctly. Black dots show excitatory spikes. Blue dots show artificial inhibitory inputs reconstructed from the replay seed. Each blue row corresponds to one excitatory target.</p></section></figcaption>
+<div class="figure-visual"><span class="figure-number">Figure 11</span><img loading="lazy" decoding="async" src="assets/figures/strength.svg" alt="Mean validation accuracy stays near 77% across all four input weight scales."></div>
+<figcaption class="panel-captions"><section class="panel-caption"><h3>Weak to strong inputs</h3><p>The initial input scale varies eighteenfold. Every network trains with a 1 Hz excitatory rate target.</p><p>The line connects the means across three seeds. Accuracy stays between 76.6% and 77.1%. This comparison concerns the trained classifier. It does not measure how many neurons each input recruits.</p></section></figcaption>
 </figure></section>
 </main><small class="demolab-version" data-demolab-version="8.1.0" aria-label="Demolab version 8.1.0">Demolab v8.1.0</small></body></html>

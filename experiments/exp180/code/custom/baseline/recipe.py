@@ -785,12 +785,12 @@ def inference_request(training, job):
     return request
 
 
-def dynamics_configuration(baseline_analysis="exp025-r016-analyse"):
+def dynamics_configuration(baseline_analysis, bank_run):
     """Small frozen TR01 diagnostic, using the Figure 3 digit-zero image."""
     return dict(
         schema="exp025.tr01-dynamics/v1",
         baseline_analysis=baseline_analysis,
-        bank_run="exp022-r038-compute",
+        bank_run=bank_run,
         models=["coba", "ping"],
         seed=42,
         checkpoint_role="final_epoch",

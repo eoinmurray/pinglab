@@ -35,7 +35,10 @@ TARGET_ACCURACY_PCT = 80.0
 UNIT = "ping__tg6__seed42"
 CHECKPOINT_ROLE = "final_epoch"
 CHECKPOINT_FILE = "weights_final.pth"
-CHECKPOINT_SHA256 = "34a94d90e652059ef754a214670d2fe642af504a6fcc01380d33bd22854278c6"
+ARCHIVE_BANK = "exp022-r001-compute"
+ARCHIVE_CHECKPOINT_SHA256 = (
+    "34a94d90e652059ef754a214670d2fe642af504a6fcc01380d33bd22854278c6"
+)
 PARAMETERS = {
     "input_to_E.weight": "W_ff.0",
     "E_to_I.weight": "W_ei.1",
@@ -115,7 +118,7 @@ def configuration(protocol="benchmark", image_indices=None):
         model_seed=0,
         device="cpu",
         torch_threads=1,
-        performance=dict(compile_mode=None),
+        performance=dict(compile_mode=None, precision="highest"),
         seeds=SEEDS if protocol == "trajectories" else ACCURACY_SEEDS,
         execution_batch_images=1
         if protocol == "trajectories"
@@ -130,7 +133,7 @@ def configuration(protocol="benchmark", image_indices=None):
         cross_rate_pairing="same per-image/draw random uniforms thresholded at each rate",
         checkpoint_unit=UNIT,
         checkpoint_role=CHECKPOINT_ROLE,
-        checkpoint_sha256=CHECKPOINT_SHA256,
+        checkpoint_sha256=None,
         checkpoint_epoch=50,
         biological_defaults=dict(
             capacitance_nf=[1.0, 0.5],

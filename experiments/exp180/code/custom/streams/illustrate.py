@@ -46,7 +46,7 @@ def write_showcase(bank, run, contract, *, inference_configuration=None):
     worker = Inference(
         bank, run.directory, inference_configuration or recipe.configuration()
     )
-    train = bank.export / recipe.training_cell_name(recipe.SEEDS[0])
+    train = bank.unit(recipe.training_cell_name(recipe.SEEDS[0]))
     candidates, selected = [], {}
     for index in range(recipe.SHOWCASE_CANDIDATE_LIMIT):
         digit_seed = recipe.SHOWCASE_DIGIT_SEED_BASE + index
@@ -63,7 +63,7 @@ def write_showcase(bank, run, contract, *, inference_configuration=None):
             train,
             spikes,
             tuple(boundaries[:-1]),
-            run.scratch / "candidates" / f"candidate-{index:03d}",
+            run.scratch / "simulations" / "candidates" / f"candidate-{index:03d}",
             "rasters",
         )
         arrays: dict[str, np.ndarray] = {
@@ -83,7 +83,9 @@ def write_showcase(bank, run, contract, *, inference_configuration=None):
         }
         candidates.append(summary)
         print(f"Candidate {index}: {sum(correct)}/5", flush=True)
-        for name, target in recipe.SHOWCASE_TARGETS.items():
+        # Candidate zero is the published example. Keep it even if its score changes.
+        targets = {**recipe.SHOWCASE_TARGETS, "original": summary["n_correct"]}
+        for name, target in targets.items():
             if name not in selected and summary["n_correct"] == target:
                 folder = run.export / "streams" / name
                 folder.mkdir(parents=True)
@@ -100,10 +102,10 @@ def write_showcase(bank, run, contract, *, inference_configuration=None):
                     },
                 )
                 selected[name] = index
-        if set(selected) == set(recipe.SHOWCASE_TARGETS):
+        if recipe.SHOWCASE_TARGETS.keys() <= selected.keys():
             break
-    if set(selected) != set(recipe.SHOWCASE_TARGETS):
-        raise RuntimeError("showcase candidate limit did not satisfy both targets")
+    for name in recipe.SHOWCASE_TARGETS:
+        selected.setdefault(name, None)
     saved = {
         "schema": configuration["schema"],
         "configuration": configuration,

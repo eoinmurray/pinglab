@@ -10,6 +10,7 @@ import os
 
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 import torch.nn.functional as F
 from snnlab.lang import duration_steps
 from snnlab.sim import (
@@ -186,6 +187,7 @@ def initial_draws(training, *, ei_strength=None):
 def bind_model(bundle, training, state, *, scale=1.0, fresh_loop=None, device=None):
     model = GraphExecutor(
         plan_graph(bundle.graph),
+        precision=precision.POLICY,
         seed=training["seed"],
         surrogate_slope=training["surrogate_slope"],
     )
@@ -266,7 +268,8 @@ def _run_inference_batches(
                     for field, value in row.items():
                         saved[field] += value
             else:
-                result = model(
+                result = precision.forward(
+                    model,
                     {"drive": drive},
                     diagnostics=snapshot,
                     recording=recording,

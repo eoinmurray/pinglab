@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT), str(ROOT / "libraries")]
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 from scipy.signal import lfilter
 from sklearn.model_selection import train_test_split
 from snnlab import extensions, sim
@@ -731,7 +732,7 @@ def source_bank(cfg, *, root=None):
 def load_source(cfg):
     if not cfg.get("source_run"):
         raise ValueError(
-            "TR-08 requires an explicit --source exp022 bank or compact export"
+            "TR-02 fine-tuning requires an explicit --source exp022 bank or compact export"
         )
     bank, _ = source_bank(cfg)
     provenance = (
@@ -814,6 +815,8 @@ def check_calibration_configuration(previous, cfg):
 
 def reuse_calibration(source, cfg, ids, pixels, labels, snapshot):
     """Reuse only an explicit, authenticated and scientifically compatible input."""
+    if source.file("retention.json").is_file():
+        raise ValueError("Cannot reuse a calibration audit sample for training")
     check_calibration_configuration(source.details["execution"]["configuration"], cfg)
     with np.load(source.file("dataset.npz")) as data:
         for key, expected in (
@@ -1060,24 +1063,18 @@ def encode_native(
 def performance(cfg, *, calibration=False):
     return sim.Performance(
         compile_mode=cfg["compile_mode"],
-        precision="highest" if calibration else cfg["precision"],
+        precision=precision.POLICY,
     )
 
 
 def parameter_file(bundle, parameters, cfg, destination):
     """Adapt the pinned legacy weight names to a native inference checkpoint."""
-    built = sim.build(
-        bundle=bundle,
-        seed=cfg["seed"],
-        device=cfg["device"],
-        performance=performance(cfg),
+    from experiments.exp022.code.custom import network_artifacts
+
+    network_artifacts.parameter_file(
+        bundle, parameters, destination, seed=cfg["seed"],
+        device=cfg["device"], performance=performance(cfg),
     )
-    if set(built.model.parameter_map()) != set(parameters):
-        raise ValueError("Unexpected native parameter membership")
-    with torch.no_grad():
-        for name, value in built.model.parameter_map().items():
-            value.copy_(torch.as_tensor(parameters[name], device=value.device))
-    torch.save(built.model.state_dict(), destination)
 
 
 def dataset_encoder(bundle, cfg):
@@ -1191,7 +1188,8 @@ def calibrate_dataset(
                 )
             )
             if model is None:
-                result = sim.simulate(
+                result = precision.native(
+                    sim.simulate,
                     bundle=bundle,
                     checkpoint=checkpoint,
                     input_bindings=[sim.DenseArrayBinding("drive", drive)],
@@ -1206,7 +1204,8 @@ def calibrate_dataset(
                 )
                 model = result.model
             else:
-                result = model(
+                result = precision.forward(
+                    model,
                     {"drive": drive},
                     diagnostics=False,
                     retain_parameters=False,
@@ -1331,7 +1330,8 @@ def record_selected(
     encoder = dataset_encoder(observed, {**cfg, "final_training_draw": 0})
     binding = dataset_binding(dataset, encoder, "validation", range(start, stop))
     tick = time.perf_counter()
-    result = sim.simulate(
+    result = precision.native(
+        sim.simulate,
         bundle=observed,
         checkpoint=checkpoint,
         input_bindings=[binding],
@@ -1437,7 +1437,8 @@ def evaluate_final_training(bundle, checkpoint, dataset, encoder, cfg):
     tick = time.perf_counter()
     binding = dataset_binding(dataset, encoder, "train", range(cfg["train_images"]))
     with torch.no_grad():
-        result = sim.simulate(
+        result = precision.native(
+            sim.simulate,
             bundle=bundle,
             checkpoint=checkpoint,
             input_bindings=[binding],
@@ -1469,16 +1470,25 @@ def evaluate_final_training(bundle, checkpoint, dataset, encoder, cfg):
     )
 
 
-def train_student(run, bank, pins, *, rate_target_hz):
-    """Train a seed-42 student from the same candidate bank."""
+@precision.highest()
+def train_student(run, bank, pins, *, rate_target_hz, seed):
+    """Fine-tune a COBA model with its same-target, same-seed PING teacher."""
     started = time.perf_counter()
     cfg = recipe.artificial_configuration(
-        device=os.environ.get("SNNLAB_DEVICE", "cpu"),
-        threads=int(os.environ.get("OMP_NUM_THREADS", "1")),
+        device="cuda",
+        threads=8,
         compile_mode="auto",
         rate_target_hz=rate_target_hz,
-        seed=42,
+        seed=seed,
         source_run=bank.run_id,
+    )
+    if (
+        os.environ.get("SNNLAB_DEVICE", "cuda") != "cuda"
+        or not torch.cuda.is_available()
+    ):
+        raise RuntimeError("TR-02 fine-tuning requires CUDA")
+    cfg["retention_estimate"] = (
+        "Portable TR-02 student with full replay and 70 calibration rows"
     )
     cfg["profile_encoding"] = False
     profile = False
@@ -1539,9 +1549,8 @@ def train_student(run, bank, pins, *, rate_target_hz):
         if cfg["inhibition_method"] == recipe.ARTIFICIAL_TEACHER_COUNT_METHOD
         else {}
     )
-    path = run.export / "dataset.npz"
-    np.savez_compressed(
-        path,
+    path = run.scratch / "dataset.npz"
+    data = dict(
         ids=ids,
         features=pixels[ids],
         labels=labels[ids],
@@ -1551,8 +1560,8 @@ def train_student(run, bank, pins, *, rate_target_hz):
         amplitude=amplitude,
         **count_arrays,
     )
-    np.savez_compressed(
-        run.export / "calibration.npz",
+    np.savez(path, **data)
+    calibration = dict(
         ids=ids,
         teacher_i_spike_count=i_count,
         teacher_i_rate_hz=i_rate,
@@ -1571,7 +1580,8 @@ def train_student(run, bank, pins, *, rate_target_hz):
     validation_binding = dataset_binding(
         path, encoder, "validation", range(len(train), len(ids))
     )
-    result = sim.train(
+    result = precision.native(
+        sim.train,
         bundle=bundle,
         weights=sim.WeightInitialization(params),
         input_bindings=[training],
@@ -1627,6 +1637,10 @@ def train_student(run, bank, pins, *, rate_target_hz):
     replay = record_selected(
         run, result.selected_checkpoint.parameters, path, cfg, best_epoch
     )
+    from experiments.exp022.code.custom.portable import retain_calibration
+
+    retain_calibration(run.export, data, calibration, cfg)
+    path.unlink()
     timings = dict(
         calibration_seconds=calibration_seconds,
         training_seconds=result.metrics["training_timing"]["total_s"],
@@ -1656,9 +1670,11 @@ def train_student(run, bank, pins, *, rate_target_hz):
     }
     run.details["execution"].update(
         no_simulation=False,
+        hardware=torch.cuda.get_device_name(),
         elapsed_seconds=timings["compute_seconds"],
         timings=timings,
     )
+    run.details["execution"]["precision"] = precision.report()
     return cfg
 
 

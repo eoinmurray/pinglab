@@ -40,7 +40,7 @@ def compute_evidence(repo, run):
     cfg = configuration(run)
     pin = run.details["inputs"]["bank"]
     bank = source(repo, pin["run_id"], "compute", experiment="exp022", reference=pin)
-    contract = evidence.training_contract(bank.export)
+    contract = evidence.training_contract(bank)
     # Historical v4 imports retained this metadata envelope in the payload.
     # Validate it when present, but future compute runs keep execution metadata
     # solely in run.json and export only scientific outputs.

@@ -19,15 +19,18 @@ class Task:
     seconds: float | None
     needs: tuple[str, ...] = ()
 
-    @property
-    def pins(self):
+    def source_pins(self, banks, training):
         if self.bank is None:
             return ()
-        extra = TRAINING if self.protocol in ("exp171", "exp174") else ()
-        return (SOURCES["exp022"][self.bank], *extra)
+        extra = training if self.protocol in ("exp171", "exp174") else ()
+        return (banks[self.bank], *extra)
+
+    @property
+    def pins(self):
+        return self.source_pins(SOURCES["exp022"], TRAINING)
 
 
-# Archival wall times in seconds, excluding packaging and TR-08 training.
+# Archival wall times in seconds, excluding packaging and TR-02 fine-tuning.
 TASKS = dict(
     coupling=Task("exp054", None, (2,), 457),
     mean_field=Task("exp117", None, (2,), 30),
@@ -53,12 +56,35 @@ def adapter(name, phase):
     return import_module(f"experiments.exp180.code.custom.{name}.{phase}")
 
 
-def configuration():
+def configuration(*, live_bank=None, students=(), legacy=True):
+    """Keep v21 archival pins or bind all bank roles to one verified v9 bank."""
+    if live_bank is None:
+        if students:
+            raise ValueError("Student records require their parent bank")
+        banks, students = SOURCES["exp022"][:3], TRAINING
+        inputs = SOURCES["exp022"]
+    else:
+        if legacy or len(students) != 6 or len(set(students)) != 6:
+            raise ValueError("Live input requires six distinct nested students")
+        banks = (live_bank,) * 3
+        inputs = (live_bank, *students)
     return dict(
-        schema="exp180.recipe/v21",
-        sources={k: list(v) for k, v in SOURCES.items()},
+        schema="exp180.recipe/v21" if legacy else "exp180.recipe/v22",
+        **(
+            {}
+            if legacy
+            else dict(
+                source_mode="archive" if live_bank is None else "live",
+                precision="highest",
+            )
+        ),
+        sources={"exp022": list(inputs)},
         tasks={
-            k: dict(pins=list(v.pins), needs=list(v.needs), figures=list(v.figures))
+            k: dict(
+                pins=list(v.source_pins(banks, students)),
+                needs=list(v.needs),
+                figures=list(v.figures),
+            )
             for k, v in TASKS.items()
         },
         tau_grid_ms=[4.5, 6.0, 9.0, 12.0, 18.0, 27.0],

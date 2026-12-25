@@ -48,10 +48,9 @@ def configuration(run):
     return cfg
 
 
-def bank_configuration(directory):
+def bank_configuration(directory, name):
     """Read the supported bank's scientific fields, never a simulator config."""
     cfg = load_json(directory / "config.json")
-    name = directory.name
     seed = next((seed for seed in recipe.SEEDS if recipe.cell_name(seed) == name), None)
     if seed is None:
         raise ValueError(f"unregistered training cell: {name}")
@@ -117,6 +116,7 @@ def bank_configuration(directory):
 
 def final_checkpoint(directory, training):
     """Authenticate the registered final epoch; no selection or fallback."""
+    name = training["training_cell_name"]
     metrics = load_json(directory / "metrics.json")
     row = metrics.get("checkpoints", {}).get(recipe.CHECKPOINT_ROLE)
     if (
@@ -125,9 +125,9 @@ def final_checkpoint(directory, training):
         or type(row.get("epoch")) is not int
         or row["epoch"] != training["epochs"]
         or metrics.get("config", {}).get("epochs") != training["epochs"]
-        or metrics.get("training_cell_name", directory.name) != directory.name
+        or metrics.get("training_cell_name", directory.name) != name
     ):
-        raise ValueError(f"{directory.name}: invalid final checkpoint registration")
+        raise ValueError(f"{name}: invalid final checkpoint registration")
     digest = row.get("sha256")
     if (
         not isinstance(digest, str)
@@ -142,7 +142,7 @@ def final_checkpoint(directory, training):
     if file_sha256(path) != digest:
         raise ValueError(f"Checkpoint identity mismatch: {path}")
     return path, {
-        "training_cell": directory.name,
+        "training_cell": name,
         "role": recipe.CHECKPOINT_ROLE,
         "filename": path.name,
         "epoch": row["epoch"],
@@ -180,7 +180,7 @@ def bank_evidence(bank):
     for seed in recipe.SEEDS:
         name = recipe.cell_name(seed)
         directory = bank.unit(name)
-        cfg = bank_configuration(directory)
+        cfg = bank_configuration(directory, name)
         _, checkpoint = final_checkpoint(directory, cfg)
         configs[name] = cfg
         checkpoints.append(checkpoint)

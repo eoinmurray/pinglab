@@ -17,7 +17,7 @@ def configuration(**overrides):
     cfg = dict(
         source_run=None,
         training_run=None,
-        bank_run="exp022-r038-compute",
+        bank_run=None,
         samples=1000,
         batch_size=16,
         manuscript_batch_size=64,

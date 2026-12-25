@@ -31,6 +31,7 @@ def configuration(*, source_run, source_digest):
         accuracy_batch_size=64,
         accuracy_sample_seed=42,
         accuracy_encoder_seed=20260415,
+        raster_encoder_seed=20260415,
         accuracy_draws=1,
         accuracy_partition="official MNIST test partition; uniform without replacement, no stratification",
         accuracy_protocol="Manuscript Figure 3D / exp025: fixed 1000-image subset, seed 42; CPU encoder 20260415, batch 64",

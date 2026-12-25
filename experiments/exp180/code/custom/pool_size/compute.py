@@ -5,6 +5,7 @@ import json
 import time
 from pathlib import Path
 
+from experiments.exp180.code.custom.checkpoints import diagnostic_provenance
 from experiments.exp180.code.custom.context import component, resolve
 
 ROOT = Path(__file__).resolve().parents[5]
@@ -14,6 +15,7 @@ from snnlab import sim
 
 from experiments.exp180.code.custom.pool_size import recipe
 from experiments.recordings import file_sha256
+from libraries import scientific_precision as precision
 
 
 def load_source(cfg):
@@ -28,7 +30,7 @@ def load_source(cfg):
     )
     cell = cfg["source_cell"]
     conf = json.loads(source.file(cell, "config.json").read_text())
-    provenance = source.details["bank_reuse"]["diagnostic_provenance"][cell]
+    provenance = diagnostic_provenance(source, cell)
     pin = provenance["checkpoint"]
     path = source.file(cell, pin["filename"])
     if (
@@ -78,7 +80,6 @@ def load_source(cfg):
         input_rate_hz=conf["input_rate"],
         tau_ampa_ms=conf["tau_ampa_ms"],
         tau_gaba_ms=conf["tau_gaba_ms"],
-        encoder_seeds=conf["validation_encoder_draws"]["encoder_seeds"],
         readout_tau_ms=2.0,
         readout_threshold=1.0,
         surrogate_slope=conf["surrogate_slope"],
@@ -176,7 +177,7 @@ def execute(cfg, *, run_id=None):
     pixels, labels = pixels[probe : probe + 1], labels[probe : probe + 1]
     cfg.update(
         evaluation_images=1,
-        encoder_seeds=cfg["encoder_seeds"][:1],
+        encoder_seeds=[cfg["raster_encoder_seed"]],
         raster_probe_index=0,
         source_validation_index=probe,
         protocol="single_matched_digit_zero",
@@ -191,7 +192,7 @@ def execute(cfg, *, run_id=None):
         cfg["steps"],
         cfg["dt_ms"],
         cfg["input_rate_hz"],
-        generator=torch.Generator().manual_seed(cfg["encoder_seeds"][0]),
+        generator=torch.Generator().manual_seed(cfg["raster_encoder_seed"]),
     )
     cfg["input_sha256"] = hashlib.sha256(drive.numpy().tobytes()).hexdigest()
     performance = sim.Performance(
@@ -237,7 +238,8 @@ def execute(cfg, *, run_id=None):
                     )
 
             with torch.inference_mode():
-                result = sim.simulate(
+                result = precision.native(
+                    sim.simulate,
                     bundle=bundle,
                     checkpoint=checkpoint_path,
                     input_bindings=[sim.DenseArrayBinding("drive", drive)],
@@ -292,7 +294,8 @@ def execute(cfg, *, run_id=None):
                     batch_hashes.append(
                         hashlib.sha256(accuracy_drive.numpy().tobytes()).hexdigest()
                     )
-                    accuracy_result = result.model(
+                    accuracy_result = precision.forward(
+                        result.model,
                         {"drive": accuracy_drive},
                         diagnostics=False,
                         retain_parameters=False,

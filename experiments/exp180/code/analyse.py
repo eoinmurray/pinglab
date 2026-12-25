@@ -572,7 +572,7 @@ def measure(export, records, scratch):
     entries = load_json(export / "tasks.json")
     if (
         set(entries) != set(recipe.TASKS)
-        or load_json(export / "selection.json") != recipe.FINGERPRINTS
+        or load_json(export / "selection.json") != records.fingerprints
     ):
         raise ValueError("Incomplete task inventory or changed source pins")
     inputs = {}
@@ -581,9 +581,11 @@ def measure(export, records, scratch):
         for name, task in recipe.TASKS.items():
             entry = entries[name]
             expected = {k: [p.run_id for p in parts[k]] for k in task.needs}
-            if entry["needs"] != expected or entry["source_hashes"] != {
-                i: recipe.FINGERPRINTS[i] for i in task.pins
-            }:
+            if (
+                entry["needs"] != expected
+                or entry["source_hashes"] != records.hashes(name)
+                or entry.get("precision") != records.configuration.get("precision")
+            ):
                 raise ValueError(f"Stale dependencies for {name}")
             parts[name] = compute.open_parts(export / name, entry, records)
         for name, task in recipe.TASKS.items():
@@ -610,7 +612,7 @@ def measure(export, records, scratch):
             else:
                 identity = module.analyse(main)
             inputs[task.protocol] = records[identity]
-        return assemble(recipe.configuration(), inputs, records, entries)
+        return assemble(records.configuration, inputs, records, entries)
 
 
 def theoretical_inputs(inputs, documents, upstream, read):
@@ -641,7 +643,6 @@ def theoretical_inputs(inputs, documents, upstream, read):
 
 
 def assemble(cfg, inputs, records, entries):
-
     def read(run, name):
         return load_json(run.file(name))
 
@@ -686,24 +687,27 @@ def assemble(cfg, inputs, records, entries):
         if "showcase" in s82.details["inputs"]
         else c82
     )
-    stream_meta = read(showcase, "streams/hero/stream.json")
+    selection = d82["showcase_selection"]
+    example = "original" if "original" in selection["selected"] else "hero"
+    stream_meta = read(showcase, f"streams/{example}/stream.json")
     stream = {
-        **read_arrays(showcase, "streams/hero/recording.npz"),
-        **d82["hero_stream"],
+        **read_arrays(showcase, f"streams/{example}/recording.npz"),
+        **d82[example + "_stream"],
     }
     for key in ("conditions", "boundaries", "labels"):
         if stream_meta[key] != stream[key]:
             raise ValueError("Stream recording and analysis selection differ")
     display = read_arrays(s82, "display.npz")
-    stream["probabilities"] = display["hero_probabilities"]
+    stream["probabilities"] = display[example + "_probabilities"]
     stream["dt_ms"] = c82.details["execution"]["configuration"]["dt_ms"]
     if (
         stream["probabilities"].shape != (stream["boundaries"][-1], 10)
         or not np.isfinite(stream["probabilities"]).all()
     ):
         raise ValueError("Invalid saved stream display coordinates")
-    if stream["correct"] != [1] * 5:
-        raise ValueError("Selected stream must classify all five digits")
+    candidate = selection["candidates"][selection["selected"][example]]
+    if stream["correct"] != candidate["correct"]:
+        raise ValueError("Saved stream differs from recorded predictions")
 
     runner_up = []
     for start, stop, label in zip(
@@ -788,6 +792,10 @@ def assemble(cfg, inputs, records, entries):
             for k, e in entries.items()
         },
     )
+    if example == "original":
+        numbers["stream_example"] = dict(
+            original=candidate, selected=selection["selected"]
+        )
     return coordinates, numbers
 
 
@@ -857,7 +865,17 @@ def analyse():
         tempfile.TemporaryDirectory(dir=slot.parent) as scratch,
     ):
         selected = read_recording(slot / "compute")
-        data, numbers = measure(selected.export, dataset.sources(), Path(scratch))
+        cfg = selected.details["execution"]["configuration"]
+        legacy = cfg["schema"] == "exp180.recipe/v21"
+        records = dataset.sources(
+            "archive" if legacy else cfg["source_mode"], legacy=legacy
+        )
+        if cfg != records.configuration or selected.details["inputs"] != {
+            key: source.reference for key, source in records.originals.items()
+        }:
+            raise ValueError("Different source configuration for reanalysis")
+        data, numbers = measure(selected.export, records, Path(scratch))
+        records.check_unchanged()
         publish(selected, data, numbers)
 
 

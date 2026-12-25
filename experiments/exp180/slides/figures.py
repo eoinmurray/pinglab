@@ -779,30 +779,39 @@ def plot_training_overlay(data, axis):
         xlabel="Training condition",
         ylabel="Rhythmicity",
     )
-    axis.set_xticks(x, ["Frozen", "Std.", "10%", "Zero"])
     contrasts = [data["outcomes"][condition]["contrast"] for condition in conditions]
+    labels = ["Frozen", "Std.", "10%", "Zero"]
+    for i, row in enumerate(contrasts):
+        if "n_total" in row:
+            labels[i] += f"\n{row['n']}/{row['n_total']}"
+    axis.set_xticks(x, labels)
+    measured = [i for i, row in enumerate(contrasts) if row["mean"] is not None]
+    errors = [contrasts[i]["sem"] for i in measured]
     axis.bar(
-        x - 0.26,
-        [row["mean"] for row in contrasts],
+        x[measured] - 0.26,
+        [contrasts[i]["mean"] for i in measured],
         width=0.23,
         color=INK_BLACK,
         linewidth=0,
         label="Rhythmicity",
-        yerr=[row["sem"] for row in contrasts],
+        yerr=[np.nan if v is None else v for v in errors]
+        if any(v is not None for v in errors)
+        else None,
         capsize=2,
-        error_kw={"ecolor": INK_BLACK, "elinewidth": 0.8},
+        error_kw={"ecolor": INK_BLACK, "linewidth": 0.8},
     )
     for index, condition in enumerate(conditions):
         outcome = data["outcomes"][condition]
         accuracy = outcome["acc"]
         # Both scales start at zero. Compare their upper endpoints in axes coordinates.
         top = max(
-            (outcome[key]["mean"] + outcome[key]["sem"]) / scale.get_ylim()[1]
+            (outcome[key]["mean"] + (outcome[key]["sem"] or 0)) / scale.get_ylim()[1]
             for key, scale in (
                 ("contrast", axis),
                 ("e_rate_hz", rates),
                 ("i_rate_hz", rates),
             )
+            if outcome[key]["mean"] is not None
         )
         axis.annotate(
             f"{accuracy['mean']:.1f}±{accuracy['sem']:.1f}%",
@@ -1391,6 +1400,8 @@ def plot_decision_budget(data, temporal, efficiency):
             kind
         ]
         spikes = curves[kind + "_e_spikes"]
+        if row["latency_ms"] is None:
+            label += " (80% not sustained)"
         temporal.plot(times, accuracy, color=colour, label=label, lw=1.2)
         efficiency.plot(spikes, accuracy, color=colour, label=label, lw=1.2)
         if row["latency_ms"] is None:
@@ -2452,7 +2463,7 @@ def read_evidence(analysis, compute):
     selection = load_json(compute / "selection.json")
     sources = cfg.get("sources", {})
     if (
-        cfg["schema"] != "exp180.recipe/v21"
+        cfg["schema"] not in ("exp180.recipe/v21", "exp180.recipe/v22")
         or cfg != compute_details["execution"]["configuration"]
         or set(sources) != {"exp022"}
         or set(selection) != {i for pins in sources.values() for i in pins}
@@ -2461,6 +2472,20 @@ def read_evidence(analysis, compute):
         != {"compute": {"run_id": compute_details["run_id"]}}
     ):
         raise ValueError("Unexpected exp180 analysis dependencies")
+    if cfg["schema"] == "exp180.recipe/v22":
+        tasks = load_json(compute / "tasks.json")
+        if (
+            cfg.get("precision") != "highest"
+            or cfg.get("source_mode") not in ("live", "archive")
+            or set(tasks) != set(cfg["tasks"])
+            or any(
+                t.get("precision") != "highest"
+                or t["source_hashes"]
+                != {key: selection[key] for key in cfg["tasks"][name]["pins"]}
+                for name, t in tasks.items()
+            )
+        ):
+            raise ValueError("Inconsistent rerun selection or precision")
     data = load_coordinates(analysis)
     if data.get("schema") != "exp180.coordinates/v2" or set(data) != {
         "schema",
@@ -2488,7 +2513,7 @@ def read_evidence(analysis, compute):
     return data, sources
 
 
-def render(archive=None):
+def render(archive=None, *, comparison_dir=None):
     import re
 
     if archive is not None and (
@@ -2501,9 +2526,16 @@ def render(archive=None):
         hashes = json.loads((slot / "fingerprints.json").read_text())
         data, sources = read_evidence(slot / "analyse", slot / "compute")
         reference = f"exp180/{slot.relative_to(ROOT.parent / 'data')}"
-        draw(data)
+        if comparison_dir is not None:
+            assets = Path(comparison_dir).resolve()
+            if assets.is_relative_to(ROOT.parent.parent.resolve()) or assets.exists():
+                raise ValueError("Use a new comparison directory outside experiments")
+            assets.mkdir(parents=True)
+        else:
+            assets = ROOT / "assets"
+        draw(data, assets / "figures")
         write_json_atomic(
-            ROOT / "assets/evidence.json",
+            assets / "evidence.json",
             dict(
                 schema="pinglab.report-evidence/v1",
                 kind="experiment",
@@ -2515,6 +2547,8 @@ def render(archive=None):
             ),
         )
 
+        if comparison_dir is not None:
+            return
         article = ROOT.parent / "article/assets"
         (article / "figures").mkdir(exist_ok=True)
         for stem in FIGURES:
@@ -2526,8 +2560,8 @@ def render(archive=None):
         shutil.copyfile(ROOT / "assets/evidence.json", article / "evidence.json")
 
 
-def draw(data):
-    output = ROOT / "assets/figures"
+def draw(data, output=None):
+    output = output or ROOT / "assets/figures"
     output.mkdir(exist_ok=True)
     with style("slides"):
         try:
@@ -3092,4 +3126,6 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", help="Use a named archive instead of live")
-    render(parser.parse_args().archive)
+    parser.add_argument("--comparison-dir", type=Path)
+    args = parser.parse_args()
+    render(args.archive, comparison_dir=args.comparison_dir)

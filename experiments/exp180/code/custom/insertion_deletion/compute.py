@@ -68,8 +68,8 @@ def _run_jobs(bank, directory, jobs, contract):
 
 def compute(identity, *, run_id=None):
     bank = inputs.source(REPO, identity, "compute", experiment="exp022")
-    contract = evidence.training_contract(bank.export)
-    evidence.histories(bank.export, contract)
+    contract = evidence.training_contract(bank)
+    evidence.histories(bank, contract)
     cfg = recipe.configuration(smoke=os.environ.get("PINGLAB_SMOKE") == "1")
     with inputs.execution(
         REPO, "compute", sources={"bank": bank}, run_id=run_id, configuration=cfg

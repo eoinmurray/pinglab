@@ -29,7 +29,8 @@ from experiments.exp022.code.custom.artificial_compute import (
     validate_poisson_parameters,
     validate_source_configuration,
 )
-from experiments.recordings import file_sha256, selected_input
+from experiments.recordings import file_sha256, read_recording, selected_input
+from experiments.exp022.code.custom import portable
 
 
 def summarise(scores, labels, rates):
@@ -285,19 +286,26 @@ def event_count_summary(computed, cfg):
 def poisson_rate_summary(computed, cfg):
     if cfg.get("inhibition_method") != recipe.ARTIFICIAL_POISSON_METHOD:
         return None
+    if computed.file("retention.json").is_file():
+        return json.loads(computed.file("retention.json").read_text())[
+            "poisson_rate_summary"
+        ]
     with np.load(computed.file("dataset.npz")) as z:
-        rates = z["poisson_rate_hz"]
-        return {
-            name: dict(
-                mean=float(rates[part].mean()),
-                min=float(rates[part].min()),
-                max=float(rates[part].max()),
-            )
-            for name, part in {
-                "train": slice(None, cfg["train_images"]),
-                "validation": slice(cfg["train_images"], None),
-            }.items()
-        }
+        return rate_summary(z["poisson_rate_hz"], cfg)
+
+
+def rate_summary(rates, cfg):
+    return {
+        name: dict(
+            mean=float(rates[part].mean()),
+            min=float(rates[part].min()),
+            max=float(rates[part].max()),
+        )
+        for name, part in {
+            "train": slice(None, cfg["train_images"]),
+            "validation": slice(cfg["train_images"], None),
+        }.items()
+    }
 
 
 def validate_poisson_calibration(data, calibration, cfg):
@@ -314,69 +322,73 @@ def validate_poisson_calibration(data, calibration, cfg):
 
 
 def validate_native_dataset(computed, cfg):
+    if computed.file("retention.json").is_file():
+        raise ValueError("Full calibration required, only an audit sample is retained")
     with (
         np.load(computed.file("dataset.npz")) as z,
         np.load(computed.file("calibration.npz")) as cal,
     ):
-        ids = z["ids"]
-        nt = cfg["train_images"]
-        if len(ids) != nt + cfg["validation_images"] or len(np.unique(ids)) != len(ids):
-            raise ValueError("Invalid native dataset identities")
-        if (
-            np.intersect1d(z["source_train"], z["source_validation"]).size
-            or not np.isin(ids[:nt], z["source_train"]).all()
-            or not np.isin(ids[nt:], z["source_validation"]).all()
+        return validate_native_arrays(z, cal, cfg)
+
+
+def validate_native_arrays(z, cal, cfg):
+    ids = z["ids"]
+    nt = cfg["train_images"]
+    if len(ids) != nt + cfg["validation_images"] or len(np.unique(ids)) != len(ids):
+        raise ValueError("Invalid native dataset identities")
+    if (
+        np.intersect1d(z["source_train"], z["source_validation"]).size
+        or not np.isin(ids[:nt], z["source_train"]).all()
+        or not np.isin(ids[nt:], z["source_validation"]).all()
+    ):
+        raise ValueError("Native dataset partition mismatch")
+    np.testing.assert_array_equal(ids, cal["ids"])
+    if cfg.get("teacher_statistics") == "per_image_conductance_and_i_rate_v1":
+        validate_teacher_activity(cal, cfg)
+    poisson = cfg.get("inhibition_method") == recipe.ARTIFICIAL_POISSON_METHOD
+    if poisson:
+        validate_poisson_calibration(z, cal, cfg)
+    if cfg.get("inhibition_method") == recipe.ARTIFICIAL_TEACHER_COUNT_METHOD:
+        expected_counts = teacher_event_counts(cal["teacher_i_spike_count"], cfg)
+        event_counts(cfg, len(ids), z["event_count"])
+        np.testing.assert_array_equal(z["event_count"], expected_counts)
+        np.testing.assert_array_equal(cal["event_count"], expected_counts)
+        if np.any((z["amplitude"] == 0) != (expected_counts[:, None] == 0)):
+            raise ValueError("Zero-count images must have zero artificial amplitude")
+        if np.any(cal["target_mean"][expected_counts == 0] != 0) or np.any(
+            cal["target_sd"][expected_counts == 0] != 0
         ):
-            raise ValueError("Native dataset partition mismatch")
-        np.testing.assert_array_equal(ids, cal["ids"])
-        if cfg.get("teacher_statistics") == "per_image_conductance_and_i_rate_v1":
-            validate_teacher_activity(cal, cfg)
-        poisson = cfg.get("inhibition_method") == recipe.ARTIFICIAL_POISSON_METHOD
-        if poisson:
-            validate_poisson_calibration(z, cal, cfg)
-        if cfg.get("inhibition_method") == recipe.ARTIFICIAL_TEACHER_COUNT_METHOD:
-            expected_counts = teacher_event_counts(cal["teacher_i_spike_count"], cfg)
-            event_counts(cfg, len(ids), z["event_count"])
-            np.testing.assert_array_equal(z["event_count"], expected_counts)
-            np.testing.assert_array_equal(cal["event_count"], expected_counts)
-            if np.any((z["amplitude"] == 0) != (expected_counts[:, None] == 0)):
-                raise ValueError(
-                    "Zero-count images must have zero artificial amplitude"
-                )
-            if np.any(cal["target_mean"][expected_counts == 0] != 0) or np.any(
-                cal["target_sd"][expected_counts == 0] != 0
-            ):
-                raise ValueError(
-                    "Zero-count images cannot match nonzero teacher conductance"
-                )
-        alpha, amplitude = z[generator_key(cfg)], z["amplitude"]
-        if (
-            alpha.shape != (len(ids), cfg["n_e"])
-            or amplitude.shape != alpha.shape
-            or not np.isfinite(amplitude).all()
-            or not np.all(amplitude >= 0)
-            or (not poisson and not np.all((alpha >= 0) & (alpha <= 2)))
-        ):
-            raise ValueError("Invalid calibrated native generator")
-        if cfg.get("inhibition_method") not in (
-            recipe.ARTIFICIAL_TEACHER_COUNT_METHOD,
-            recipe.ARTIFICIAL_POISSON_METHOD,
-        ) and np.any(amplitude == 0):
-            raise ValueError("Fixed-count calibration requires positive amplitudes")
-        mean_error = float(
-            np.max(relative_moment_error(cal[moment_keys(cfg)[0]], cal["target_mean"]))
-        )
-        sd_error = float(
-            np.max(relative_moment_error(cal[moment_keys(cfg)[1]], cal["target_sd"]))
-        )
-        if (
-            not np.isfinite([mean_error, sd_error]).all()
-            or mean_error > 1e-6
-            or sd_error >= cfg["calibration_std_tolerance"]
-            or np.any(cal["target_mean"] < 0)
-            or np.any(cal["target_sd"] < 0)
-        ):
-            raise ValueError("Native calibration outside tolerance")
+            raise ValueError(
+                "Zero-count images cannot match nonzero teacher conductance"
+            )
+    alpha, amplitude = z[generator_key(cfg)], z["amplitude"]
+    if (
+        alpha.shape != (len(ids), cfg["n_e"])
+        or amplitude.shape != alpha.shape
+        or not np.isfinite(amplitude).all()
+        or not np.all(amplitude >= 0)
+        or (not poisson and not np.all((alpha >= 0) & (alpha <= 2)))
+    ):
+        raise ValueError("Invalid calibrated native generator")
+    if cfg.get("inhibition_method") not in (
+        recipe.ARTIFICIAL_TEACHER_COUNT_METHOD,
+        recipe.ARTIFICIAL_POISSON_METHOD,
+    ) and np.any(amplitude == 0):
+        raise ValueError("Fixed-count calibration requires positive amplitudes")
+    mean_error = float(
+        np.max(relative_moment_error(cal[moment_keys(cfg)[0]], cal["target_mean"]))
+    )
+    sd_error = float(
+        np.max(relative_moment_error(cal[moment_keys(cfg)[1]], cal["target_sd"]))
+    )
+    if (
+        not np.isfinite([mean_error, sd_error]).all()
+        or mean_error > 1e-6
+        or sd_error >= cfg["calibration_std_tolerance"]
+        or np.any(cal["target_mean"] < 0)
+        or np.any(cal["target_sd"] < 0)
+    ):
+        raise ValueError("Native calibration outside tolerance")
     return mean_error, sd_error
 
 
@@ -426,6 +438,15 @@ def native_replay_events(data, raster, cfg, start, stop):
     return events
 
 
+def snapshot_parameters(record, phase, stage):
+    unit = record.unit(phase, stage)
+    if not (unit / "snapshot-reference.json").is_file():
+        return NetworkSnapshot.read(unit, parameters=True).load_parameters()
+    with tempfile.TemporaryDirectory() as temporary:
+        path = record.restore_bundle(f"{phase}/{stage}", Path(temporary) / "snapshot")
+        return NetworkSnapshot.read(path, parameters=True).load_parameters()
+
+
 def validate_native_raster(computed, cfg, parameters, *, dataset_source=None):
     summary = json.loads(computed.file("raster.json").read_text())
     if (
@@ -440,8 +461,12 @@ def validate_native_raster(computed, cfg, parameters, *, dataset_source=None):
         cfg.get("replay_batch_size") or cfg["microbatch_size"], cfg["validation_images"]
     )
     history = cfg["inhibition_prehistory_steps"]
+    path, rows = portable.replay_rows(dataset_source.export, list(range(start, stop)))
+    if rows != list(range(rows[0], rows[0] + len(rows))):
+        raise ValueError("Selected validation batch changed order")
+    start, stop = rows[0], rows[-1] + 1
     with (
-        np.load(dataset_source.file("dataset.npz")) as data,
+        np.load(path) as data,
         np.load(computed.file("raster.npz")) as z,
     ):
         ids, labels = data["ids"][start:stop], data["labels"][start:stop]
@@ -477,9 +502,7 @@ def validate_native_raster(computed, cfg, parameters, *, dataset_source=None):
             int(z["batch_scores"][position].argmax()),
         ):
             raise ValueError("Selected replay digit mismatch")
-    saved = NetworkSnapshot.read(
-        computed.unit("best-validation", "end"), parameters=True
-    ).load_parameters()
+    saved = snapshot_parameters(computed, "best-validation", "end")
     for name, value in parameters.items():
         np.testing.assert_array_equal(saved[name], np.asarray(value))
     return summary
@@ -530,19 +553,26 @@ def validate_final_training_metrics(metrics, cfg):
             raise ValueError("Invalid final-only training evaluation")
 
 
+def student_bank(computed, cfg):
+    """Resolve either a nested student or an older separately pinned training run."""
+    pin = computed.details["inputs"]["bank"]
+    if set(computed.details["inputs"]) not in ({"bank"}, {"bank", "calibration"}):
+        raise ValueError("Scientific dependency boundary violated")
+    root = getattr(computed, "bank_root", None)
+    if root is not None:
+        bank = read_recording(root)
+        parent = bank.details.get("digit_zero_off", {}).get("parent_run", bank.run_id)
+        if pin != bank.reference or parent != cfg["source_run"]:
+            raise ValueError("Student does not match the retained bank")
+        return bank
+    if pin != {"run_id": cfg["source_run"]}:
+        raise ValueError("Scientific dependency boundary violated")
+    return source_bank(cfg, root=ROOT)[0]
+
+
 def validate_native(computed):
     cfg = computed.details["execution"]["configuration"]
-    pin = computed.details["inputs"]["bank"]
-    if (
-        set(computed.details["inputs"]) not in ({"bank"}, {"bank", "calibration"})
-        or pin["run_id"] != cfg["source_run"]
-    ):
-        raise ValueError("Scientific dependency boundary violated")
-    if pin != {
-        "run_id": cfg["source_run"],
-    }:
-        raise ValueError("Scientific dependency boundary violated")
-    bank, _ = source_bank(cfg, root=ROOT)
+    bank = student_bank(computed, cfg)
     actual_spec = json.loads(
         computed.file("network.bundle", "training.json").read_text()
     )
@@ -563,13 +593,14 @@ def validate_native(computed):
     ):
         raise ValueError("Incomplete native training schedule")
     validate_final_training_metrics(metrics, cfg)
-    mean_error, sd_error = validate_native_dataset(computed, cfg)
-    initial = NetworkSnapshot.read(
-        computed.unit("training", "start"), parameters=True
-    ).load_parameters()
-    teacher = NetworkSnapshot.read(
-        computed.unit("teacher", "start"), parameters=True
-    ).load_parameters()
+    sampled = computed.file("retention.json").is_file()
+    if sampled:
+        full = portable.validate_audit(computed.export, cfg)["full_validation"]
+        mean_error, sd_error = full["max_mean_error"], full["max_sd_error"]
+    else:
+        mean_error, sd_error = validate_native_dataset(computed, cfg)
+    initial = snapshot_parameters(computed, "training", "start")
+    teacher = snapshot_parameters(computed, "teacher", "start")
     for kind, values in (("coba", initial), ("ping", teacher)):
         validate_source_configuration(
             json.loads(bank.file(cfg[kind + "_cell"], "config.json").read_text()), cfg
@@ -619,6 +650,9 @@ def validate_native(computed):
     first, last = history[0], history[-1]
     return dict(
         execution_backend="snnlab.sim.train",
+        calibration_review="70 retained rows, full errors recorded at training"
+        if sampled
+        else "full dataset",
         event_count_summary=event_count_summary(computed, cfg),
         poisson_rate_summary=poisson_rate_summary(computed, cfg),
         final_training=metrics.get("final_training"),
@@ -852,9 +886,7 @@ def validate_raster(recorded, training):
     actual = NetworkSnapshot.read(
         recorded.unit("execution", "start"), parameters=True
     ).load_parameters()
-    expected = NetworkSnapshot.read(
-        training.unit("best-validation", "end"), parameters=True
-    ).load_parameters()
+    expected = snapshot_parameters(training, "best-validation", "end")
     for name, value in expected.items():
         np.testing.assert_array_equal(np.asarray(actual[name]), np.asarray(value))
     recorded.check_unchanged()
@@ -893,9 +925,7 @@ def validate_correct_native_raster(recorded, training):
     original_summary = json.loads(training.file("raster.json").read_text())
     if summary["epoch"] != original_summary["epoch"]:
         raise ValueError("Raster checkpoint selection mismatch")
-    parameters = NetworkSnapshot.read(
-        training.unit("best-validation", "end"), parameters=True
-    ).load_parameters()
+    parameters = snapshot_parameters(training, "best-validation", "end")
     result = validate_native_raster(recorded, cfg, parameters, dataset_source=training)
     recorded.check_unchanged()
     return result
@@ -936,12 +966,7 @@ def validate_sweep_configurations(configurations):
 
 def source_controls(computed):
     cfg = computed.details["execution"]["configuration"]
-    pin = computed.details["inputs"]["bank"]
-    if pin != {
-        "run_id": cfg["source_run"],
-    }:
-        raise ValueError("Scientific dependency boundary violated")
-    bank, _ = source_bank(cfg, root=ROOT)
+    bank = student_bank(computed, cfg)
     controls = {}
     for kind in ("coba", "ping"):
         metrics = json.loads(bank.file(cfg[kind + "_cell"], "metrics.json").read_text())

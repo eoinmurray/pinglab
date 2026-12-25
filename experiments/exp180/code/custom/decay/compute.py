@@ -4,18 +4,17 @@ import hashlib
 import json
 import os
 from importlib.metadata import version
-from pathlib import Path
 
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 from snnlab.sim import Performance, build, encode_images_poisson
 from torchvision.datasets import MNIST
 
+from experiments.exp180.code.custom.checkpoints import resolve_checkpoint
 from experiments.exp180.code.custom.context import component, resolve
 from experiments.exp180.code.custom.decay import recipe
 from experiments.exp180.code.custom.snapshots import model_execution
-from experiments.recordings import file_sha256
-from libraries.atomic import load_json
 
 
 def graph_trial(tau, weights, encoded, artifacts, cfg, execution=None):
@@ -43,7 +42,7 @@ def graph_trial(tau, weights, encoded, artifacts, cfg, execution=None):
             seed=cfg["model_seed"],
             settings={**cfg, "tau_gaba_ms": tau},
         ):
-            result = model({"image": encoded}, diagnostics=True)
+            result = precision.forward(model, {"image": encoded}, diagnostics=True)
         for name, target in model.parameter_map().items():
             if not torch.equal(target, weights[recipe.PARAMETERS[name]]):
                 raise ValueError("frozen weights changed")
@@ -91,30 +90,21 @@ def image_bank(source):
     return images
 
 
-def compute(identity, image_identity=None, *, run_id=None):
-    torch.set_num_threads(1)
-    bank = resolve(
-        recipe.REPO / "experiments", identity, stage="compute", experiment="exp022"
-    )
+def load_weights(bank):
+    """Authenticate and load the endpoint without opening the test dataset."""
+    identity = bank.run_id
     unit = bank.unit(recipe.UNIT)
-    record = (
-        load_json(unit / "metrics.json")
-        .get("checkpoints", {})
-        .get(recipe.CHECKPOINT_ROLE)
-    )
-    filename = recipe.CHECKPOINT_FILE
-    if not isinstance(record, dict) or record.get("filename") != filename:
-        raise ValueError(
-            f"Checkpoint role {recipe.CHECKPOINT_ROLE!r} does not name {filename!r}"
-        )
-    if Path(filename).name != filename:
-        raise ValueError("Checkpoint filename must be a single path component")
-    checkpoint = unit / filename
+    pin = resolve_checkpoint(unit, recipe.CHECKPOINT_ROLE)
     if (
-        record.get("sha256") != recipe.CHECKPOINT_SHA256
-        or file_sha256(checkpoint) != recipe.CHECKPOINT_SHA256
+        pin["epoch"] != 50
+        or pin["training_cell"] != recipe.UNIT
+        or (
+            identity == recipe.ARCHIVE_BANK
+            and pin["sha256"] != recipe.ARCHIVE_CHECKPOINT_SHA256
+        )
     ):
-        raise ValueError(f"Checkpoint identity mismatch: {checkpoint}")
+        raise ValueError("Wrong decay checkpoint")
+    checkpoint = pin["path"]
     config = json.loads((unit / "config.json").read_text())
     expected = dict(
         dt=0.1,
@@ -142,6 +132,15 @@ def compute(identity, image_identity=None, *, run_id=None):
     weights = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if weights["W_ee.1"].count_nonzero() or weights["W_ii.1"].count_nonzero():
         raise ValueError("same-population recurrence must be absent")
+    return pin, weights
+
+
+def compute(identity, image_identity=None, *, run_id=None):
+    torch.set_num_threads(1)
+    bank = resolve(
+        recipe.REPO / "experiments", identity, stage="compute", experiment="exp022"
+    )
+    pin, weights = load_weights(bank)
     inputs = {"trained_network": bank}
     if image_identity is not None:
         images_source = resolve(
@@ -167,6 +166,7 @@ def compute(identity, image_identity=None, *, run_id=None):
             )
             for index in cfg["sweep"]["image_indices"]
         }
+    cfg["sweep"]["checkpoint_sha256"] = pin["sha256"]
     with component(
         recipe.REPO,
         recipe.SLUG,
@@ -270,7 +270,7 @@ def compute(identity, image_identity=None, *, run_id=None):
                         f"({len(seeds) * len(sweep_configuration['tau_gaba_ms'])} paired presentations per image)",
                         flush=True,
                     )
-        if recipe.sha256(checkpoint) != recipe.CHECKPOINT_SHA256:
+        if recipe.sha256(pin["path"]) != pin["sha256"]:
             raise ValueError("checkpoint changed")
         run.details["execution"]["encoding_sha256"] = hashes
         run.details["execution"]["observations"] = {

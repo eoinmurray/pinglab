@@ -14,6 +14,7 @@ from experiments.exp180.code.custom.context import component, resolve
 ROOT = Path(__file__).resolve().parents[5]
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 from scipy.signal import lfilter
 from snnlab import extensions, lang, sim
 from torchvision.datasets import MNIST
@@ -857,7 +858,7 @@ def encode_native(
 def performance(cfg, *, calibration=False):
     return sim.Performance(
         compile_mode=cfg["compile_mode"],
-        precision="highest" if calibration else cfg["precision"],
+        precision=precision.POLICY,
     )
 
 
@@ -988,7 +989,8 @@ def calibrate_dataset(
                 )
             )
             if model is None:
-                result = sim.simulate(
+                result = precision.native(
+                    sim.simulate,
                     bundle=bundle,
                     checkpoint=checkpoint,
                     input_bindings=[sim.DenseArrayBinding("drive", drive)],
@@ -1003,7 +1005,8 @@ def calibrate_dataset(
                 )
                 model = result.model
             else:
-                result = model(
+                result = precision.forward(
+                    model,
                     {"drive": drive},
                     diagnostics=False,
                     retain_parameters=False,
@@ -1204,7 +1207,8 @@ def evaluate_test_inputs(identity, run_id=None):
             encoder = dataset_encoder(student, cfg)
             tick = time.perf_counter()
             with torch.no_grad():
-                evaluated = sim.simulate(
+                evaluated = precision.native(
+                    sim.simulate,
                     bundle=student,
                     checkpoint=final_path,
                     input_bindings=[
@@ -1360,7 +1364,8 @@ def compute_matched_input(training_id, baseline_id, run_id=None):
         parameter_file(teacher, teacher_parameters, cfg, teacher_checkpoint)
         tick = time.perf_counter()
         with torch.inference_mode():
-            observed = sim.simulate(
+            observed = precision.native(
+                sim.simulate,
                 bundle=teacher,
                 checkpoint=teacher_checkpoint,
                 input_bindings=[sim.DenseArrayBinding("drive", drive)],
@@ -1441,7 +1446,8 @@ def compute_matched_input(training_id, baseline_id, run_id=None):
             ),
         )
         with torch.inference_mode():
-            replay = sim.simulate(
+            replay = precision.native(
+                sim.simulate,
                 bundle=student,
                 checkpoint=checkpoint,
                 input_bindings=[

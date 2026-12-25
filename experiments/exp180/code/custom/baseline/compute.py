@@ -13,6 +13,7 @@ import time
 
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 from snnlab import sim
 
 from experiments.exp180.code.custom.baseline import evidence, inputs, recipe
@@ -23,8 +24,8 @@ from libraries.atomic import load_json, write_json_atomic
 def compute(identity, *, run_id=None):
     bank = inputs.source(REPO, identity, "compute", experiment="exp022")
     cfg = recipe.configuration(smoke=os.environ.get("PINGLAB_SMOKE") == "1")
-    contract = evidence.training_contract(bank.export)
-    evidence.histories(bank.export, contract)
+    contract = evidence.training_contract(bank)
+    evidence.histories(bank, contract)
     with inputs.execution(
         REPO, "compute", sources={"bank": bank}, run_id=run_id, configuration=cfg
     ) as run:
@@ -47,9 +48,20 @@ def compute(identity, *, run_id=None):
     return run.run_id
 
 
-def compute_dynamics(identity, *, run_id=None):
+def paired_drive(original, steps):
+    drive = original["coba"]["input_spikes"]
+    if (
+        drive.shape != (steps, 784)
+        or not np.isin(drive, (0, 1)).all()
+        or not np.array_equal(drive, original["ping"]["input_spikes"])
+    ):
+        raise ValueError("Retained sensory drives are not paired")
+    return drive
+
+
+def compute_dynamics(identity, bank_run, *, run_id=None):
     started = time.monotonic()
-    cfg = recipe.dynamics_configuration(identity)
+    cfg = recipe.dynamics_configuration(identity, bank_run)
     torch.set_num_threads(cfg["threads"])
     analysis = resolve(
         REPO / "experiments",
@@ -84,10 +96,7 @@ def compute_dynamics(identity, *, run_id=None):
             original[kind] = {
                 key: raw[key].copy() for key in ("spk_e", "spk_i", "input_spikes")
             }
-    if not np.array_equal(
-        original["coba"]["input_spikes"], original["ping"]["input_spikes"]
-    ):
-        raise ValueError("Retained Figure 3 sensory drives are not paired")
+    paired_drive(original, steps)
     anchor = cfg["input_rates_hz"].index(25)
     drive[:, anchor] = torch.as_tensor(
         original["coba"]["input_spikes"], dtype=torch.float32
@@ -166,7 +175,8 @@ def compute_dynamics(identity, *, run_id=None):
             torch.save(built.model.state_dict(), native)
             print(f"{kind}: running {len(rates)} frozen 200-ms trials", flush=True)
             with torch.inference_mode():
-                result = sim.simulate(
+                result = precision.native(
+                    sim.simulate,
                     bundle=bundle,
                     checkpoint=native,
                     input_bindings=[sim.DenseArrayBinding("drive", drive)],

@@ -7,6 +7,7 @@ and input provenance belong to its independently completed stage.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 import time
@@ -17,7 +18,6 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO), str(REPO / "experiments"), str(REPO / "libraries")]
 
-import os
 from types import SimpleNamespace
 
 from experiments.exp022.code import recipe
@@ -33,6 +33,7 @@ from experiments.recordings import (
     trial_summary,
 )
 from libraries.atomic import load_json, operation_lock, replacement, write_json_atomic
+from libraries.rerun_evidence import student_conditions, verify_training_stage
 
 
 def format_duration(seconds: float) -> str:
@@ -86,9 +87,10 @@ def artificial_inputs(compute, cfg, probe):
     ):
         raise ValueError("Unsupported artificial input stream")
     index = cfg["train_images"] + probe["validation_position"]
-    with np.load(
-        compute.export / "students" / probe["student"] / "dataset.npz"
-    ) as data:
+    from experiments.exp022.code.custom.portable import replay_rows
+
+    path, (index,) = replay_rows(compute.unit("students", probe["student"]), [index])
+    with np.load(path) as data:
         if (
             data["ids"][index] != probe["original_index"]
             or data["labels"][index] != probe["label"]
@@ -178,24 +180,46 @@ def bank_composition(record: dict, names: set[str]) -> dict | None:
     }
 
 
+def student_cell(cfg):
+    """Resolve the fine-tuned model even for historical student configurations."""
+    return recipe.training_run_cell(
+        "TR-02",
+        family="artificial_inhibition",
+        seed=cfg["seed"],
+        rate_target_hz=cfg["rate_target_hz"],
+    )
+
+
 def students(compute):
     """Select the minimum validation loss, breaking ties by accuracy then epoch."""
+    records = compute.details["students"]
+    expected = student_conditions()
+    if "unit_paths" in compute.details:
+        if set(records) != set(expected):
+            raise ValueError("Missing or unexpected TR-02 student")
+        keys = expected
+    else:
+        # Imported archives have numbered keys and one student per target.
+        expected = {k: v for k, v in expected.items() if v[1] == 42}
+        keys = records
     seen = set()
-    for key, cfg in compute.details["students"].items():
-        target = cfg["rate_target_hz"]
+    for key in keys:
+        cfg = records[key]
+        cell = student_cell(cfg)
+        name = cell["name"]
         if (
-            target in seen
-            or cfg["seed"] != 42
+            name in seen
+            or name not in expected
+            or ("unit_paths" in compute.details and key != name)
             or cfg["inhibition_method"] != recipe.ARTIFICIAL_POISSON_METHOD
         ):
-            raise ValueError("Unexpected TR-08 condition")
-        seen.add(target)
-        cell = recipe.training_run_cell("TR-08", seed=42, rate_target_hz=target)
-        history = load_json(compute.export / "students" / key / "native-metrics.json")[
+            raise ValueError("Unexpected TR-02 student condition")
+        seen.add(name)
+        history = load_json(compute.file("students", key, "native-metrics.json"))[
             "epochs"
         ]
         if [row["epoch"] for row in history] != list(range(cfg["epochs"] + 1)):
-            raise ValueError("Incomplete TR-08 validation history")
+            raise ValueError("Incomplete TR-02 student validation history")
         best = min(
             history,
             key=lambda r: (
@@ -223,8 +247,8 @@ def students(compute):
             accuracy_pct=[100 * r["validation_accuracy"] for r in history],
         )
         yield row, curve, cfg
-    if seen != set(recipe.ARTIFICIAL_RATE_TARGETS_HZ):
-        raise ValueError("Missing TR-08 condition")
+    if seen != set(expected):
+        raise ValueError("Missing TR-02 student condition")
 
 
 def analyse():
@@ -236,13 +260,18 @@ def analyse():
 def measure(compute):
     bank = compute
     identity = compute.run_id
-    actual = {
-        p.name
-        for p in bank.export.iterdir()
-        if p.is_dir()
-        and not p.name.startswith("exp022-r")
-        and (p / "config.json").exists()
-    }
+    if "unit_paths" in bank.details:
+        verify_training_stage(bank)
+        actual = {
+            c["name"] for c in bank.details["execution"]["configuration"]["cells"]
+            if bank.file(c["name"], "config.json").is_file()
+        }
+    else:
+        actual = {
+            p.name for p in bank.export.iterdir()
+            if p.is_dir() and not p.name.startswith("exp022-r")
+            and (p / "config.json").exists()
+        }
     try:
         cells = recipe.cells_for_names(actual)
     except ValueError as exc:
@@ -251,14 +280,11 @@ def measure(compute):
     target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
     stage_inputs = {"compute": compute}
     with replacement(target_dir) as candidate:
-        recording_input = stage_inputs["compute"]
-        recording_input.check_unchanged()
+        compute.check_unchanged()
         shutil.copytree(
-            recording_input.directory,
+            compute.directory,
             candidate / "compute",
-            copy_function=os.link
-            if recording_input.directory == target_dir / "compute"
-            else shutil.copy2,
+            copy_function=os.link if compute.directory == target_dir / "compute" else shutil.copy2,
         )
         result_dir = candidate / "analyse"
         result_dir.mkdir(exist_ok=True)
@@ -287,7 +313,7 @@ def measure(compute):
         raster_files = {}
         missing_snapshots = []
         for cell in cells:
-            directory = bank.export / cell["name"]
+            directory = bank.unit(cell["name"])
             metrics = load_json(directory / "metrics.json")
             config = load_json(directory / "config.json")
             history = epoch_metrics(directory)
@@ -329,7 +355,7 @@ def measure(compute):
                     snapshots.append(cell["name"])
                 else:
                     missing_snapshots.append(cell["name"])
-        directories = [bank.export / cell["name"] for cell in cells]
+        directories = [bank.unit(cell["name"]) for cell in cells]
         checkpoint_records = {
             role: checkpoint_provenance(directories, role)
             for role in ("best_validation", "final_epoch")
@@ -361,6 +387,9 @@ def measure(compute):
             rows.append(row)
             plots.append(curve)
             configurations[row["name"]] = cfg
+        # Keep the students immediately after their sweep in both exports.
+        for records in (rows, plots):
+            records.sort(key=lambda r: recipe.FAMILY_ORDER.index(r["family"]))
         for field, recording in (
             ("digit_zero", "student-zero.npz"),
             ("digit_zero_off", "student-zero-off.npz"),
@@ -369,9 +398,7 @@ def measure(compute):
             if not probe:
                 continue
             cfg = compute.details["students"][probe["student"]]
-            cell = recipe.training_run_cell(
-                "TR-08", seed=cfg["seed"], rate_target_hz=cfg["rate_target_hz"]
-            )
+            cell = student_cell(cfg)
             name = cell["name"]
             row = next(row for row in rows if row["name"] == name)
             if probe["label"] != 0 or probe["epoch"] != row["best_epoch"]:
@@ -404,7 +431,8 @@ def measure(compute):
             "standard": common,
             "training_root": {
                 "run_id": bank.details["run_id"],
-                "path": bank.export.relative_to(bank.directory).as_posix(),
+                "path": ".",
+                "folders": bank.group_names,
             },
             "result_checkpoint_provenance": checkpoint_records[
                 recipe.RESULT_CHECKPOINT_ROLE
@@ -443,7 +471,7 @@ def measure(compute):
             "raster_files": raster_files,
             "measurement_notes": {
                 "artificial_inputs": "No-penalty digit 0. Occupied private input bins regenerated with the recorded CPU validation draw before synaptic delay.",
-                "TR-08": "Minimum validation cross-entropy, ties by higher accuracy then earlier epoch. Rates from final validation. Biological inhibition disconnected.",
+                "artificial_inhibition": "TR-02 students use minimum validation cross-entropy, ties by higher accuracy then earlier epoch. Rates from final validation. Biological inhibition disconnected.",
                 "accuracy": "metrics.best_acc; selected epoch defined by retained checkpoint policy",
                 "rates": "last retained epoch test_rate_e/test_rate_i, falling back to rate_e/rate_i",
                 "curves": "retained epoch acc field; legacy field name does not change dataset provenance",
@@ -458,8 +486,8 @@ def measure(compute):
                 "\n## Measurements\n\n"
                 f"Measurements from compute run `{identity}`, bank `{bank.details['run_id']}`.\n\n"
                 "Numerical results and both checkpoint-role inventories are in "
-                "`export/results.json`; plot-ready curves are in `export/curves.json`. "
-                "Probe measurements are flat `export/<cell>--rasters.npz` files.\n\n"
+                "`results.json`. Plot-ready curves are in `curves.json`. "
+                "Probe measurements are in `<cell>--rasters.npz` files.\n\n"
                 f"Missing raw seed-42 probes: {len(missing_snapshots)}. No training or simulation "
                 "was performed. Missing historical recordings are not reconstructed.\n"
             )

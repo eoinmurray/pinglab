@@ -35,7 +35,7 @@ def measurement(cfg):
 def analyse(identity, *, run_id=None):
     source = inputs.source(REPO, identity, "compute")
     cfg, bank, contract = inputs.compute_evidence(REPO, source)
-    histories = evidence.histories(bank.export, contract)
+    histories = evidence.histories(bank, contract)
     rows = baseline_rows(histories)
     perturb = []
     rasters = []

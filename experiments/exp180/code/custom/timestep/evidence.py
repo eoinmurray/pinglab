@@ -16,7 +16,9 @@ from experiments.exp180.code.custom.timestep.recipe import (
     refractory_configuration,
     refractory_execution_configuration,
 )
+from experiments.recordings import Recording
 from libraries.atomic import load_json
+from libraries.rerun_evidence import validate_draws
 
 
 def finite(value, label: str, *, minimum=0.0, maximum=None) -> float:
@@ -137,18 +139,10 @@ def _validate_common_training(*, common):
         raise ValueError(
             "training requires the retained MNIST train/validation/test split"
         )
-    draws = common["validation_encoder_draws"]
-    if (
-        not isinstance(draws, dict)
-        or type(draws.get("count")) is not int
-        or draws["count"] < 1
-        or len(draws.get("encoder_seeds", [])) != draws["count"]
-        or len(draws.get("input_rate_seeds", [])) != draws["count"]
-    ):
-        raise ValueError("missing validation encoder-draw contract")
+    validate_draws(common["validation_encoder_draws"])
 
 
-def training_contract(bank: Path, cfg: dict | None = None) -> dict:
+def training_contract(bank: Recording, cfg: dict | None = None) -> dict:
     cfg = recipe.configuration() if cfg is None else cfg
     dts = cfg["dt_sweep_ms"]
     common = None
@@ -156,7 +150,7 @@ def training_contract(bank: Path, cfg: dict | None = None) -> dict:
     for dt in dts:
         for seed in recipe.SEEDS:
             name = recipe.cell_name(dt, seed)
-            training_cfg = load_json(bank / name / "config.json")
+            training_cfg = load_json(bank.unit(name) / "config.json")
             if not _same(training_cfg.get("dt"), dt):
                 raise ValueError(f"{name}: config dt does not match registered {dt}")
             if (
@@ -203,10 +197,10 @@ def training_contract(bank: Path, cfg: dict | None = None) -> dict:
     }
 
 
-def checkpoints(bank: Path, contract: dict) -> list[dict]:
+def checkpoints(bank: Recording, contract: dict) -> list[dict]:
     rows = []
     for cell in contract["cells"]:
-        row = resolve_checkpoint(bank / cell["cell_name"], recipe.CHECKPOINT_ROLE)
+        row = resolve_checkpoint(bank.unit(cell["cell_name"]), recipe.CHECKPOINT_ROLE)
         if (
             row["epoch"] != contract["common"]["epochs"]
             or row["training_cell"] != cell["cell_name"]
@@ -218,10 +212,10 @@ def checkpoints(bank: Path, contract: dict) -> list[dict]:
     return rows
 
 
-def histories(bank: Path, contract: dict) -> list[dict]:
+def histories(bank: Recording, contract: dict) -> list[dict]:
     curves = []
     for cell in contract["cells"]:
-        metrics = load_json(bank / cell["cell_name"] / "metrics.json")
+        metrics = load_json(bank.unit(cell["cell_name"]) / "metrics.json")
         epochs = metrics.get("epochs")
         if not isinstance(epochs, list) or len(epochs) != contract["common"]["epochs"]:
             raise ValueError(f"{cell['cell_name']}: incomplete training history")

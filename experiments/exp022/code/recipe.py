@@ -13,6 +13,14 @@ import os
 from snnlab import lang as _artificial_lang
 from snnlab.lang import duration_steps, refractory_metadata
 
+from libraries.rerun_evidence import (
+    TR02_TARGETS,
+    TRAINING_SEEDS,
+    VALIDATION_DRAW_SEEDS,
+    tr02_name,
+    validation_protocol,
+)
+
 SLUG = "exp022"
 RESULT_CHECKPOINT_ROLE = "final_epoch"
 
@@ -21,7 +29,7 @@ RESULT_CHECKPOINT_ROLE = "final_epoch"
 EPOCHS_STANDARD = 50
 DT_MS = 0.1
 T_MS = 200.0
-SEEDS_BASELINE = [42, 43, 44]
+SEEDS_BASELINE = list(TRAINING_SEEDS)
 VARIABLE_RATE_TRAINING_RATES_HZ = (
     0.5,
     0.75,
@@ -36,7 +44,7 @@ VARIABLE_RATE_TRAINING_RATES_HZ = (
     25.0,
 )
 VARIABLE_RATE_CONSUMER = "exp082"
-RATE_TARGET_GRID_HZ: list[float | None] = [None, 25.0, 10.0, 5.0, 2.5, 1.0]
+RATE_TARGET_GRID_HZ: list[float | None] = list(TR02_TARGETS)
 # Calibrated for the sample-wise, population-normalized Hz contract. The prior
 # 1e-3 value was carried over from the neuron-summed spike-count objective and
 # became 40.96x weaker at N_E=1024 and T=0.2 s. The one-seed calibration at
@@ -101,12 +109,12 @@ MODEL_MARKERS = {"coba": "s", "ping": "D"}
 TRAINING_RUN_IDS = {
     "canonical": "TR-01",
     "activity_frontier": "TR-02",
+    "artificial_inhibition": "TR-02",
     "tau_gaba": "TR-03",
     "dt": "TR-04",
     "init": "TR-05",
     "variable_rate": "TR-06",
     "low_w_in": "TR-07",
-    "artificial_inhibition": "TR-08",
 }
 
 INIT_CONDITIONS: dict[str, tuple] = {
@@ -148,9 +156,7 @@ def seeds_for(target_hz: float | None) -> list[int]:
 
 def cell_name(model: str, target_hz: float | None, seed: int) -> str:
     """Activity-frontier cell name, including its rate target and seed."""
-    if target_hz is None:
-        return f"{model}__off__seed{seed}"
-    return f"{model}__{rate_target_label(target_hz)}__seed{seed}"
+    return tr02_name(model, target_hz, seed)
 
 
 def _label(x: float) -> str:
@@ -333,12 +339,12 @@ def cells_for_names(names) -> list[dict]:
         if standard == {cell["name"] for cell in cells}:
             return copy.deepcopy(cells + artificial)
     raise ValueError(
-        "bank must contain the historical or current 102-cell registry, optionally with registered TR-08 cells"
+        "bank must contain the historical or current 102-cell registry, optionally with registered TR-02 students"
     )
 
 
 def training_run_cells(training_run_id: str) -> tuple[dict, ...]:
-    """Return isolated copies of the registered cells for one public TR ID."""
+    """Return the production cells in training order, including TR-02 fine-tuning."""
     if training_run_id not in set(TRAINING_RUN_IDS.values()):
         raise ValueError(f"unknown exp022 training-run ID {training_run_id!r}")
     return tuple(
@@ -393,7 +399,7 @@ def scientific_contract(cell: dict, max_samples: int, epochs: int) -> dict:
     """Cold-readable scientific fields that must not hide behind CLI defaults."""
     if cell.get("family") == "artificial_inhibition":
         raise ValueError(
-            "TR-08 scientific settings come from its recorded artificial_configuration"
+            "TR-02 student settings come from the recorded artificial_configuration"
         )
     input_rates = cell.get("input_rates_hz")
     return {
@@ -412,6 +418,11 @@ def scientific_contract(cell: dict, max_samples: int, epochs: int) -> dict:
         },
         "input": {
             "encoding": "poisson_max_pixel_rate",
+            "rng_policy": "batch_v1",
+            "training_root_seed": cell["seed"],
+            "epoch_order": "shuffle_seed_plus_zero_based_epoch_keep_remainder",
+            "validation": validation_protocol(),
+            "reference_encoder_seed": REFERENCE_ENCODER_SEED,
             "channels": N_INPUT,
             "rate_hz": None if input_rates else INPUT_RATE_HZ,
             "rate_distribution_hz": list(input_rates) if input_rates else None,
@@ -558,16 +569,7 @@ FAMILY_COLORS = {
 }
 
 
-FAMILY_ORDER = [
-    "canonical",
-    "activity_frontier",
-    "tau_gaba",
-    "dt",
-    "init",
-    "variable_rate",
-    "low_w_in",
-    "artificial_inhibition",
-]
+FAMILY_ORDER = list(TRAINING_RUN_IDS)
 FAMILY_LABELS = {
     "canonical": "Canonical reference",
     "activity_frontier": "Hidden-E activity-ceiling sweep",
@@ -596,9 +598,10 @@ BIOPHYSICS = {
     "readout_tau_ms": 2.0,
     "readout_threshold": 1.0,
 }
-TRAINING_RATE_SEED_OFFSET = 82001
 REFERENCE_ENCODER_SEED = 0
-VALIDATION_ENCODER_SEEDS = (20260415, 20260416, 20260417)
+# Historical public constants for readers of pre-native banks.
+TRAINING_RATE_SEED_OFFSET = 82001
+VALIDATION_ENCODER_SEEDS = VALIDATION_DRAW_SEEDS
 VALIDATION_RATE_SEEDS = (20270415, 20270416, 20270417)
 
 
@@ -606,7 +609,7 @@ def training_settings(cell, max_samples, epochs):
     """Complete supported scientific settings, independent of a CLI parser."""
     if cell.get("family") == "artificial_inhibition":
         raise ValueError(
-            "TR-08 requires artificial_configuration and the source-pinned fine-tuning adapter"
+            "TR-02 students require artificial_configuration and the source-pinned fine-tuning adapter"
         )
     target = cell.get("rate_target_hz")
     w_in = cell.get("w_in", float(SHARED_W_IN_SUMMED_PARENT_MEAN))
@@ -830,7 +833,9 @@ def author_network(training, *, observables=()):
         gradient_clip=training["grad_clip"],
         surrogate=lang.FastSigmoid(slope=training["surrogate_slope"]),
         epochs=training["epochs"],
-        presentation_duration=training["t_ms"] * lang.ms,
+        presentation_duration=duration_steps(training["t_ms"], training["dt"])
+        * training["dt"]
+        * lang.ms,
     )
     return lang.compile(
         net,
@@ -852,7 +857,7 @@ def diagnostic_request(training, cell):
         else training["input_rate"],
         "batch_size": 1,
         "subset_seed": 42,
-        "encoder_seed": 20260415,
+        "encoder_seed": training["seed"],
         "observables": ["spikes", "traces"],
         "products": [],
     }
@@ -861,15 +866,18 @@ def diagnostic_request(training, cell):
 def configuration(*, plumbing=False):
     """Resolve every bank cell's scientific settings before execution.
 
-    Production uses each family's recorded sample count and fifty epochs.
-    The explicit plumbing profile caps every family, including full-data cells.
+    The 102 base models train for fifty epochs. TR-02 ends with 18 ten-epoch
+    students. The shortened plumbing profile cannot supply their checkpoints.
     """
     if type(plumbing) is not bool:
         raise ValueError("plumbing must be boolean")
     cfg = dict(
-        schema="exp022.recipe/v5",
+        schema="exp022.recipe/v9",
+        validation_encoder_draws=validation_protocol(),
+        precision="highest",
         profile="plumbing" if plumbing else "production",
         cells=[],
+        students=[] if plumbing else ARTIFICIAL_CELLS,
     )
     for cell in CANONICAL_CELLS:
         samples = (
@@ -886,12 +894,12 @@ def configuration(*, plumbing=False):
     return copy.deepcopy(cfg)
 
 
-# TR-08: source-pinned COBA fine-tuning; historical exp171 protocol.
+# TR-02 ends with COBA fine-tuning from matched epoch-50 checkpoints.
 
 ARTIFICIAL_TRAINABLE = ("input_to_E.weight", "readout_projection.weight")
-ARTIFICIAL_RATE_TARGETS_HZ = (None, 25.0, 10.0, 5.0, 2.5, 1.0)
-ARTIFICIAL_RATE_PENALTY_STRENGTH = 0.041
-ARTIFICIAL_SOURCE_SEEDS = (42, 43, 44)
+ARTIFICIAL_RATE_TARGETS_HZ = tuple(RATE_TARGET_GRID_HZ)
+ARTIFICIAL_RATE_PENALTY_STRENGTH = FR_STRENGTH_UPPER
+ARTIFICIAL_SOURCE_SEEDS = tuple(SEEDS_BASELINE)
 ARTIFICIAL_POISSON_METHOD = "poisson_moment_matched_v1"
 ARTIFICIAL_TEACHER_COUNT_METHOD = "teacher_rate_count_timing_v3"
 ARTIFICIAL_COUNT_METHODS = (
@@ -915,11 +923,13 @@ def artificial_target_label(target):
     return "off" if target is None else "rt" + f"{target:g}".replace(".", "p") + "hz"
 
 
-def artificial_sweep_configurations(*, seed=42, **overrides):
-    """Matched TR02 sources; one independently retained training run per ceiling."""
+def artificial_sweep_configurations(*, seed=None, **overrides):
+    """Return all matched TR-02 pairs or restrict the sweep to one parent seed."""
+    seeds = ARTIFICIAL_SOURCE_SEEDS if seed is None else (seed,)
     return [
-        artificial_configuration(seed=seed, rate_target_hz=t, **overrides)
+        artificial_configuration(seed=s, rate_target_hz=t, **overrides)
         for t in ARTIFICIAL_RATE_TARGETS_HZ
+        for s in seeds
     ]
 
 
@@ -934,7 +944,7 @@ def artificial_resolve_condition(cfg, overrides):
         raise ValueError("Rate penalty must match the TR02 ceiling protocol")
     cfg["rate_penalty"] = strength
     for kind in ("coba", "ping"):
-        cell = f"{kind}__{artificial_target_label(target)}__seed{cfg['seed']}"
+        cell = tr02_name(kind, target, cfg["seed"])
         if kind + "_cell" in overrides and cfg[kind + "_cell"] != cell:
             raise ValueError("Source cell must match the ceiling and seed")
         cfg[kind + "_cell"] = cell
@@ -943,7 +953,7 @@ def artificial_resolve_condition(cfg, overrides):
 def artificial_configuration(**overrides):
     cfg = dict(
         training_family="artificial_inhibition",
-        training_run_id="TR-08",
+        training_run_id=TRAINING_RUN_IDS["artificial_inhibition"],
         source_run=None,
         source_digest=None,
         coba_cell=None,
@@ -986,10 +996,10 @@ def artificial_configuration(**overrides):
         rate_penalty=0.0,
         rate_target_hz=None,
         device="cpu",
-        threads=1,
+        threads=8,
         profile_encoding=False,
         compile_mode="auto",
-        precision="auto",
+        precision="highest",
         evaluation_schedule="validation_each_epoch_train_final_only",
         final_training_draw=0,
         replay_batch_size=16,
@@ -1004,6 +1014,9 @@ def artificial_configuration(**overrides):
     )
     if set(overrides) - set(cfg):
         raise ValueError("Unknown configuration override")
+    for key in ("training_run_id", "training_family"):
+        if key in overrides and overrides[key] != cfg[key]:
+            raise ValueError("Artificial inhibition is the final part of TR-02")
     cfg.update(overrides)
     artificial_resolve_condition(cfg, overrides)
     for key in (
@@ -1084,8 +1097,8 @@ def artificial_resolve_execution(cfg):
         cfg["compile_mode"] = "default" if cfg["device"] == "cuda" else None
     if cfg["compile_mode"] not in (None, "default"):
         raise ValueError("Invalid compile_mode")
-    if cfg["precision"] not in ("auto", "highest"):
-        raise ValueError("Invalid precision")
+    if cfg["precision"] != "highest":
+        raise ValueError("New executions require highest precision")
 
 
 def artificial_author_network(cfg, *, teacher=False, record_spikes=False):
@@ -1308,12 +1321,13 @@ def artificial_spectrum_configuration():
     )
 
 
+# One adaptation per target and parent seed. Historical imports use seed 42.
 ARTIFICIAL_CELLS = [
     dict(
-        name=f"coba_artificial__{artificial_target_label(target)}__seed{seed}",
+        name=tr02_name("coba_artificial", target, seed),
         model="coba_artificial",
         family="artificial_inhibition",
-        training_run_id="TR-08",
+        training_run_id=TRAINING_RUN_IDS["artificial_inhibition"],
         tag=rate_target_display(target),
         seed=seed,
         rate_target_hz=target,
@@ -1327,4 +1341,6 @@ ARTIFICIAL_CELLS = [
     for target in ARTIFICIAL_RATE_TARGETS_HZ
     for seed in ARTIFICIAL_SOURCE_SEEDS
 ]
-TRAINING_CELLS = CANONICAL_CELLS + ARTIFICIAL_CELLS
+TRAINING_CELLS = sorted(
+    CANONICAL_CELLS + ARTIFICIAL_CELLS, key=lambda cell: cell["training_run_id"]
+)

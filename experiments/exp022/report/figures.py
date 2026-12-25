@@ -485,68 +485,153 @@ def draw_timestep(rows, curves, configs):
     save(fig, "step")
 
 
+def learning_metrics_path(compute, paths, row):
+    """Resolve the indexed TR-05 model or a flat historical recording."""
+    name = row["name"]
+    relative = Path(name if paths is None else paths[name])
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("Invalid recurrent learning model path")
+    if paths is not None and (
+        len(relative.parts) != 5
+        or relative.parts[0] != "tr05"
+        or relative.parts[-3:] != ("ping", "seeds", str(row["seed"]))
+    ):
+        raise ValueError(f"Unexpected TR-05 folder for {name}")
+    return compute / relative / "metrics.json"
+
+
 def draw_learning(compute, rows, curves):
     """Match exp180 Figure 4B using the final validation epoch of each TR05 run."""
-    conditions = ("frozen_ping", "trainable_ping_init", "trainable_small_init", "trainable_zero_init")
+    paths = json.loads((compute / "details.json").read_text()).get("unit_paths")
+    conditions = (
+        "frozen_ping",
+        "trainable_ping_init",
+        "trainable_small_init",
+        "trainable_zero_init",
+    )
     history = {c["name"]: c for c in curves}
     observations = {}
     for row in rows:
         name = row["name"]
         # The analysis export retains rates and accuracy curves. Contrast is
         # recorded alongside them in the pinned compute run's epoch history.
-        metrics = json.loads((compute / name / "metrics.json").read_text())
+        metrics = json.loads(learning_metrics_path(compute, paths, row).read_text())
         final = metrics["epochs"][-1]
         curve = history[name]
-        if (metrics["training_cell_name"] != name or metrics["training_run_id"] != "TR-05"
-                or final["ep"] != curve["epochs"][-1] or final["ep"] != 50
-                or final["acc"] != curve["accuracy_pct"][-1]
-                or final["test_rate_e"] != row["rate_e"]
-                or final["test_rate_i"] != row["rate_i"]):
+        if (
+            metrics["training_cell_name"] != name
+            or metrics["training_run_id"] != "TR-05"
+            or final["ep"] != curve["epochs"][-1]
+            or final["ep"] != 50
+            or final["acc"] != curve["accuracy_pct"][-1]
+            or final["test_rate_e"] != row["rate_e"]
+            or final["test_rate_i"] != row["rate_i"]
+        ):
             raise ValueError(f"Inconsistent final TR05 measurements for {name}")
+        contrast = final["contrast"]
+        if contrast is None:
+            if not final.get("contrast_reason"):
+                raise ValueError("Missing reason for undefined reference contrast")
+        elif type(contrast) not in (int, float) or not 0 <= contrast <= 1 + 1e-12:
+            raise ValueError("Invalid reference contrast")
         observations[row["tag"], row["seed"]] = (
-            final["contrast"], row["rate_e"], row["rate_i"], final["acc"]
+            contrast,
+            row["rate_e"],
+            row["rate_i"],
+            final["acc"],
         )
-    values = np.array([[observations[tag, seed] for seed in (42, 43, 44)]
-                       for tag in conditions])
+    values = np.array(
+        [[observations[tag, seed] for seed in (42, 43, 44)] for tag in conditions],
+        dtype=float,
+    )
     means = values.mean(axis=1)
     sem = values.std(axis=1, ddof=1) / np.sqrt(values.shape[1])
+    labels = ["Frozen", "Standard", "10%", "Zero"]
+    for j, group in enumerate(values[:, :, 0]):
+        measured = group[np.isfinite(group)]
+        count = len(measured)
+        labels[j] += f"\n{count}/{len(group)}"
+        means[j, 0] = measured.mean() if count else np.nan
+        sem[j, 0] = measured.std(ddof=1) / np.sqrt(count) if count >= 2 else np.nan
     fig, rhythm = plt.subplots(layout="constrained")
     rates = rhythm.twinx()
     rates.spines["right"].set_visible(True)
     x = np.arange(len(conditions))
     ink, red = COLORS["ink"], COLORS["red"]
     handles = []
-    for i, (axis, label, color) in enumerate((
-        (rhythm, "Rhythmicity", ink), (rates, "E rate", ink), (rates, "I rate", red)
-    )):
-        handles.append(axis.bar(
-            x + (i - 1) * 0.26, means[:, i], width=0.23, label=label,
-            facecolor=mpl.colors.to_rgba(color, 0.10 if i else 1),
-            edgecolor=color, linewidth=1.2, yerr=sem[:, i], capsize=3,
-            error_kw={"ecolor": color, "elinewidth": 1.2},
-        ))
-    rhythm.set(ylim=(0, 1.5), yticks=[0, 0.3, 0.6, 0.9, 1.2], ylabel="Rhythmicity",
-               xlim=(-0.55, 3.55), xlabel="Recurrent weight initialisation")
-    rhythm.set_xticks(x, ["Frozen", "Standard", "10%", "Zero"])
+    for i, (axis, label, color) in enumerate(
+        ((rhythm, "Rhythmicity", ink), (rates, "E rate", ink), (rates, "I rate", red))
+    ):
+        valid = np.isfinite(means[:, i])
+        errors = sem[valid, i]
+        handles.append(
+            axis.bar(
+                x[valid] + (i - 1) * 0.26,
+                means[valid, i],
+                width=0.23,
+                label=label,
+                facecolor=mpl.colors.to_rgba(color, 0.10 if i else 1),
+                edgecolor=color,
+                linewidth=1.2,
+                yerr=errors if np.isfinite(errors).any() else None,
+                capsize=3,
+                error_kw={"ecolor": color, "elinewidth": 1.2},
+            )
+        )
+    rhythm.set(
+        ylim=(0, 1.5),
+        yticks=[0, 0.3, 0.6, 0.9, 1.2],
+        ylabel="Rhythmicity",
+        xlim=(-0.55, 3.55),
+        xlabel="Recurrent weight initialisation",
+    )
+    rhythm.set_xticks(x, labels)
     rates.set(ylim=(0, 125), ylabel="Per-neuron firing rate (Hz)")
-    heights = (means[:, :3] + sem[:, :3]) / [1.5, 125, 125]
+    heights = (means[:, :3] + np.nan_to_num(sem[:, :3])) / [1.5, 125, 125]
     for j in x:
         rhythm.annotate(
             f"{means[j, 3]:.1f} ± {sem[j, 3]:.1f}%",
-            (j, heights[j].max()), xycoords=rhythm.get_xaxis_transform(),
-            xytext=(0, 8), textcoords="offset points", ha="center", fontsize=14,
+            (j, np.nanmax(heights[j])),
+            xycoords=rhythm.get_xaxis_transform(),
+            xytext=(0, 8),
+            textcoords="offset points",
+            ha="center",
+            fontsize=14,
         )
-    rhythm.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 1),
-                  ncol=3, frameon=False, handlelength=1.2, columnspacing=1.3)
+    rhythm.legend(
+        handles=handles,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1),
+        ncol=3,
+        frameon=False,
+        handlelength=1.2,
+        columnspacing=1.3,
+    )
     save(fig, "learning")
+
+
+def tr02_rows(rows):
+    """Include the original analysis, which labelled the students TR-08."""
+    parents = [r for r in rows if r["training_run_id"] == "TR-02"
+               and r["model"] in ("coba", "ping")]
+    students = [r for r in rows if r["training_run_id"] in ("TR-02", "TR-08")
+                and r["model"] == "coba_artificial"]
+    seeds = (42,) if len(students) == 6 else (42, 43, 44)
+    expected = {(row["tag"], row["seed"]) for row in parents if row["seed"] in seeds}
+    actual = {(row["tag"], row["seed"]) for row in students}
+    if (len(parents) != 36 or len(students) != 6 * len(seeds)
+            or len(actual) != len(students) or actual != expected):
+        raise ValueError("Expected complete, matched TR-02 targets and seeds")
+    return parents + students, students
 
 
 def draw(folder):
     results = json.loads((folder / "results.json").read_text())
     rows = results["cells"]
     curves = json.loads((folder / "curves.json").read_text())["cells"]
-    if len(rows) != 108 or len(curves) != 108:
-        raise ValueError("Expected 102 original models and six adaptations")
+    tr02, students = tr02_rows(rows)
+    if len(rows) != 102 + len(students) or len(curves) != len(rows):
+        raise ValueError("Expected 102 original models and all adaptations")
     configs = json.loads((folder / "cell-configurations.json").read_text())
     check_damping(rows, configs)
     draw_encoding(configs["ping__canonical__seed42"])
@@ -558,14 +643,15 @@ def draw(folder):
 
     draw_baseline(folder, results["raster_files"], select(1), curves)
 
-    draw_ceilings(select(2) + select(8), curves, configs)
+    draw_ceilings(tr02, curves, configs)
+    # Keep the original seed-42 comparison paired with its digit-zero replay.
+    draw_artificial(folder, results["raster_files"], [r for r in students if r["seed"] == 42])
     draw_decay(folder, results["raster_files"], select(3), configs)
     draw_timestep(select(4), curves, configs)
     draw_learning(folder.parent / "compute", select(5), curves)
 
     draw_variable(select(6), curves)
     draw_strength(select(7))
-    draw_artificial(folder, results["raster_files"], select(8))
 
 
 def draw_variable(rows, curves):

@@ -18,8 +18,8 @@ from libraries.atomic import load_json, write_json_atomic
 def compute(identity, *, run_id=None):
     bank = inputs.source(REPO, identity, "compute", experiment="exp022")
     cfg = recipe.configuration(smoke=os.environ.get("PINGLAB_SMOKE") == "1")
-    contract = evidence.training_contract(bank.export)
-    evidence.histories(bank.export, contract)
+    contract = evidence.training_contract(bank)
+    evidence.histories(bank, contract)
     with inputs.execution(
         REPO, "compute", sources={"bank": bank}, run_id=run_id, configuration=cfg
     ) as run:

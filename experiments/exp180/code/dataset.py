@@ -23,7 +23,17 @@ SOURCE_PATHS = {
 }
 
 
-def sources():
+def sources(mode="live", *, legacy=False):
+    from experiments.exp180.code.custom.selection import Sources
+
+    if mode == "live" and not legacy:
+        bank = selected_input(
+            ROOT, "exp022/live/compute", stage="compute", experiment="exp022"
+        )
+        return Sources(bank=bank)
+    if mode != "archive":
+        raise ValueError(f"Unknown exp022 source mode {mode}")
+
     records = {}
     for experiment, pins in recipe.SOURCES.items():
         for identity in pins:
@@ -35,7 +45,7 @@ def sources():
                 stage=identity.rsplit("-", 1)[1],
             )
             records[identity] = source
-    return records
+    return Sources(records, legacy=legacy)
 
 
 def test_indices(protocol):
@@ -60,9 +70,9 @@ def test_frontier(evaluation, controls, records):
     results = []
     by_cell = {row["cell_name"]: row for row in controls}
     cases = {row["label"]: row for row in document["cases"]}
-    if len(cases) != len(recipe.TRAINING) or len(controls) != 12:
+    if len(cases) != len(records.training) or len(controls) != 12:
         raise ValueError("Incomplete test frontier")
-    for identity in recipe.TRAINING:
+    for identity in records.training:
         training = records[identity]
         cfg = training.details["execution"]["configuration"]
         label = artificial.target_label(cfg["rate_target_hz"])
@@ -108,7 +118,7 @@ def test_frontier(evaluation, controls, records):
             )
         )
     history = native_history(
-        load_json(records[recipe.TRAINING[0]].file("native-metrics.json"))
+        load_json(records[records.training[0]].file("native-metrics.json"))
     )
     return dict(
         test_protocol=protocol,

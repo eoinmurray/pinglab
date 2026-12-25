@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import torch
+from libraries import scientific_precision as precision
 from snnlab.sim import DenseSpikeReplay, ReplaySpikes
 
 
@@ -35,7 +36,9 @@ def perturb_forward(generator):
             raise ValueError("invalid perturbation probability")
         for step in range(len(drive)):
             inputs = {"drive": drive[step : step + 1]}
-            raw = model(inputs, runtime_state=state, diagnostics=True)
+            raw = precision.forward(
+                model, inputs, runtime_state=state, diagnostics=True
+            )
             interventions = []
             for label in ("e", "i"):
                 before = raw.diagnostics[f"spk_{label}"]
@@ -63,7 +66,8 @@ def perturb_forward(generator):
                 row["inserted_spikes"] += int((after > before).sum())
                 row["deleted_spikes"] += int((after < before).sum())
                 row["slots"] += before.numel()
-            result = model(
+            result = precision.forward(
+                model,
                 inputs,
                 runtime_state=state,
                 diagnostics=True,

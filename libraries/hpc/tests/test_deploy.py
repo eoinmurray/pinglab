@@ -235,6 +235,11 @@ def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct
     repo, args = deployment
     with fixture_stage(repo, "exp999", "compute") as compute:
         (compute.export / "result.json").write_text('{"value": 1}\n')
+        unit = "tr02/2.5hz/artificial-i/seeds/44"
+        compute.details["unit_paths"] = {"students/example": unit}
+        students = compute.directory / unit
+        students.mkdir(parents=True)
+        (students / "result.json").write_text('{"value": 3}\n')
     source = selected_input(repo / "experiments", compute.run_id)
     with fixture_stage(
         repo, "exp999", "analyse", inputs={"compute": source}
@@ -248,6 +253,10 @@ def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct
     remote_store = Path(args.remote_dir) / "repo/experiments"
     if direct_only:
         assert not (fixture_path(remote_store, compute.run_id)).exists()
+    else:
+        restored = selected_input(remote_store, compute.run_id)
+        assert restored.unit("students", "example") == restored.directory / unit
+        assert json.loads(restored.file("students/example/result.json").read_text()) == {"value": 3}
     for identity in (
         [analyse.run_id] if direct_only else [compute.run_id, analyse.run_id]
     ):

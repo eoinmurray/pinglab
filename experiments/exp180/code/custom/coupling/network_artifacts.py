@@ -48,6 +48,7 @@ def model_execution(
     save_bundle(bundle, directory / "network.bundle")
     device = str(next(iter(model.parameter_map().values())).device)
     spec = ExecutionSpec(
+        precision="highest",
         kind=kind,
         graph=bundle.graph,
         training=bundle.training,

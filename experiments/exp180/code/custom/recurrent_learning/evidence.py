@@ -67,7 +67,7 @@ def training_contract(bank):
     checkpoints = []
     for cell in cells:
         name = cell["cell_name"]
-        cfg = load_json(bank / name / "config.json")
+        cfg = load_json(bank.unit(name) / "config.json")
         expected = recipe.training_settings(cell)
         for k, v in expected.items():
             if not _same(cfg.get(k), v):
@@ -101,10 +101,10 @@ def training_contract(bank):
                 "training requires the retained train/validation/test split"
             )
         checkpoint = public_provenance(
-            resolve_checkpoint(bank / name, recipe.CHECKPOINT_ROLE)
+            resolve_checkpoint(bank.unit(name), recipe.CHECKPOINT_ROLE)
         )
         if cfg.get("w_ee") is None:
-            checkpoint_tensors(bank / name / checkpoint["filename"], cfg)
+            checkpoint_tensors(bank.unit(name) / checkpoint["filename"], cfg)
         if checkpoint["epoch"] != cfg["epochs"] or checkpoint["training_cell"] != name:
             raise ValueError("checkpoint identity differs")
         if cfg["n_in"] != 784 or cfg["n_out"] != 10:
@@ -118,7 +118,7 @@ def histories(bank, contract):
     result = {}
     for cell in contract["cells"]:
         name = cell["cell_name"]
-        m = load_json(bank / name / "metrics.json")
+        m = load_json(bank.unit(name) / "metrics.json")
         rows = m.get("epochs", [])
         if len(rows) != contract["configs"][name]["epochs"]:
             raise ValueError("incomplete training history")
@@ -128,6 +128,10 @@ def histories(bank, contract):
             finite(row.get("acc"), "validation accuracy", maximum=100)
             for key in ("rate_e", "rate_i"):
                 finite(row.get(key), key)
+            if "contrast" not in row:
+                raise ValueError("Missing reference contrast")
+            if row["contrast"] is None and not row.get("contrast_reason"):
+                raise ValueError("Missing reason for undefined reference contrast")
             for key in ("test_rate_e", "test_rate_i", "contrast"):
                 if row.get(key) is not None:
                     finite(

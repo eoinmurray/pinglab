@@ -83,3 +83,57 @@ def public_provenance(record: dict) -> dict:
         key: record[key]
         for key in ("training_cell", "role", "filename", "epoch", "sha256")
     }
+
+
+def diagnostic_provenance(bank, cell):
+    """Use the verified probe command for new banks, preserving imported records."""
+    from libraries.atomic import load_json
+
+    if "bank_reuse" in bank.details:
+        return bank.details["bank_reuse"]["diagnostic_provenance"][cell]
+    root = bank.unit("snapshots", cell)
+    saved = load_json(root / "probe-command.json")
+    request = saved["command"]
+    training = load_json(bank.file(cell, "config.json"))
+    cfg = load_json(root / "config.json")
+    pin = public_provenance(resolve_checkpoint(bank.unit(cell), "final_epoch"))
+    expected = dict(
+        digit=0,
+        sample=0,
+        seed=42,
+        infer=True,
+        dt=training["dt"],
+        t_ms=training["t_ms"],
+        input_rate_hz=5.0
+        if training["training_run_id"] == "TR-06"
+        else training["input_rate"],
+        refractory_policy="exact",
+    )
+    if (
+        saved["checkpoint"] != pin
+        or pin["training_cell"] != cell
+        or pin["epoch"] != 50
+        or request["checkpoint_role"] != pin["role"]
+        or request["input"] != "snapshot"
+        or request["encoder_seed"] != cfg["seed"]
+        or cfg["encoder_seed"] != cfg["seed"]
+        or any(cfg.get(k) != v for k, v in expected.items())
+        or any(
+            request[k] != expected[k]
+            for k in ("digit", "sample", "t_ms", "input_rate_hz")
+        )
+        or not (root / "recording.npz").is_file()
+    ):
+        raise ValueError(f"{cell}: diagnostic selection differs")
+    from snnlab.lang import duration_steps
+
+    steps = duration_steps(cfg["t_ms"], cfg["dt"])
+    if cfg["realized_presentation_duration_ms"] != steps * cfg["dt"]:
+        raise ValueError(f"{cell}: diagnostic duration differs")
+    cfg.update(
+        duration_steps=steps,
+        realized_duration_ms=steps * cfg["dt"],
+        refractory_e_ms=training["refractory_e_ms"],
+        refractory_i_ms=training["refractory_i_ms"],
+    )
+    return dict(checkpoint=pin, execution_records={"config.json": cfg})

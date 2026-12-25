@@ -1,6 +1,7 @@
 """Consolidate verified raw evidence or execute selected exp180 tasks."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import shutil
 import sys
@@ -20,6 +21,8 @@ from experiments.recordings import (
     read_recording,
     trial_summary,
 )
+from libraries import scientific_precision as precision
+from libraries.rerun_evidence import verify_backup
 from libraries.atomic import load_json, operation_lock, replacement, write_json_atomic
 
 SLOT = dataset.ROOT / recipe.SLUG / "data/live"
@@ -27,7 +30,7 @@ SLOT = dataset.ROOT / recipe.SLUG / "data/live"
 
 def implementation(name):
     folder = Path(__file__).resolve().parent
-    digest = sha256()
+    digest = sha256(bytes.fromhex(file_sha256(precision.__file__)))
     for path in sorted(
         [
             folder / "compute.py",
@@ -90,24 +93,27 @@ def baseline_data(parts, records):
     full_mnist_baseline.analyse(
         REPO,
         frontier.run_id,
-        recipe.BANK,
+        records.bank,
         run_id=dynamics.details["execution"]["configuration"]["baseline_analysis"],
     )
     return records[analyse.analyse_dynamics(dynamics.run_id)]
 
 
+@precision.highest()
 def execute(name, parts, records):
     module = recipe.adapter(name, "compute")
     task = recipe.TASKS[name]
     if task.bank is None:
-        return [records[module.compute()]]
-    bank = task.pins[0]
+        output = records[module.compute()]
+        output.details["execution"]["precision"] = precision.report()
+        return [output]
+    bank = records.configuration["tasks"][name]["pins"][0]
     if name == "baseline":
         from experiments.exp180.code.custom.baseline import full_mnist_baseline
 
         frontier = module.compute(bank)
         base = full_mnist_baseline.analyse(REPO, frontier, bank)
-        ids = [frontier, module.compute_dynamics(base)]
+        ids = [frontier, module.compute_dynamics(base, bank)]
     elif name == "loop_strength":
         sweep = module.compute(bank)
         base = recipe.adapter(name, "analyse").analyse(sweep)
@@ -115,26 +121,28 @@ def execute(name, parts, records):
     elif name == "artificial":
         baseline = baseline_data(parts["baseline"], records)
         package = recipe.adapter(name, "analyse").prepare_test_inputs(
-            recipe.TRAINING, baseline.run_id
+            records.training, baseline.run_id
         )
         ids = [
-            module.compute_matched_input(recipe.TRAINING[0], baseline.run_id),
+            module.compute_matched_input(records.training[0], baseline.run_id),
             module.evaluate_test_inputs(package),
         ]
     elif name == "decision_budget":
         cfg = module.recipe.configuration(
             source_run=parts["artificial"][1].run_id,
-            training_run=recipe.TRAINING[0],
+            training_run=records.training[0],
             bank_run=bank,
         )
         ids = [module.execute(cfg)]
     elif name == "pool_size":
         cfg = module.recipe.configuration(
-            source_run=bank, source_digest="sha256:" + recipe.FINGERPRINTS[bank]
+            source_run=bank, source_digest="sha256:" + records.fingerprints[bank]
         )
         ids = [module.execute(cfg)]
     else:
         ids = [module.compute(bank)]
+    for i in ids:
+        records[i].details["execution"]["precision"] = precision.report()
     return [records[i] for i in ids]
 
 
@@ -175,13 +183,23 @@ def save_parts(name, outputs, target):
     return descriptions, total
 
 
-def compute(requested, *, dry=False):
-    with operation_lock(SLOT.parent):
-        cfg = recipe.configuration()
+def compute(requested, *, dry=False, control_dir=None):
+    target_dir = SLOT
+    if control_dir is not None:
+        target_dir = Path(control_dir).resolve()
+        if target_dir.is_relative_to(dataset.ROOT.resolve()) or target_dir.exists():
+            raise ValueError(
+                "An archive control requires a new directory outside experiments"
+            )
+    with nullcontext() if dry else operation_lock(target_dir.parent):
+        if control_dir is not None and target_dir.exists():
+            raise ValueError("Control destination already exists")
+        records = dataset.sources("archive" if control_dir is not None else "live")
+        cfg = records.configuration
         previous = None
         entries = {}
-        if SLOT.exists():
-            previous = read_recording(SLOT / "compute")
+        if target_dir.exists():
+            previous = read_recording(target_dir / "compute")
             if (previous.export / "tasks.json").exists():
                 entries = load_json(previous.file("tasks.json"))
         if not entries and set(requested) != set(recipe.TASKS):
@@ -190,25 +208,32 @@ def compute(requested, *, dry=False):
             )
         stale = [
             k
-            for k, t in recipe.TASKS.items()
+            for k in recipe.TASKS
             if k not in entries
-            or entries[k]["source_hashes"]
-            != {i: recipe.FINGERPRINTS[i] for i in t.pins}
+            or entries[k]["source_hashes"] != records.hashes(k)
+            or entries[k].get("precision") != cfg["precision"]
             or entries[k]["implementation"] != implementation(k)
         ]
         selected = recipe.affected([*requested, *stale])
         print(
             json.dumps(
-                dict(requested=requested, stale=stale, **preview(selected, entries)),
+                dict(
+                    requested=requested,
+                    source_mode=records.mode,
+                    sources=cfg["sources"],
+                    precision=cfg["precision"],
+                    target=str(target_dir),
+                    stale=stale,
+                    **preview(selected, entries),
+                ),
                 indent=2,
             )
         )
         if dry:
-            dataset.sources()
             return
-        records = dataset.sources()
-        target_dir = REPO / "experiments" / recipe.SLUG / "data/live"
-        stage_inputs = dict(records)
+        if control_dir is None:
+            verify_backup(REPO, recipe.SLUG)
+        stage_inputs = records.originals
         with replacement(target_dir) as candidate:
             result_dir = candidate / "compute"
             result_dir.mkdir(exist_ok=True)
@@ -229,9 +254,8 @@ def compute(requested, *, dry=False):
                         entries[name] = dict(
                             origin="computed",
                             implementation=implementation(name),
-                            source_hashes={
-                                i: recipe.FINGERPRINTS[i] for i in task.pins
-                            },
+                            source_hashes=records.hashes(name),
+                            precision=cfg["precision"],
                             needs={k: [p.run_id for p in parts[k]] for k in task.needs},
                             compute_seconds=seconds,
                             bytes=total,
@@ -241,7 +265,7 @@ def compute(requested, *, dry=False):
                         shutil.copytree(previous.export / name, target)
                     parts[name] = open_parts(target, entries[name], records)
                 write_json_atomic(result_dir / "tasks.json", entries)
-                write_json_atomic(result_dir / "selection.json", recipe.FINGERPRINTS)
+                write_json_atomic(result_dir / "selection.json", records.fingerprints)
                 from experiments.exp180.code.analyse import measure
 
                 # Validate the full candidate before invalidating the previous live analysis.
@@ -256,9 +280,8 @@ def compute(requested, *, dry=False):
             from experiments.exp180.code.analyse import write_analysis
 
             write_analysis(candidate, read_recording(result_dir), data, numbers)
-            for identity in stage_inputs:
-                stage_inputs[identity].check_unchanged()
-        print("Live analysis updated. Regenerate figures before using the report.")
+            records.check_unchanged()
+        print(f"Analysis updated in {target_dir}")
 
 
 if __name__ == "__main__":
@@ -267,5 +290,10 @@ if __name__ == "__main__":
     mode.add_argument("--all", action="store_true")
     mode.add_argument("--task", choices=list(recipe.TASKS), action="append")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--control-dir", type=Path, help="Isolated archive-weight control only"
+    )
     args = parser.parse_args()
-    compute(args.task or list(recipe.TASKS), dry=args.dry_run)
+    compute(
+        args.task or list(recipe.TASKS), dry=args.dry_run, control_dir=args.control_dir
+    )

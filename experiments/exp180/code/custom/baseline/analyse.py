@@ -71,7 +71,7 @@ def analyse_dynamics(identity, *, run_id=None):
     result = load_json(computed.file("results.json"))
     cfg = computed.details["execution"]["configuration"]
     if result["configuration"] != cfg or cfg != {
-        **recipe.dynamics_configuration(cfg["baseline_analysis"]),
+        **recipe.dynamics_configuration(cfg["baseline_analysis"], cfg["bank_run"]),
         "image_index": cfg["image_index"],
     }:
         raise ValueError("TR01 dynamics configuration differs")
@@ -84,6 +84,8 @@ def analyse_dynamics(identity, *, run_id=None):
     bank = resolve(
         REPO / "experiments", cfg["bank_run"], experiment="exp022", stage="compute"
     )
+    if baseline.details["inputs"]["baseline_bank"] != bank.reference:
+        raise ValueError("Mismatched dynamics bank")
     document = copy.deepcopy(load_json(baseline.file("results.json")))
     frontier = resolve(REPO, baseline.details["inputs"]["frontier_compute"]["run_id"])
     spectra = {}

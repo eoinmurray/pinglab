@@ -6,6 +6,7 @@ from time import perf_counter
 
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 from snnlab.lang import duration_steps
 from snnlab.sim import GraphExecutor, plan_graph, poisson_spikes
 
@@ -21,7 +22,9 @@ from .network_artifacts import (
 
 def simulate_probe(cfg, item, destination, device):
     bundle = recipe.author_network(cfg, item)
-    model = GraphExecutor(plan_graph(bundle.graph), seed=cfg["seed"])
+    model = GraphExecutor(
+        plan_graph(bundle.graph), precision=precision.POLICY, seed=cfg["seed"]
+    )
     parameters = model.parameter_map()
     values = recipe.initial_parameters(cfg, item)
     if set(parameters) != set(values):
@@ -54,8 +57,8 @@ def simulate_probe(cfg, item, destination, device):
     ):
         # No continuation: each probe resets voltage, conductance, refractory
         # counters and delay history, including before the unrecorded burn-in.
-        result = model(
-            {"drive": drive}, diagnostics=False, recording=recipe.recording(cfg)
+        result = precision.forward(
+            model, {"drive": drive}, diagnostics=False, recording=recipe.recording(cfg)
         )
     arrays = {
         "dt": np.float32(cfg["dt_ms"]),

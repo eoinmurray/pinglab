@@ -32,14 +32,14 @@ def analyse(identity, *, run_id=None):
     bank = inputs.source(
         REPO, ref["run_id"], "compute", experiment="exp022", reference=ref
     )
-    contract = evidence.training_contract(bank.export)
-    checkpoints = evidence.checkpoints(bank.export, contract)
+    contract = evidence.training_contract(bank)
+    checkpoints = evidence.checkpoints(bank, contract)
     retained = load_json(compute.export / "evidence.json")
     if retained != {
         "schema": "exp041.compute/v1",
         "config": cfg,
         "training_contract": evidence.retained_contract(
-            retained.get("training_contract"), contract, bank.export
+            retained.get("training_contract"), contract, bank
         ),
         "checkpoint_provenance": checkpoints,
     }:

@@ -100,7 +100,7 @@ def configuration(**overrides):
         threads=1,
         profile_encoding=False,
         compile_mode="auto",
-        precision="auto",
+        precision="highest",
         evaluation_schedule="validation_each_epoch_train_final_only",
         final_training_draw=0,
         replay_batch_size=16,
@@ -192,8 +192,8 @@ def resolve_execution(cfg):
         cfg["compile_mode"] = "default" if cfg["device"] == "cuda" else None
     if cfg["compile_mode"] not in (None, "default"):
         raise ValueError("Invalid compile_mode")
-    if cfg["precision"] not in ("auto", "highest"):
-        raise ValueError("Invalid precision")
+    if cfg["precision"] != "highest":
+        raise ValueError("New executions require highest precision")
 
 
 def author_network(cfg, *, teacher=False, record_spikes=False):

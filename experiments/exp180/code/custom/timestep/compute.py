@@ -11,6 +11,7 @@ REPO = Path(__file__).resolve().parents[5]
 
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 import torch.nn.functional as F
 from snnlab.sim import GraphExecutor, encode_images_poisson, load_dataset, plan_graph
 
@@ -94,6 +95,7 @@ def evaluate_cell(
         bundle = recipe.author_network(cfg, cell, common, traces=traces)
         model = GraphExecutor(
             plan_graph(bundle.graph),
+            precision=precision.POLICY,
             seed=cell["seed"],
             surrogate_slope=common["surrogate_slope"],
         )
@@ -138,7 +140,9 @@ def evaluate_cell(
                     common["input_rate"],
                     generator=generator,
                 )
-                result = model({"drive": spikes.to(device)}, diagnostics=True)
+                result = precision.forward(
+                    model, {"drive": spikes.to(device)}, diagnostics=True
+                )
                 data = {
                     name: result.diagnostics[name].detach().cpu().numpy()[:, 0]
                     for name in ("spk_e", "spk_i")
@@ -164,7 +168,9 @@ def evaluate_cell(
                     )
                     # Each call starts with reset voltage, conductances, delays
                     # and readout state. No runtime state is carried between images.
-                    result = model({"drive": spikes.to(device)}, diagnostics=False)
+                    result = precision.forward(
+                        model, {"drive": spikes.to(device)}, diagnostics=False
+                    )
                     scores = result.outputs["class_scores"]
                     if (
                         scores.shape != (len(indices), common["n_out"])
@@ -229,9 +235,9 @@ def evaluate_cell(
 def compute(identity: str, *, run_id: str | None = None) -> str:
     bank = inputs.source(REPO, identity, "compute", experiment="exp022")
     cfg = recipe.configuration(smoke=os.environ.get("PINGLAB_SMOKE") == "1")
-    contract = evidence.training_contract(bank.export, cfg)
-    checkpoint_rows = evidence.checkpoints(bank.export, contract)
-    evidence.histories(bank.export, contract)
+    contract = evidence.training_contract(bank, cfg)
+    checkpoint_rows = evidence.checkpoints(bank, contract)
+    evidence.histories(bank, contract)
     with inputs.execution(
         REPO, "compute", sources={"bank": bank}, run_id=run_id, configuration=cfg
     ) as run:

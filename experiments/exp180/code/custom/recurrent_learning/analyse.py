@@ -11,8 +11,8 @@ from experiments.exp180.code.custom.recurrent_learning import evidence, inputs, 
 from libraries.atomic import write_json_atomic
 
 MEASUREMENT = {
-    "schema": "exp049.measurement/v1",
-    "final_outcomes": "endpoint means and sample-SD/sqrt(n) SEM across seeds; unsmoothed final reference-image contrast",
+    "schema": "exp049.measurement/v2",
+    "final_outcomes": "Endpoint means across seeds. Average unsmoothed final reference contrast over measurable seeds only. Report coverage and sample SEM for at least two measurements.",
     "endpoint": "final-epoch checkpoint; official MNIST test accuracy and exact hid/inh rate keys",
     "psd": "per-trial full-length Welch density; demean; detrend=False; skip constant trials; average PSD; maximum raw bin in inclusive 5-150 Hz band",
     "weights": "native-dtype means; <=0 zero fraction; positive-only mean; retain per-network summaries and pool equal-sized matrices before 49-bin histograms",
@@ -27,7 +27,7 @@ MEASUREMENT = {
 def analyse(identity):
     source = inputs.source(REPO, identity, "compute")
     cfg, bank, contract = inputs.compute_evidence(REPO, source)
-    histories = evidence.histories(bank.export, contract)
+    histories = evidence.histories(bank, contract)
     jobs = {job["cell_name"]: job for job in recipe.jobs(cfg) if job["kind"] == "infer"}
     outcomes = {}
     for condition in recipe.COND_ORDER:
@@ -71,7 +71,6 @@ def final_outcomes(endpoints, metrics):
         key: [row[key] for row in endpoints]
         for key in ("acc", "e_rate_hz", "i_rate_hz")
     }
-    values["contrast"] = [m["epochs"][-1]["contrast"] for m in metrics]
     result = {}
     for key, rows in values.items():
         a = np.asarray(rows, dtype=float)
@@ -83,4 +82,26 @@ def final_outcomes(endpoints, metrics):
             "mean": float(a.mean()),
             "sem": float(a.std(ddof=1) / np.sqrt(a.size)),
         }
+    # Missing rhythmicity never removes the same seed from rates or accuracy.
+    rows = [m["epochs"][-1] for m in metrics]
+    if len(rows) != len(recipe.SEEDS) or len(endpoints) != len(rows):
+        raise ValueError("Incomplete TR-05 seed set")
+    contrasts = [row["contrast"] for row in rows]
+    valid = np.array(
+        [
+            evidence.finite(v, "contrast", maximum=1 + 1e-12)
+            for v in contrasts
+            if v is not None
+        ]
+    )
+    n = len(valid)
+    result["contrast"] = dict(
+        seeds=list(recipe.SEEDS),
+        values=contrasts,
+        n=n,
+        n_total=len(rows),
+        reasons=[row.get("contrast_reason") for row in rows],
+        mean=float(valid.mean()) if n else None,
+        sem=float(valid.std(ddof=1) / np.sqrt(n)) if n >= 2 else None,
+    )
     return result

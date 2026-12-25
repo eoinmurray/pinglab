@@ -127,7 +127,7 @@ def training_contract(bank):
     configs, checkpoints = {}, []
     for seed in recipe.SEEDS:
         name = recipe.training_cell_name(seed)
-        cfg = load_json(bank / name / "config.json")
+        cfg = load_json(bank.unit(name) / "config.json")
         expected = {
             "model": "ping",
             "dataset": "mnist",
@@ -153,13 +153,13 @@ def training_contract(bank):
             raise ValueError(
                 "TR-06 requires validation selection and an untouched test partition"
             )
-        metrics = load_json(bank / name / "metrics.json")
+        metrics = load_json(bank.unit(name) / "metrics.json")
         if len(metrics.get("epochs", [])) != 50:
             raise ValueError("incomplete TR-06 training history")
         checkpoint = public_provenance(
-            resolve_checkpoint(bank / name, recipe.CHECKPOINT_ROLE)
+            resolve_checkpoint(bank.unit(name), recipe.CHECKPOINT_ROLE)
         )
-        resolve_checkpoint(bank / name, "final_epoch")
+        resolve_checkpoint(bank.unit(name), "final_epoch")
         if checkpoint["training_cell"] != name or not 1 <= checkpoint["epoch"] <= 50:
             raise ValueError("wrong TR-06 checkpoint identity")
         configs[name] = cfg
@@ -348,7 +348,8 @@ def validate_showcase(root):
         )
         or saved["configuration"]["schema"] != saved["schema"]
         or not isinstance(selected, dict)
-        or selected.keys() != recipe.SHOWCASE_TARGETS.keys()
+        or set(selected)
+        not in (set(recipe.SHOWCASE_TARGETS), {*recipe.SHOWCASE_TARGETS, "original"})
     ):
         raise ValueError("showcase selection contract differs")
     candidate_values = saved.get("candidates")
@@ -386,15 +387,26 @@ def validate_showcase(root):
         ):
             raise ValueError("invalid showcase candidate outcome")
         candidates.append(cast(dict[str, Any], row))
-    for name, target in recipe.SHOWCASE_TARGETS.items():
+    if len(candidates) > recipe.SHOWCASE_CANDIDATE_LIMIT:
+        raise ValueError("Too many showcase candidates")
+    targets = dict(recipe.SHOWCASE_TARGETS)
+    if "original" in selected:
+        targets["original"] = candidates[0]["n_correct"]
+    for name, target in targets.items():
         first = None
         for candidate in candidates:
             if candidate["n_correct"] == target:
                 first = candidate["candidate_index"]
                 break
-        if type(first) is not int:
-            raise ValueError("showcase target has no qualifying candidate")
-        if selected.get(name) != first or first is None:
+        if first is None:
+            if (
+                "original" not in selected
+                or selected[name] is not None
+                or len(candidates) != recipe.SHOWCASE_CANDIDATE_LIMIT
+            ):
+                raise ValueError("Incomplete showcase candidate search")
+            continue
+        if type(selected[name]) is not int or selected[name] != first:
             raise ValueError("showcase did not retain the first qualifying candidate")
         raw, meta = stream(root, name, conditions=saved["configuration"]["conditions"])
         row = candidates[first]
@@ -442,7 +454,7 @@ def showcase_evidence(repo, run):
         expected = run.details.get("showcase_configuration")
         if expected != saved["configuration"]:
             raise ValueError("combined showcase execution configuration differs")
-    if saved.get("training_contract") != training_contract(bank.export):
+    if saved.get("training_contract") != training_contract(bank):
         raise ValueError("showcase training contract differs")
     return bank, saved
 

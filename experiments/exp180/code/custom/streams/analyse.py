@@ -38,11 +38,15 @@ def analyse(identity, showcase_identity=None, *, run_id=None):
                     conditions=showcase_record["configuration"]["conditions"],
                 )
             )
-            for name in recipe.SHOWCASE_TARGETS
+            for name, index in showcase_record["selected"].items()
+            if index is not None
         }
     )
-    selected = list(streams["matched"]["correct"]).index(1)
-    streams["single_trial"] = first_correct_trial_from_stream(streams["matched"])
+    selected = next(
+        (i for i, correct in enumerate(streams["matched"]["correct"]) if correct), None
+    )
+    if selected is not None:
+        streams["single_trial"] = single_trial_from_stream(streams["matched"], selected)
     metadata, derived = {}, {}
     for name, stream in streams.items():
         stream.update(display_values(stream))

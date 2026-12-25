@@ -124,6 +124,7 @@ class Recording:
     directory: Path
     record: dict
     details: dict
+    bank_root: Path | None = None
 
     @property
     def run_id(self):
@@ -137,17 +138,62 @@ class Recording:
     def reference(self):
         return {"run_id": self.run_id}
 
+    @property
+    def group_names(self):
+        paths = self.details.get("unit_paths", {})
+        names = sorted({path.partition("/")[0] for path in paths.values()})
+        if any(not re.fullmatch(r"tr[0-9]{2}", name) for name in names):
+            raise ValueError("Invalid training folder")
+        return names
+
+    def _indexed_path(self, parts):
+        """Resolve the longest matching unit prefix, keeping its remaining path."""
+        paths = self.details.get("unit_paths")
+        if not paths:
+            return None
+        path = Path(*parts)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"Outside recording: {path}")
+        for prefix in (path, *path.parents):
+            mapped = paths.get(prefix.as_posix())
+            if mapped is not None:
+                root = Path(mapped)
+                if (
+                    not root.parts
+                    or not re.fullmatch(r"tr[0-9]{2}", root.parts[0])
+                    or ".." in root.parts
+                ):
+                    raise ValueError(f"Invalid unit path: {mapped}")
+                return safe_file(self.export, root / path.relative_to(prefix))
+        return None
+
     def file(self, *parts):
-        return safe_file(self.export, canonical_export_file(self.export, *parts))
+        return self._indexed_path(parts) or safe_file(
+            self.export, canonical_export_file(self.export, *parts)
+        )
 
     def unit(self, *parts):
-        return safe_file(self.export, canonical_export_unit(self.export, *parts))
+        return self._indexed_path(parts) or safe_file(
+            self.export, canonical_export_unit(self.export, *parts)
+        )
 
     def restore_bundle(self, prefix, destination):
         mapping = self.details.get("scientific_artifacts", {}).get("native_paths")
         if mapping:
             return restore_native(self.export, mapping, prefix, destination)
-        return Path(shutil.copytree(safe_file(self.export, prefix), destination))
+        source = self._indexed_path((prefix,)) or safe_file(self.export, prefix)
+        if (
+            source.name == "best.checkpoint"
+            and (source.parent / "selected-checkpoint.json").is_file()
+        ):
+            from libraries.rerun_evidence import selected_checkpoint
+
+            source = selected_checkpoint(source.parent)
+        if (source / "snapshot-reference.json").is_file():
+            from libraries.portable_snapshots import restore_snapshot
+
+            return restore_snapshot(self.bank_root or self.export, source, destination)
+        return Path(shutil.copytree(source, destination))
 
     def check_unchanged(self):
         if (

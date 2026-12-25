@@ -11,6 +11,7 @@ import os
 
 import numpy as np
 import torch
+from libraries import scientific_precision as precision
 from snnlab.sim import (
     BoundarySchedule,
     DecisionSegments,
@@ -55,7 +56,7 @@ def _run_jobs(bank, directory, jobs, contract):
 
 def compute(identity, *, run_id=None):
     bank = inputs.source(REPO, identity, "compute", experiment="exp022")
-    contract = evidence.training_contract(bank.export)
+    contract = evidence.training_contract(bank)
     cfg = recipe.environment_configuration()
     with inputs.execution(
         REPO, "compute", sources={"bank": bank}, run_id=run_id, configuration=cfg
@@ -230,7 +231,8 @@ class Inference:
             ),
             torch.inference_mode(),
         ):
-            result = model(
+            result = precision.forward(
+                model,
                 {"drive": spikes.to(device)},
                 diagnostics=False,
                 recording=recording,
@@ -320,7 +322,7 @@ class Inference:
                 or index == cfg["streams_per_cell"] - 1
             ):
                 raw = self.simulate(
-                    self.bank.export / job["cell_name"],
+                    self.bank.unit(job["cell_name"]),
                     torch.cat(pixels, dim=1),
                     resets,
                     self.directory
@@ -353,7 +355,7 @@ class Inference:
         boundaries = np.cumsum(
             [0, *[int(round(d / DT_MS)) for d, _ in conditions]]
         ).tolist()
-        train = self.bank.export / recipe.training_cell_name(recipe.SEEDS[0])
+        train = self.bank.unit(recipe.training_cell_name(recipe.SEEDS[0]))
         raw = self.simulate(
             train,
             spikes,

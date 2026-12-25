@@ -844,7 +844,10 @@ def test_task_transaction_reuse_and_rollback(tmp_path, monkeypatch):
     for module in (compute, analyse):
         monkeypatch.setattr(module, "REPO", root)
     monkeypatch.setattr(compute, "SLOT", slot)
-    monkeypatch.setattr(dataset, "sources", dict)
+    from experiments.exp180.code.custom.selection import Sources
+
+    monkeypatch.setattr(dataset, "sources", lambda mode: Sources({}))
+    monkeypatch.setattr(compute, "verify_backup", lambda *args: None)
     calls = []
 
     def execute(name, parts, records):
@@ -948,14 +951,26 @@ def test_live_operational_lineage():
         pytest.skip("No local recordings")
     with operation_lock(slot.parent):
         stage = read_recording(slot / "compute")
-        assert set(stage.record["depends_on"]) == set(recipe.FINGERPRINTS)
+        cfg = stage.details["execution"]["configuration"]
+        pins = load_json(stage.file("selection.json"))
+        if cfg["schema"] == "exp180.recipe/v21":
+            assert pins == recipe.FINGERPRINTS
+        else:
+            assert cfg["precision"] == "highest"
+        assert (
+            set(stage.record["depends_on"])
+            == set(pins)
+            == set(cfg["sources"]["exp022"])
+        )
         assert read_recording(slot / "analyse").record["depends_on"] == [stage.run_id]
         entries = load_json(stage.file("tasks.json"))
         assert set(entries) == set(recipe.TASKS)
         for name, task in recipe.TASKS.items():
             entry = entries[name]
             assert entry["origin"] in {"computed", "imported"}
-            assert set(entry["source_hashes"]) == set(task.pins)
+            assert entry["source_hashes"] == {
+                p: pins[p] for p in cfg["tasks"][name]["pins"]
+            }
             assert entry["needs"] == {
                 k: [p["record"]["id"] for p in entries[k]["parts"]] for k in task.needs
             }

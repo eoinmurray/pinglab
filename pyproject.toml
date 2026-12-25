@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Eoin Murray" }]
 dependencies = [
-    "snnlab>=0.34.0",
+    "snnlab>=0.36.0",
     "numpy>=2.2.6",
     "scipy>=1.15.3",
     "pytest>=9.0.1",
@@ -39,7 +39,7 @@ url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
 [tool.uv.sources]
-snnlab = { git = "https://github.com/eoinmurray/snnlab.git", rev = "3f5a267e299f377aa53811162933e2592cc87dcc" }
+snnlab = { git = "https://github.com/eoinmurray/snnlab.git", rev = "3324b18b5e1b270a93e45d389f6baab6cd73b853" }
 torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 torchvision = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux'" }]
 
