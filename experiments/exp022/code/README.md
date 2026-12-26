@@ -33,13 +33,21 @@ optimisation. Nonfinite gradients abort the candidate. Keep FP32 throughout.
    the zero-based epoch index. Keep batches of 256 and the final short batch.
    Native `batch_v1` encoding refreshes training spikes each presentation.
    TR-06 draws uniformly from its eleven rates and uses spike counts.
+   The three TR-04 models at 0.05 ms unroll 4,000 steps. To limit GPU memory,
+   SNNLab processes up to 128 images at a time for training and validation.
+   It weights each partial gradient by its share of the batch and clips once
+   before each AdamW update. This preserves 25 updates per epoch over 6,300
+   training images, including the last 156. The worker checks the counts and
+   records them in `metrics.json` under `protocol.batch_counts`.
 2. **Random streams.** Models paired within a seed share ordering and sensory
    streams. The training encoder root is the model seed. Validation uses root
    zero and three fixed draw IDs (20260415–20260417). SNNLab derives rate and
    spike streams separately for each batch from the root, domain, phase,
    epoch, row indices and draw ID. Validation fixes the epoch at zero. See
    `metrics.json` under `protocol` for the executed settings. The v9 recipe
-   permits different spikes from historical training.
+   permits different spikes from historical training. Changing the groups of
+   row indices at 0.05 ms can change both training and validation spikes even
+   with the same seeds.
 3. **Selection.** Minimise mean validation cross-entropy, excluding the rate
    penalty. Break ties by higher accuracy and then earlier epoch. Only the
    students can select epoch zero. Keep both best and final weights.
@@ -178,6 +186,17 @@ Use a fresh directory on shared storage outside the checkout for each campaign.
 The local Mac and any other checkout need their own backup checks before
 replacement. The CSD3 guard can only see the data in the CSD3 checkout.
 
+On an allocated GPU, check the native training and probe paths with fabricated
+inputs before submitting the arrays. The device check prevents a false pass
+from skipped CUDA tests. These tests use small networks and do not measure
+production memory use or wall time.
+
+```sh
+uv run --no-sync python -B -c 'import torch; assert torch.cuda.is_available()' &&
+uv run --no-sync python -B -m pytest -q -p no:cacheprovider \
+    experiments/exp022/code/test.py -k 'native_training_snapshots and cuda'
+```
+
 ### 1. Prepare and review
 
 Run these commands from the CSD3 checkout. Set `PINGLAB_RERUN_BACKUP` first
@@ -238,6 +257,9 @@ uv run --no-sync python -m "$launcher" recover "$plan"
 This previews reasons, indices and dependencies. It batches `squeue` and
 `sacct` reads. Leave at least 120 seconds between recurring scheduler checks.
 Review the logs first. Confirm the cause is resolved before retrying.
+Recovery requires the exact source revision and runtime frozen in the plan.
+After a code fix, keep the old campaign for audit, deploy a clean checkout
+of the corrected commit and prepare a fresh campaign and plan.
 
 ```sh
 uv run --no-sync python -m "$launcher" recover "$plan" --live

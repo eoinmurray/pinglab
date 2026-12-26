@@ -304,6 +304,36 @@ def test_every_production_setting_has_a_saved_scientific_projection(
         assert expected
 
 
+def test_only_fine_timestep_accumulates_gradients():
+    split = []
+    for cell in recipe.CANONICAL_CELLS:
+        contract = recipe.scientific_contract(cell, *recipe.cell_samples_epochs(cell))
+        assert contract["optimizer"]["batch_size"] == 256
+        physical = contract["optimizer"]["microbatch_size"]
+        if physical is not None:
+            assert physical == 128 and contract["dynamics"]["presentation_steps"] == 4000
+            split.append(cell["name"])
+    assert split == [f"ping__dt0p05__seed{s}" for s in (42, 43, 44)]
+
+
+def test_fine_timestep_keeps_the_partial_batch_and_one_update_per_batch():
+    cell = recipe.cells_in_resource_tier("fine_dt")[0]
+    contract = recipe.scientific_contract(cell, *recipe.cell_samples_epochs(cell))
+    cfg = dict(contract["optimizer"], dataset_split=contract["dataset"])
+    # Each epoch ends with 156 examples, processed as 128 + 28.
+    counts = dict(
+        effective_batch_size=256,
+        microbatch_size=128,
+        examples=50 * 6300,
+        optimizer_updates=50 * 25,
+        microbatches=50 * 50,
+    )
+    exp022.require_batch_schedule(cfg, counts)
+    for key in counts:
+        with pytest.raises(ValueError, match="batch schedule"):
+            exp022.require_batch_schedule(cfg, {**counts, key: counts[key] - 1})
+
+
 def test_validator_rejects_each_resolved_scientific_config_mismatch(
     tmp_path: Path,
 ) -> None:
@@ -792,21 +822,31 @@ def test_mnist_link_helper_accepts_existing_concurrent_and_stale_links(
     (cache / "MNIST").mkdir(parents=True)
     link = tmp_path / "mnist"
     helper = exp022.REPO / "libraries" / "hpc" / "ensure-mnist-link.sh"
-    commands = [[str(helper), str(cache), str(link)] for _ in range(2)]
-    processes = [subprocess.Popen(command) for command in commands]
-    assert [process.wait() for process in processes] == [0, 0]
-    subprocess.run(commands[0], check=True)
-    assert link.resolve() == cache.resolve()
+    command = [str(helper), str(cache), str(link)]
+
+    def start_workers():
+        processes = [subprocess.Popen(command) for _ in range(8)]
+        assert [process.wait() for process in processes] == [0] * len(processes)
+        assert link.is_symlink() and link.resolve() == cache.resolve()
+        assert list(cache.iterdir()) == [cache / "MNIST"]
+        assert not list(tmp_path.glob("mnist.*"))
+
+    start_workers()
+    subprocess.run(command, check=True)
     stale_target = tmp_path / "stale-cache"
     stale_target.mkdir()
+    for target in (stale_target, tmp_path / "dangling"):
+        link.unlink()
+        link.symlink_to(target, target_is_directory=True)
+        start_workers()
+    assert not list(stale_target.iterdir())
     link.unlink()
-    link.symlink_to(stale_target, target_is_directory=True)
-    subprocess.run(commands[0], check=True)
-    assert link.is_symlink()
-    assert link.resolve() == cache.resolve()
+    link.write_text("existing data")
+    assert subprocess.run(command, capture_output=True).returncode == 2
+    assert link.read_text() == "existing data"
     link.unlink()
     link.mkdir()
-    refused = subprocess.run(commands[0], capture_output=True, text=True)
+    refused = subprocess.run(command, capture_output=True, text=True)
     assert refused.returncode == 2
     assert "is not a symlink" in refused.stderr
     assert link.is_dir()
@@ -1026,6 +1066,7 @@ def toy_mnist(monkeypatch):
     monkeypatch.setenv("PINGLAB_DEVICE", "cpu")
     monkeypatch.setattr(recipe, "MNIST_TRAIN_SAMPLES", 30)
     monkeypatch.setattr(recipe, "MNIST_TEST_SAMPLES", 3)
+    monkeypatch.setattr(recipe, "FINE_DT_MICROBATCH_SIZE", 2)
     settings = recipe.training_settings
 
     def small(cell, samples, epochs):
@@ -1043,6 +1084,9 @@ def toy_mnist(monkeypatch):
             w_in_initial_zero_fraction=0.25,
             readout_w_init_mean=0.7,
         )
+        if cell["family"] == "dt":
+            # Exercise both fine steps and a nominal duration with a fractional tail.
+            cfg.update(dt=cell["dt_ms"], t_ms=10.0)
         return cfg
 
     monkeypatch.setattr(recipe, "training_settings", small)
@@ -1069,17 +1113,54 @@ def toy_mnist(monkeypatch):
 @pytest.mark.parametrize(
     "name",
     [
+        "coba__canonical__seed42",
         "ping__rt1hz__seed42",
+        "ping__tg27__seed42",
+        "ping__dt0p05__seed42",
+        "ping__dt0p3__seed42",
+        "ping__dt0p6__seed42",
         "trainable_ping_init__seed42",
         "ping__variable_rate__seed42",
+        "ping__low_w_in__win0p05__seed42",
+    ],
+)
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda", marks=pytest.mark.accelerator),
+        pytest.param("mps", marks=pytest.mark.accelerator),
     ],
 )
 def test_native_training_snapshots_capture_final_and_selected_weights(
-    tmp_path, toy_mnist, name
+    tmp_path, toy_mnist, name, device, monkeypatch
 ):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("MPS unavailable")
+    monkeypatch.setenv("PINGLAB_DEVICE", device)
     cell = next(c for c in recipe.CANONICAL_CELLS if c["name"] == name)
     directory = tmp_path / "native-training"
-    exp022.train_cell(cell, directory, 18, 2)
+    exp022.train_cell(cell, directory, 30, 2)
+    settings = recipe.training_settings(cell, 30, 2)
+    settings["execution_digest"] = exp022.execution_digest(exp022.execution_identity())
+    row = dict(
+        name=name,
+        training_run_id=cell["training_run_id"],
+        resource_tier=recipe.cell_resource_tier(cell),
+        output_directory=str(directory),
+        parameters=exp022.resolved_parameters(
+            cell, settings, 30, 2, recipe.scientific_contract(cell, 30, 2)
+        ),
+    )
+    manifest = dict(
+        bank_id="fixture", manifest_sha256="hash", repository={"commit": "test"}
+    )
+    exp022._stamp_bank_identity(directory, manifest, row)
+    assert exp022.validate_cell(row)["valid"]
+    if device == "cuda":
+        exp022._validate_output(manifest, row, directory, full=True)
     metrics = json.loads((directory / "metrics.json").read_text())
     cfg = metrics["config"]
     rows = metrics["epochs"]
@@ -1088,18 +1169,27 @@ def test_native_training_snapshots_capture_final_and_selected_weights(
         for line in (directory / "metrics.jsonl").read_text().splitlines()
     ]
     assert [row["ep"] for row in rows] == [1, 2]
+    counts = metrics["protocol"]["batch_counts"]
+    fine = name == "ping__dt0p05__seed42"
+    assert counts["optimizer_updates"] == 14 and counts["examples"] == 54
+    assert counts["effective_batch_size"] == 4
+    assert counts["microbatches"] == (28 if fine else 14)
+    assert counts["microbatch_size"] == (2 if fine else 4)
     assert (
         metrics["best_epoch"]
         == min(rows, key=lambda row: (row["test_loss"], -row["acc"], row["ep"]))["ep"]
     )
     assert metrics["precision"]["observed"][0]["autocast"] == "off"
+    assert torch.device(cfg["device"]).type == device
+    if device == "cuda":
+        exp022.precision.require_cuda_report(metrics["precision"])
     assert metrics["protocol"]["training"]["streams"]["spike_encoding"] == 42
     assert metrics["protocol"]["validation"]["draw_seeds"] == list(
         recipe.VALIDATION_DRAW_SEEDS
     )
     assert metrics["init"].keys() >= {"rate_e", "rate_i", "contrast"}
     for row in rows:
-        assert row["samples"] == 15 and row["grad_norm_updates"] == 4
+        assert row["samples"] == 27 and row["grad_norm_updates"] == 7
         assert row["grad_norm_max"] >= row["grad_norm"] >= 0
         assert row["test_loss"] == pytest.approx(
             np.mean([d["test_loss"] for d in row["validation_draws"]])
@@ -1137,7 +1227,10 @@ def test_native_training_snapshots_capture_final_and_selected_weights(
     )
     assert exp022.portable.check_probe(probe, cfg)[0] == 0
     assert (probe / "inference/start/snapshot.json").exists()
-    assert json.loads((probe / "metrics.json").read_text())["precision"]["observed"]
+    probe_precision = json.loads((probe / "metrics.json").read_text())["precision"]
+    assert probe_precision["observed"]
+    if device == "cuda":
+        exp022.precision.require_cuda_report(probe_precision)
     assert not list(directory.rglob("train.npz")) and not list(
         directory.rglob("validation.npz")
     )
@@ -1467,8 +1560,8 @@ def test_reference_silence_is_undefined():
             sample_count=1,
             dt_ms=0.1,
             signals={
-                "E.spikes": torch.zeros(2000, 1, 4),
-                "I.spikes": torch.zeros(2000, 1, 2),
+                "E.spikes": torch.zeros(2000, 1, 4, requires_grad=True),
+                "I.spikes": torch.zeros(2000, 1, 2, requires_grad=True),
             },
         )
     )

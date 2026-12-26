@@ -1,8 +1,15 @@
 # Readiness for the exp022 and exp180 rerun
 
-The offline checks cover the full protocol without a training pilot. No experiment was run. The scientific question remains open until the five exp180 figures and their underlying measurements can be compared with the originals.
+The scientific question remains open until the five exp180 figures and their underlying measurements can be compared with the originals.
 
-## Offline verification
+## First CSD3 attempt and fixes
+
+1. **Failure.** All 102 base workers in `exp022-sl2-20261225-5cf405bc` failed at the initial reference observation, before an optimiser update. NumPy could not read the CUDA tensors directly. The observer now copies the two spike arrays to CPU before calculating timing statistics. No trained checkpoints from this attempt are available for recovery.
+2. **Concurrent starts.** The MNIST helper now creates links without following a concurrent worker's link into the cache. It replaces stale links atomically. Temporary-directory tests covered eight simultaneous starts with absent, stale and dangling links.
+3. **Memory.** Extrapolating the tensors retained for backpropagation from a short synthetic trace indicated a risk of exceeding 80 GiB at 0.05 ms. No worker reached that point. Only the three 0.05 ms models now use 128-image microbatches. The [training protocol](exp022/code/README.md#native-training-and-probes) describes the effects on random draws and the checks on optimiser updates.
+4. **Verification.** The offline command below passed 213 checks with 18 accelerator skips and three exclusions. The nine synthetic training and diagnostic cases spanning TR-01 to TR-07 also passed separately on Apple GPU. A separate CPU test used a small network and 7,000 fabricated images to check student calibration, training, replay and portable evidence. The corrected code still needs [CUDA verification](exp022/code/README.md#csd3-scheduling) and a fresh frozen campaign. Peak A100 memory and production wall times remain unknown.
+
+## Original offline verification
 
 1. **Model definitions.** The 102 base training configurations agreed with the shared settings in the Wilkes archive. Some inherited 0.1 ms configurations omit the explicit refractory fields. The current excitatory and inhibitory periods are 1.2 and 0.6 ms. All 102 training graphs and 34 diagnostic graphs compiled and passed graph planning. The two coarse timesteps give 666 and 333 steps in 199.8 ms.
 2. **Artificial inhibition.** TR-02 now groups 36 base models followed by 18 students. The six historical seed-42 teacher and student graph digests and training definitions agreed with the archive. All 12 historical parent references matched Wilkes epoch-50 checkpoints. The two experiments also produced matching student raster graph definitions. Highest precision deliberately replaces historical BF16 student training. The additional 12 students use parents from seeds 43 and 44 with the original fine-tuning random streams.

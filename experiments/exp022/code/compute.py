@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import shlex
@@ -408,6 +409,9 @@ def validate_cell(
     nested = metrics.get("config", {})
     try:
         expected = _expected_config(cell)
+        contract = cell["parameters"].get("scientific_contract")
+        if contract and "microbatch_size" in contract["optimizer"]:
+            expected["microbatch_size"] = contract["optimizer"]["microbatch_size"]
     except (KeyError, TypeError, ValueError) as exc:
         return {
             "valid": False,
@@ -2245,7 +2249,9 @@ def train_native(bundle, initial, bindings, reference, cfg, directory):
         ),
         epochs=cfg["epochs"],
         batch_size=cfg["batch_size"],
-        batching=sim.Batching(order="shuffle", remainder="keep"),
+        batching=sim.Batching(
+            order="shuffle", remainder="keep", microbatch_size=cfg["microbatch_size"]
+        ),
         input_bindings=(training,),
         validation=sim.ValidationSpec(
             input_bindings=(validation,),
@@ -2263,6 +2269,23 @@ def train_native(bundle, initial, bindings, reference, cfg, directory):
         retain_final_state=False,
         retain_runtime_state=False,
     )
+
+
+def require_batch_schedule(cfg, counts):
+    """Check SNNLab's completed updates, including a short final batch."""
+    batch = cfg["batch_size"]
+    physical = cfg["microbatch_size"] or batch
+    examples = cfg["dataset_split"]["optimizer_train_samples"]
+    full, tail = divmod(examples, batch)
+    per_epoch = full * math.ceil(batch / physical) + math.ceil(tail / physical)
+    if (
+        counts["effective_batch_size"] != batch
+        or counts["microbatch_size"] != physical
+        or counts["examples"] != cfg["epochs"] * examples
+        or counts["optimizer_updates"] != cfg["epochs"] * math.ceil(examples / batch)
+        or counts["microbatches"] != cfg["epochs"] * per_epoch
+    ):
+        raise ValueError("Native training changed the requested batch schedule")
 
 
 @precision.highest()
@@ -2299,6 +2322,7 @@ def train_cell(cell, directory, samples, epochs):
         executor="snnlab.sim.train",
         graph_digest=bundle.manifest["graph_digest"],
         precision=precision.POLICY,
+        microbatch_size=recipe.training_microbatch_size(cell),
         realized_presentation_duration_ms=len(reference) * cfg["dt"],
         device=str(device),
         validation_encoder_draws=recipe.validation_protocol(),
@@ -2317,6 +2341,8 @@ def train_cell(cell, directory, samples, epochs):
         write_json_atomic(directory / "config.json", cfg)
         started = perf_counter()
         result = train_native(bundle, initial, bindings, reference, cfg, directory)
+    counts = result.metrics["batch_counts"]
+    require_batch_schedule(cfg, counts)
     init, history, end = observations.history(result, cfg, PARAMETERS)
     with (directory / "metrics.jsonl").open("x") as handle:
         for record in history:
@@ -2352,6 +2378,7 @@ def train_cell(cell, directory, samples, epochs):
                 batching=dict(
                     order="shuffle", remainder="keep", batch_size=cfg["batch_size"]
                 ),
+                batch_counts=counts,
                 rng_policy="batch_v1",
                 epoch_index_origin=0,
                 fused_optimizer="off",

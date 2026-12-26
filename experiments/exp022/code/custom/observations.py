@@ -20,7 +20,11 @@ class Reference:
     def add(self, batch):
         if self.values is not None or batch.sample_count != 1:
             raise ValueError("Expected one fixed reference image")
-        e, i = (batch.signals[name][:, 0].numpy() for name in ("E.spikes", "I.spikes"))
+        # SNNLab keeps observer snapshots on the execution device.
+        e, i = (
+            batch.signals[name][:, 0].detach().cpu().numpy()
+            for name in ("E.spikes", "I.spikes")
+        )
         dt = batch.dt_ms
         rhythm = analysis.rhythmicity_metrics(e, dt)
         values = dict(

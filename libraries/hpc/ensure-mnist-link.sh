@@ -17,20 +17,31 @@ if [[ -L "$link_path" ]]; then
   if [[ "$(readlink -f "$link_path")" == "$target" ]]; then
     exit 0
   fi
-  unlink "$link_path" 2>/dev/null || true
-  ln -s "$target" "$link_path" 2>/dev/null || true
-  [[ "$(readlink -f "$link_path")" == "$target" ]] || {
-    echo "failed to replace stale MNIST link: $link_path" >&2
-    exit 2
+  # Publish a replacement in one rename. Unlinking first lets a late worker
+  # remove the correct link while another worker is already reading MNIST.
+  temporary="$(mktemp -d "$link_path.XXXXXXXX")"
+  cleanup_replacement() {
+    if [[ -L "$temporary/link" ]]; then
+      unlink "$temporary/link"
+    fi
+    rmdir "$temporary"
   }
-  exit 0
-fi
-if [[ -e "$link_path" ]]; then
+  trap cleanup_replacement EXIT
+  ln -s "$target" "$temporary/link"
+  if [[ -L "$link_path" ]]; then
+    if [[ "$OSTYPE" == darwin* ]]; then
+      mv -fh "$temporary/link" "$link_path"
+    else
+      mv -fT "$temporary/link" "$link_path"
+    fi
+  fi
+elif [[ -e "$link_path" && ! -L "$link_path" ]]; then
   echo "MNIST link path exists and is not a symlink: $link_path" >&2
   exit 2
-fi
-if ln -s "$target" "$link_path" 2>/dev/null; then
-  exit 0
+else
+  # Another worker may just have created the link. Never follow it and
+  # accidentally create a second, self-referential link inside the shared cache.
+  ln -sn "$target" "$link_path" 2>/dev/null || true
 fi
 [[ -L "$link_path" && "$(readlink -f "$link_path")" == "$target" ]] || {
   echo "concurrent MNIST link creation produced an unexpected path: $link_path" >&2
