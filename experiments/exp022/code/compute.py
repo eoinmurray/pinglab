@@ -64,12 +64,12 @@ from libraries import portable_snapshots
 from libraries import scientific_precision as precision
 from libraries.atomic import load_json, operation_lock, replacement, write_json_atomic
 from libraries.rerun_evidence import (
+    paired_name,
     require_student_results,
     selected_checkpoint,
     training_digest,
     training_paths,
     tree_digest,
-    tr02_name,
     verify_backup,
     verify_training_stage,
 )
@@ -971,7 +971,9 @@ def student_rows(manifest):
 
 def _student_parents(row):
     return {
-        kind: tr02_name(kind, row["rate_target_hz"], row["seed"])
+        kind: paired_name(
+            row["training_run_id"], kind, row["rate_target_hz"], row["seed"]
+        )
         for kind in ("coba", "ping")
     }
 
@@ -981,12 +983,21 @@ def _check_student(directory, row, parent_root, run_id, *, full):
     data = load_json(directory / "student.json")
     cfg, details = data["configuration"], data["details"]
     require_student_results(
-        directory, details["execution"], cfg, row["rate_target_hz"], row["seed"]
+        directory,
+        details["execution"],
+        cfg,
+        row["rate_target_hz"],
+        row["seed"],
+        row["training_run_id"],
     )
     if cfg["source_run"] != run_id or cfg["checkpoint_role"] != "final_epoch":
         raise ValueError(f"Different source run or epoch role for {row['name']}")
     for kind, name in _student_parents(row).items():
-        parent = parent_root / name
+        parent = (
+            parent_root.unit(name)
+            if isinstance(parent_root, Recording)
+            else parent_root / name
+        )
         pin = cfg["source_checkpoints"][kind]
         if full:
             expected = public_provenance(resolve_checkpoint(parent, "final_epoch"))
@@ -1629,8 +1640,7 @@ def _train_student(student, bank, directory, scratch):
 
     target, seed = student["rate_target_hz"], student["seed"]
     pins = {}
-    for kind in ("coba", "ping"):
-        name = tr02_name(kind, target, seed)
+    for name in _student_parents(student).values():
         pins[name] = {
             "checkpoint": public_provenance(
                 resolve_checkpoint(bank.unit(name), "final_epoch")
@@ -1640,21 +1650,33 @@ def _train_student(student, bank, directory, scratch):
     scratch.mkdir(parents=True)
     task = SimpleNamespace(export=directory, scratch=scratch, details={"execution": {}})
     cfg = artificial_compute.train_student(
-        task, bank, pins, rate_target_hz=target, seed=seed
+        task,
+        bank,
+        pins,
+        rate_target_hz=target,
+        seed=seed,
+        training_run_id=student["training_run_id"],
     )
-    require_student_results(directory, task.details["execution"], cfg, target, seed)
+    require_student_results(
+        directory,
+        task.details["execution"],
+        cfg,
+        target,
+        seed,
+        student["training_run_id"],
+    )
     return cfg, task.details
 
 
-def train_tr02_students(run, parent_root):
-    """Finish TR-02 in the sequential workflow."""
+def train_students(run, parent_root, run_id):
+    """Finish the adaptations registered for a sequential training run."""
     bank = Recording(parent_root, {"id": run.run_id}, run.details)
-    run.details["students"] = {}
-    run.details["student_executions"] = {}
+    run.details.setdefault("students", {})
+    run.details.setdefault("student_executions", {})
     students = run.details["execution"]["configuration"]["students"]
-    if students != recipe.ARTIFICIAL_CELLS:
-        raise ValueError("Expected all registered TR-02 students")
     for student in students:
+        if student["training_run_id"] != run_id:
+            continue
         key = student["name"]
         cfg, details = _train_student(
             student, bank, run.export / "students" / key, run.scratch / key
@@ -1703,12 +1725,12 @@ def bank_stage(configuration, *, identity=None):
         finally:
             _candidate_cells.reset(token)
         require_base_results(run.export)
-        expected = {cell["name"] for cell in recipe.ARTIFICIAL_CELLS}
+        expected = {cell["name"] for cell in configuration["students"]}
         if any(
             set(run.details.get(field, {})) != expected
             for field in ("students", "student_executions")
         ):
-            raise ValueError("Incomplete TR-02 fine-tuning")
+            raise ValueError("Incomplete student fine-tuning")
         shutil.rmtree(run.scratch)
         group_training_outputs(run)
         portable.compact_bank(run)
@@ -1741,7 +1763,9 @@ def probe_student():
         (key,) = [
             k
             for k, c in source.details["students"].items()
-            if c["rate_target_hz"] is None and c["seed"] == 42
+            if c.get("training_run_id") != "TR-01"
+            and c["rate_target_hz"] is None
+            and c["seed"] == 42
         ]
         cfg = dict(
             source.details["students"][key],
@@ -1776,7 +1800,9 @@ def probe_student():
             )
             (result_dir / ".scratch").mkdir()
             for field in (
+                "inputs",
                 "students",
+                "tr01_extension",
                 "bank_reuse",
                 "student_executions",
                 "digit_zero",
@@ -1860,8 +1886,8 @@ def train_sequential(run):
             for cell in recipe.CANONICAL_CELLS:
                 if cell["training_run_id"] == run_id:
                     _train_one_cell(cell, False)
-            if run_id == "TR-02":
-                train_tr02_students(run, bank)
+            if run_id in ("TR-01", "TR-02"):
+                train_students(run, bank, run_id)
     finally:
         bank_io.TRAINING_ROOT = previous
 
@@ -1876,13 +1902,21 @@ def main():
         )
     if _handle_bank_cli(sys.argv[1:]):
         return
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--include-tr01-students",
+        action="store_true",
+        help="Add three full-MNIST artificial-inhibition students to a fresh sequential run",
+    )
+    args = parser.parse_args()
     verify_backup(REPO, recipe.SLUG)
     if not torch.cuda.is_available():
         raise RuntimeError("The full exp022 rerun requires CUDA")
     os.environ.update(PINGLAB_DEVICE="cuda", SNNLAB_DEVICE="cuda")
     torch.set_num_threads(8)
-    with bank_stage(recipe.configuration()) as run:
+    with bank_stage(
+        recipe.configuration(tr01_students=args.include_tr01_students)
+    ) as run:
         bank = run.export / "cells"
         train_sequential(run)
         generate_snapshots(bank, run.export / "snapshots")
@@ -1974,6 +2008,7 @@ def retain_diagnostic(output, result, training, drive, index):
 
 
 @precision.highest()
+@torch.compiler.config.patch(recompile_limit=recipe.COMPILER_RECOMPILE_LIMIT)
 def run_inference(*, train, output, attachments, training, request):
     """Run the one fixed diagnostic for a seed-42 final checkpoint."""
     if (
@@ -2066,6 +2101,7 @@ def run_inference(*, train, output, attachments, training, request):
         rate_e_hz=rates["hid"],
         rate_i_hz=rates["inh"],
         precision=precision.report(),
+        compiler_recompile_limit=torch.compiler.config.recompile_limit,
         performance=result.metrics["performance"],
     )
     if file_sha256(checkpoint["path"]) != checkpoint["sha256"]:
@@ -2173,24 +2209,12 @@ WEIGHT_ROLES = {
 
 def dataset_bindings(scratch, cfg):
     """Match load_dataset(split=True) while preserving the original MNIST row IDs."""
-    from sklearn.model_selection import train_test_split
-
     pixels, labels = load_dataset("mnist")
     if pixels.shape != (recipe.MNIST_TRAIN_SAMPLES, cfg["n_in"]) or labels.shape != (
         len(pixels),
     ):
         raise ValueError("Invalid official MNIST training partition")
-    ids = np.arange(len(labels))
-    if cfg["max_samples"] < len(ids):
-        ids = np.random.RandomState(42).choice(
-            len(ids), cfg["max_samples"], replace=False
-        )
-    train, validation = train_test_split(
-        ids,
-        test_size=max(int(np.ceil(len(ids) * 0.1)), len(np.unique(labels[ids]))),
-        random_state=42,
-        stratify=labels[ids],
-    )
+    train, validation = recipe.mnist_indices(labels, cfg["max_samples"])
     cfg["dataset_split"] = dict(
         source_train_partition="official_mnist_train",
         source_test_partition="official_mnist_test",
@@ -2296,6 +2320,7 @@ def require_batch_schedule(cfg, counts):
 
 
 @precision.highest()
+@torch.compiler.config.patch(recompile_limit=recipe.COMPILER_RECOMPILE_LIMIT)
 def train_cell(cell, directory, samples, epochs):
     """Train one base network and retain two separately authenticated weight roles."""
     directory = Path(directory)
@@ -2325,6 +2350,7 @@ def train_cell(cell, directory, samples, epochs):
         training_run_id=cell["training_run_id"],
         training_cell_name=cell["name"],
         execution_digest=execution_digest(environment),
+        compiler_recompile_limit=torch.compiler.config.recompile_limit,
         mode="train",
         executor="snnlab.sim.train",
         graph_digest=bundle.manifest["graph_digest"],
@@ -2460,6 +2486,7 @@ def execution_identity():
             )
         },
         "training_source": file_sha256(Path(__file__)),
+        "compiler_recompile_limit": recipe.COMPILER_RECOMPILE_LIMIT,
         "runtime": {
             "requested_device": os.environ.get("PINGLAB_DEVICE", "auto"),
             "cuda": torch.version.cuda,

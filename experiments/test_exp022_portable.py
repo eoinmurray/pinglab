@@ -74,20 +74,32 @@ def test_reference_retains_distinct_values_and_rejects_escape(tmp_path):
         record.restore_bundle("1", tmp_path / "corrupt")
 
 
-def test_audit_history_and_replay(tmp_path):
-    cfg = models.artificial_configuration(n_e=2, n_i=1)
-    n = 7000
-    labels = np.tile(np.arange(10), 700)
-    labels[6300:6325] = 2
+@pytest.mark.parametrize(
+    "run_id,nt,n", [("TR-01", 54000, 60000), ("TR-02", 6300, 7000)]
+)
+def test_audit_history_and_replay(tmp_path, run_id, nt, n):
+    cfg = models.artificial_configuration(training_run_id=run_id, n_e=2, n_i=1)
+    labels = np.tile(np.arange(10), n // 10)
+    labels[nt : nt + 25] = 2
     ids = np.arange(n)[::-1]
+    split = dict(
+        optimizer_train_samples=nt,
+        validation_samples=n - nt,
+        train_ids_sha256=artificial_compute.digest(ids[:nt].astype("<i8")),
+        validation_ids_sha256=artificial_compute.digest(ids[nt:].astype("<i8")),
+        official_test_used_during_training=False,
+    )
+    cfg["source_configurations"] = {
+        k: {"dataset_split": dict(split)} for k in ("coba", "ping")
+    }
     rates = np.ones((n, 2), dtype=np.float64)
     amp = np.ones((n, 2), dtype=np.float32)
     mean, sd = artificial_compute.poisson_expected_moments(rates, amp, cfg)
     data = dict(
         ids=ids,
         labels=labels,
-        source_train=ids[:6300],
-        source_validation=ids[6300:],
+        source_train=ids[:nt],
+        source_validation=ids[nt:],
         features=np.zeros((n, 784), dtype=np.uint8),
         poisson_rate_hz=rates,
         amplitude=amp,
@@ -102,7 +114,7 @@ def test_audit_history_and_replay(tmp_path):
         teacher_i_spike_count=np.zeros((n, 1), dtype=np.int32),
         teacher_i_rate_hz=np.zeros((n, 1), dtype=np.float32),
     )
-    cal["target_mean"][6000] += 1
+    cal["target_mean"][n - 1] += 1
     with pytest.raises(AssertionError):
         portable.retain_calibration(tmp_path, data, cal, cfg)
     assert not list(tmp_path.iterdir())
@@ -114,13 +126,20 @@ def test_audit_history_and_replay(tmp_path):
     with pytest.raises(ValueError, match="audit sample"):
         artificial_compute.reuse_calibration(record, cfg, ids, None, None, None)
     path, row, image, position = portable.first_validation_zero(tmp_path, cfg)
-    assert row == 69 and position == 30 and image == ids[6330]
+    assert row == 69 and position == 30 and image == ids[nt + 30]
     with np.load(path) as sample:
         assert len(np.unique(sample["ids"])) == 70
         assert np.array_equal(np.bincount(sample["labels"][:50]), [5] * 10)
-        assert np.array_equal(sample["indices"][50:66], np.arange(6300, 6316))
+        assert np.array_equal(sample["indices"][50:66], np.arange(nt, nt + 16))
     with pytest.raises(ValueError, match="missing"):
-        portable.replay_rows(tmp_path, [6319])
+        portable.replay_rows(tmp_path, [nt + 19])
+    assert load_json(tmp_path / "retention.json")["full_validation"]["images"] == n
+    if run_id == "TR-01":
+        cfg["source_configurations"]["ping"]["dataset_split"]["train_ids_sha256"] = (
+            "wrong"
+        )
+        with pytest.raises(ValueError, match="Different MNIST split"):
+            portable.validate_audit(tmp_path, cfg)
     path.write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="changed"):
         portable.validate_audit(tmp_path, cfg)

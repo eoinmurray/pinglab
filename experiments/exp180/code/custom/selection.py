@@ -12,9 +12,10 @@ from experiments.recordings import Recording, file_sha256
 from libraries.atomic import load_json
 from libraries.rerun_evidence import (
     TR02_TARGETS,
+    paired_name,
     require_student_results,
     student_conditions,
-    tr02_name,
+    student_parent_run,
     tree_digest,
     validate_draws,
     verify_training_stage,
@@ -35,7 +36,7 @@ def validate_cells(bank):
     definition = bank.details["execution"]["configuration"]
     cells = definition.get("cells", [])
     if (
-        definition.get("schema") != "exp022.recipe/v9"
+        definition.get("schema") not in {"exp022.recipe/v9", "exp022.recipe/v10"}
         or definition.get("profile") != "production"
         or definition.get("precision") != "highest"
         or "bank_reuse" in bank.details
@@ -74,10 +75,10 @@ def validate_cells(bank):
         raise ValueError("Incomplete diagnostic probes")
 
 
-def student(bank, key, target, seed):
+def student(bank, key, target, seed, run_id="TR-02"):
     cfg = bank.details["students"][key]
     details = bank.details["student_executions"][key]
-    parent = bank.details.get("digit_zero_off", {}).get("parent_run", bank.run_id)
+    parent = student_parent_run(bank)
     if (
         cfg["rate_target_hz"] != target
         or cfg["seed"] != seed
@@ -86,9 +87,9 @@ def student(bank, key, target, seed):
         or cfg["epochs"] != 10
         or cfg["checkpoint_role"] != "final_epoch"
     ):
-        raise ValueError(f"Wrong TR-02 student or parent for {key}")
+        raise ValueError(f"Wrong {run_id} student or parent for {key}")
     for kind in ("coba", "ping"):
-        cell = tr02_name(kind, target, seed)
+        cell = paired_name(run_id, kind, target, seed)
         pin = public_provenance(resolve_checkpoint(bank.unit(cell), "final_epoch"))
         if (
             pin["epoch"] != 50
@@ -100,7 +101,7 @@ def student(bank, key, target, seed):
         ):
             raise ValueError(f"Mismatched {kind} parent of {key}")
     root = bank.unit("students", key)
-    require_student_results(root, details["execution"], cfg, target, seed)
+    require_student_results(root, details["execution"], cfg, target, seed, run_id)
     # The bundle is a component of this run, with no separate run.json.
     identity = f"{bank.run_id}/{root.relative_to(bank.directory).as_posix()}"
     return Recording(
@@ -136,16 +137,22 @@ class Sources(dict):
             digest = payload(bank)
             validate_cells(bank)
             self.fingerprints = {bank.run_id: digest}
-            conditions = student_conditions()
+            configuration = bank.details["execution"]["configuration"]
+            extended = configuration["schema"] == "exp022.recipe/v10"
+            conditions = student_conditions(include_tr01=extended)
             if any(
                 set(bank.details[k]) != set(conditions)
                 for k in ("students", "student_executions")
             ):
-                raise ValueError("Missing or duplicate TR-02 student records")
+                raise ValueError("Missing or duplicate student records")
+            run_ids = {
+                row["name"]: row["training_run_id"] for row in configuration["students"]
+            }
             for key, (target, seed) in conditions.items():
-                item = student(bank, key, target, seed)
-                # Check all 18 adaptations. The historical comparison uses seed 42.
-                if seed != 42:
+                # Check all adaptations, keeping the six historical TR-02 inputs.
+                run_id = run_ids[key]
+                item = student(bank, key, target, seed, run_id)
+                if run_id != "TR-02" or seed != 42:
                     continue
                 self[item.run_id] = item
                 self.fingerprints[item.run_id] = tree_digest(item.export)

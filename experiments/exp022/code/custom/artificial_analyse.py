@@ -31,6 +31,7 @@ from experiments.exp022.code.custom.artificial_compute import (
 )
 from experiments.recordings import file_sha256, read_recording, selected_input
 from experiments.exp022.code.custom import portable
+from libraries.rerun_evidence import student_parent_run
 
 
 def summarise(scores, labels, rates):
@@ -561,7 +562,7 @@ def student_bank(computed, cfg):
     root = getattr(computed, "bank_root", None)
     if root is not None:
         bank = read_recording(root)
-        parent = bank.details.get("digit_zero_off", {}).get("parent_run", bank.run_id)
+        parent = student_parent_run(bank)
         if pin != bank.reference or parent != cfg["source_run"]:
             raise ValueError("Student does not match the retained bank")
         return bank
@@ -973,13 +974,13 @@ def source_controls(computed):
         conf, final = metrics["config"], metrics["epochs"][-1]
         validate_source_configuration(conf, cfg)
         if (
-            metrics["training_run_id"] != "TR-02"
+            metrics["training_run_id"] != cfg.get("training_run_id", "TR-02")
             or final["ep"] != cfg["source_checkpoints"][kind]["epoch"]
             or final["ep"] != conf["epochs"]
             or conf["dataset_split"]["validation_samples"] != cfg["validation_images"]
             or conf["validation_encoder_draws"]["count"] != cfg["validation_draws"]
         ):
-            raise ValueError("Incompatible TR02 final-epoch control")
+            raise ValueError("Incompatible final-epoch control")
         controls[kind] = dict(
             epoch=final["ep"],
             accuracy_pct=final["acc"],
@@ -987,6 +988,6 @@ def source_controls(computed):
             i_rate_hz=final["test_rate_i"],
         )
         if not all(np.isfinite(v) for v in controls[kind].values()):
-            raise ValueError("Nonfinite TR02 control")
+            raise ValueError("Nonfinite final-epoch control")
     bank.check_unchanged()
     return controls

@@ -17,6 +17,7 @@ from libraries.rerun_evidence import (
     TR02_TARGETS,
     TRAINING_SEEDS,
     VALIDATION_DRAW_SEEDS,
+    paired_name,
     tr02_name,
     validation_protocol,
 )
@@ -27,6 +28,9 @@ RESULT_CHECKPOINT_ROLE = "final_epoch"
 
 # Scientific bank identities and production defaults.
 EPOCHS_STANDARD = 50
+# SNNLab specialises kernels by batch shape, gradient tracking and input state.
+# The final validation batch can require a ninth variant of a full-graph kernel.
+COMPILER_RECOMPILE_LIMIT = 64
 DT_MS = 0.1
 T_MS = 200.0
 SEEDS_BASELINE = list(TRAINING_SEEDS)
@@ -108,6 +112,7 @@ MODEL_MARKERS = {"coba": "s", "ping": "D"}
 
 TRAINING_RUN_IDS = {
     "canonical": "TR-01",
+    "canonical_artificial_inhibition": "TR-01",
     "activity_frontier": "TR-02",
     "artificial_inhibition": "TR-02",
     "tau_gaba": "TR-03",
@@ -333,18 +338,18 @@ for _cell in LEGACY_CANONICAL_CELLS:
 def cells_for_names(names) -> list[dict]:
     """Resolve one complete registered bank without inferring new training history."""
     actual = set(names)
-    artificial = [cell for cell in ARTIFICIAL_CELLS if cell["name"] in actual]
+    artificial = [cell for cell in STUDENT_CELLS if cell["name"] in actual]
     standard = actual - {cell["name"] for cell in artificial}
     for cells in (CANONICAL_CELLS, LEGACY_CANONICAL_CELLS):
         if standard == {cell["name"] for cell in cells}:
             return copy.deepcopy(cells + artificial)
     raise ValueError(
-        "bank must contain the historical or current 102-cell registry, optionally with registered TR-02 students"
+        "bank must contain the historical or current 102-cell registry, optionally with registered students"
     )
 
 
 def training_run_cells(training_run_id: str) -> tuple[dict, ...]:
-    """Return the production cells in training order, including TR-02 fine-tuning."""
+    """Return the production cells in training order, including fine-tuning."""
     if training_run_id not in set(TRAINING_RUN_IDS.values()):
         raise ValueError(f"unknown exp022 training-run ID {training_run_id!r}")
     return tuple(
@@ -397,9 +402,9 @@ def require_training_run_cells(
 
 def scientific_contract(cell: dict, max_samples: int, epochs: int) -> dict:
     """Cold-readable scientific fields that must not hide behind CLI defaults."""
-    if cell.get("family") == "artificial_inhibition":
+    if cell.get("model") == "coba_artificial":
         raise ValueError(
-            "TR-02 student settings come from the recorded artificial_configuration"
+            "Student settings come from the recorded artificial_configuration"
         )
     input_rates = cell.get("input_rates_hz")
     return {
@@ -538,7 +543,7 @@ def cell_samples_epochs(spec: dict) -> tuple[int, int]:
     families — the dt sweep is the exception in *dt*, not in epochs.
 
     PINGLAB_NB022_PLUMBING=1 overrides both to the minutes-long wiring scale."""
-    if spec.get("family") == "artificial_inhibition":
+    if spec.get("model") == "coba_artificial":
         return spec["max_samples"], spec["epochs"]
     if os.environ.get("PINGLAB_NB022_PLUMBING") == "1":
         return MAX_SAMPLES, EPOCHS
@@ -567,6 +572,7 @@ FAMILY_COLORS = {
     "variable_rate": ELECTRIC_CYAN,
     "low_w_in": MUTED,
     "artificial_inhibition": DEEP_RED,
+    "canonical_artificial_inhibition": DEEP_RED,
 }
 
 
@@ -581,6 +587,7 @@ FAMILY_LABELS = {
     "variable_rate": "Variable-rate streaming bank",
     "low_w_in": "Low-input recruitment sweep",
     "artificial_inhibition": "COBA artificial-inhibition fine-tuning",
+    "canonical_artificial_inhibition": "Full-MNIST COBA artificial-inhibition fine-tuning",
 }
 FAMILY_ARTIFACT_SLUGS = {
     "activity_frontier": "theta_u",
@@ -608,9 +615,9 @@ VALIDATION_RATE_SEEDS = (20270415, 20270416, 20270417)
 
 def training_settings(cell, max_samples, epochs):
     """Complete supported scientific settings, independent of a CLI parser."""
-    if cell.get("family") == "artificial_inhibition":
+    if cell.get("model") == "coba_artificial":
         raise ValueError(
-            "TR-02 students require artificial_configuration and the source-pinned fine-tuning adapter"
+            "Students require artificial_configuration and the source-pinned fine-tuning adapter"
         )
     target = cell.get("rate_target_hz")
     w_in = cell.get("w_in", float(SHARED_W_IN_SUMMED_PARENT_MEAN))
@@ -864,21 +871,25 @@ def diagnostic_request(training, cell):
     }
 
 
-def configuration(*, plumbing=False):
+def configuration(*, plumbing=False, tr01_students=False):
     """Resolve every bank cell's scientific settings before execution.
 
-    The 102 base models train for fifty epochs. TR-02 ends with 18 ten-epoch
+    Keep the frozen v9 campaign valid. The v10 extension adds three TR-01
     students. The shortened plumbing profile cannot supply their checkpoints.
     """
-    if type(plumbing) is not bool:
-        raise ValueError("plumbing must be boolean")
+    if type(plumbing) is not bool or type(tr01_students) is not bool:
+        raise ValueError("plumbing and tr01_students must be boolean")
+    if plumbing and tr01_students:
+        raise ValueError("TR-01 students require production checkpoints")
     cfg = dict(
-        schema="exp022.recipe/v9",
+        schema="exp022.recipe/v10" if tr01_students else "exp022.recipe/v9",
         validation_encoder_draws=validation_protocol(),
         precision="highest",
         profile="plumbing" if plumbing else "production",
         cells=[],
-        students=[] if plumbing else ARTIFICIAL_CELLS,
+        students=[]
+        if plumbing
+        else (STUDENT_CELLS if tr01_students else ARTIFICIAL_CELLS),
     )
     for cell in CANONICAL_CELLS:
         samples = (
@@ -895,7 +906,7 @@ def configuration(*, plumbing=False):
     return copy.deepcopy(cfg)
 
 
-# TR-02 ends with COBA fine-tuning from matched epoch-50 checkpoints.
+# TR-01 and TR-02 fine-tune COBA from matched epoch-50 checkpoints.
 
 ARTIFICIAL_TRAINABLE = ("input_to_E.weight", "readout_projection.weight")
 ARTIFICIAL_RATE_TARGETS_HZ = tuple(RATE_TARGET_GRID_HZ)
@@ -945,24 +956,51 @@ def artificial_resolve_condition(cfg, overrides):
         raise ValueError("Rate penalty must match the TR02 ceiling protocol")
     cfg["rate_penalty"] = strength
     for kind in ("coba", "ping"):
-        cell = tr02_name(kind, target, cfg["seed"])
+        cell = paired_name(cfg["training_run_id"], kind, target, cfg["seed"])
         if kind + "_cell" in overrides and cfg[kind + "_cell"] != cell:
             raise ValueError("Source cell must match the ceiling and seed")
         cfg[kind + "_cell"] = cell
 
 
-def artificial_configuration(**overrides):
+def mnist_indices(labels, pool_size):
+    """Use one stratified, ordered split for parents and both student cohorts."""
+    import numpy as np
+    from sklearn.model_selection import train_test_split
+
+    ids = np.arange(len(labels))
+    if pool_size < len(ids):
+        ids = np.random.RandomState(42).choice(len(ids), pool_size, replace=False)
+    return train_test_split(
+        ids,
+        test_size=max(int(np.ceil(len(ids) * 0.1)), len(np.unique(labels[ids]))),
+        random_state=42,
+        stratify=labels[ids],
+    )
+
+
+def student_split(run_id):
+    if run_id == "TR-01":
+        return 54000, 6000
+    if run_id == "TR-02":
+        return 6300, 700
+    raise ValueError("Artificial inhibition is the final part of TR-02 or TR-01")
+
+
+def artificial_configuration(*, training_run_id="TR-02", **overrides):
+    train_images, validation_images = student_split(training_run_id)
     cfg = dict(
-        training_family="artificial_inhibition",
-        training_run_id=TRAINING_RUN_IDS["artificial_inhibition"],
+        training_family="canonical_artificial_inhibition"
+        if training_run_id == "TR-01"
+        else "artificial_inhibition",
+        training_run_id=training_run_id,
         source_run=None,
         source_digest=None,
         coba_cell=None,
         ping_cell=None,
         seed=42,
         execution_backend="snnlab.sim.train",
-        train_images=6300,
-        validation_images=700,
+        train_images=train_images,
+        validation_images=validation_images,
         microbatch_size=None,
         sensory_seed=171001,
         encoding_method="torch_device_v1",
@@ -1015,9 +1053,11 @@ def artificial_configuration(**overrides):
     )
     if set(overrides) - set(cfg):
         raise ValueError("Unknown configuration override")
-    for key in ("training_run_id", "training_family"):
-        if key in overrides and overrides[key] != cfg[key]:
-            raise ValueError("Artificial inhibition is the final part of TR-02")
+    if (
+        overrides.get("training_family", cfg["training_family"])
+        != cfg["training_family"]
+    ):
+        raise ValueError("Unexpected student training family")
     cfg.update(overrides)
     artificial_resolve_condition(cfg, overrides)
     for key in (
@@ -1037,7 +1077,19 @@ def artificial_configuration(**overrides):
     if "calibration_batch_size" not in overrides:
         cfg["calibration_batch_size"] = 64 if cfg["device"] == "cuda" else 1
     artificial_resolve_execution(cfg)
-    if cfg["train_images"] > 6300 or cfg["validation_images"] > 700:
+    if training_run_id == "TR-01" and (
+        (cfg["train_images"], cfg["validation_images"])
+        != (train_images, validation_images)
+        or cfg["epochs"] != 10
+        or cfg["inhibition_method"] != ARTIFICIAL_POISSON_METHOD
+    ):
+        raise ValueError(
+            "TR-01 requires ten epochs on the full MNIST split with Poisson inhibition"
+        )
+    if (
+        cfg["train_images"] > train_images
+        or cfg["validation_images"] > validation_images
+    ):
         raise ValueError("Requested images exceed the pinned source partitions")
     history = cfg["inhibition_prehistory_ms"] / cfg["dt_ms"]
     if (
@@ -1342,6 +1394,20 @@ ARTIFICIAL_CELLS = [
     for target in ARTIFICIAL_RATE_TARGETS_HZ
     for seed in ARTIFICIAL_SOURCE_SEEDS
 ]
+TR01_ARTIFICIAL_CELLS = [
+    dict(
+        cell,
+        name=paired_name("TR-01", "coba_artificial", None, cell["seed"]),
+        family="canonical_artificial_inhibition",
+        training_run_id="TR-01",
+        max_samples=CANONICAL_MAX_SAMPLES,
+        tag="off · all MNIST",
+    )
+    for cell in ARTIFICIAL_CELLS
+    if cell["rate_target_hz"] is None
+]
+# ARTIFICIAL_CELLS retains the original 18-entry v9 Slurm array ordering.
+STUDENT_CELLS = TR01_ARTIFICIAL_CELLS + ARTIFICIAL_CELLS
 TRAINING_CELLS = sorted(
-    CANONICAL_CELLS + ARTIFICIAL_CELLS, key=lambda cell: cell["training_run_id"]
+    CANONICAL_CELLS + STUDENT_CELLS, key=lambda cell: cell["training_run_id"]
 )

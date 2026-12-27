@@ -277,9 +277,13 @@ def make_cell(folder, cell, cfg):
         (probe / "recording.npz").write_bytes(b"fixture")
 
 
-def fake_student(task, bank, pins, *, rate_target_hz, seed):
+def fake_student(task, bank, pins, *, rate_target_hz, seed, training_run_id="TR-02"):
     cfg = models.artificial_configuration(
-        rate_target_hz=rate_target_hz, seed=seed, source_run=bank.run_id, device="cuda"
+        training_run_id=training_run_id,
+        rate_target_hz=rate_target_hz,
+        seed=seed,
+        source_run=bank.run_id,
+        device="cuda",
     )
     cfg["source_checkpoints"] = {
         k: pins[cfg[k + "_cell"]]["checkpoint"] for k in ("coba", "ping")
@@ -288,6 +292,7 @@ def fake_student(task, bank, pins, *, rate_target_hz, seed):
         k: load_json(bank.file(cfg[k + "_cell"], "config.json"))
         for k in ("coba", "ping")
     }
+    cfg["source_code_sha256"] = {"code/recipe.py": "fixture"}
     task.details["execution"]["precision"] = CUDA_REPORT
     root = task.export
     if rate_target_hz is None and seed == 42:
@@ -317,8 +322,25 @@ def fake_student(task, bank, pins, *, rate_target_hz, seed):
         )
         for i in range(11)
     ]
+    updates = 10 * int(np.ceil(cfg["train_images"] / 256))
     write_json_atomic(
-        root / "native-metrics.json", dict(selection_record={"epoch": 4}, epochs=history)
+        root / "native-metrics.json",
+        dict(
+            selection_record={"epoch": 4},
+            epochs=history,
+            batch_counts=dict(
+                examples=10 * cfg["train_images"],
+                effective_batch_size=256,
+                microbatch_size=256,
+                microbatches=updates,
+                optimizer_updates=updates,
+            ),
+            performance=dict(
+                requested=dict(
+                    compile_mode="default", cuda_graphs="auto", precision="highest"
+                )
+            ),
+        ),
     )
     return cfg
 
@@ -381,7 +403,11 @@ def test_training_folders_and_analysis_replacement(fresh, tmp_path, monkeypatch)
     assert {p.name for p in slot.iterdir()} == {"compute", "analyse", "fingerprints.json"}
     assert dataset.sources().bank == fresh.run_id
     rows = load_json(slot / "analyse/results.json")["cells"]
-    assert [r["name"] for r in rows] == [c["name"] for c in models.TRAINING_CELLS]
+    assert [r["name"] for r in rows] == [
+        c["name"]
+        for c in models.TRAINING_CELLS
+        if c not in models.TR01_ARTIFICIAL_CELLS
+    ]
 
 
 def test_other_training_conditions(fresh):
@@ -807,7 +833,8 @@ def test_late_student_failure_preserves_previous_bank(fresh, monkeypatch):
 
     before = tree_digest(fresh.export.parent)
 
-    def fail_last(*args, rate_target_hz, seed):
+    def fail_last(*args, rate_target_hz, seed, training_run_id):
+        assert training_run_id == "TR-02"
         if rate_target_hz == 1 and seed == 44:
             raise RuntimeError("Last student failed")
         return fake_student(*args, rate_target_hz=rate_target_hz, seed=seed)
@@ -823,7 +850,7 @@ def test_late_student_failure_preserves_previous_bank(fresh, monkeypatch):
                 cell,
                 models.training_settings(cell, *models.cell_samples_epochs(cell)),
             )
-        train.train_tr02_students(run, run.export)
+        train.train_students(run, run.export, "TR-02")
     assert tree_digest(fresh.export.parent) == before
 
 
@@ -1148,7 +1175,11 @@ def frozen_bank(tmp_path, monkeypatch):
     """Prepare a real manifest under a temporary checkout with a synthetic identity."""
     monkeypatch.setattr(train, "REPO", tmp_path)
     monkeypatch.setattr(train, "git_identity", lambda repo: ("clean", False))
-    monkeypatch.setattr(train, "execution_identity", lambda: {"backend": "fixture"})
+    monkeypatch.setattr(
+        train,
+        "execution_identity",
+        lambda: dict(dataset_files={}, source={}, versions={}, runtime={}),
+    )
     monkeypatch.setattr(train, "_gpu_metadata", lambda: {})
     monkeypatch.setattr(hpc, "REPO", tmp_path)
     monkeypatch.setattr(hpc, "runtime", lambda cache: None)
@@ -1183,12 +1214,17 @@ def test_frozen_plan_rejects_drift(frozen_bank):
 def test_full_slurm_bank_and_collector_recovery(frozen_bank, tmp_path, monkeypatch):
     """Drive all 120 worker paths, including pin checks, with placeholder tensors."""
     import shutil
-    from experiments.exp022.code.custom import artificial_compute
+    from experiments.exp022.code.custom import artificial_compute, tr01_students
 
     plan, manifest, folder = frozen_bank
     monkeypatch.setattr(train, "_checked_bank_manifest", lambda _: manifest)
-    monkeypatch.setattr(train.portable, "compact_bank", lambda run: None)
-    monkeypatch.setattr(train.portable, "inventory", lambda *a: None)
+
+    def compact_stub(run, *, additions=None):
+        run.details["retention"] = {"schema": "exp022.portable/v1"}
+        if additions is not None:
+            assert set(additions) == {c["name"] for c in models.TR01_ARTIFICIAL_CELLS}
+
+    monkeypatch.setattr(train.portable, "compact_bank", compact_stub)
     monkeypatch.setattr(train.portable, "validate_audit", lambda *a: None)
     monkeypatch.setattr(train, "record_snapshot_policy", lambda run: None)
     monkeypatch.setattr(artificial_compute, "train_student", fake_student)
@@ -1222,7 +1258,22 @@ def test_full_slurm_bank_and_collector_recovery(frozen_bank, tmp_path, monkeypat
         run(manifest["cells"][i])
     for row in students:
         run(row)
-    for i in plan["indices"]["tr01"] + plan["indices"]["sweeps"]:
+    extra = tmp_path / "extra"
+    with pytest.raises(ValueError, match="missing"):
+        tr01_students.train(path, 42, extra)
+    for i in plan["indices"]["tr01"]:
+        run(manifest["cells"][i])
+    # Only the canonical parents are required. No edits to the original bank.
+    before = tree_digest(folder)
+    for seed in (42, 43, 44):
+        result = tr01_students.train(path, seed, extra)
+        cfg = load_json(result / "student.json")["configuration"]
+        assert cfg["coba_cell"] == f"coba__canonical__seed{seed}"
+        assert cfg["ping_cell"] == f"ping__canonical__seed{seed}"
+    assert tree_digest(folder) == before
+    with pytest.raises(FileExistsError):
+        tr01_students.train(path, 42, extra)
+    for i in plan["indices"]["sweeps"]:
         run(manifest["cells"][i])
 
     def no_training(*args, **kwargs):
@@ -1279,6 +1330,47 @@ def test_full_slurm_bank_and_collector_recovery(frozen_bank, tmp_path, monkeypat
     monkeypatch.setattr(train, "generate_snapshots", interrupted)
     train.finalize_parallel(path, manifest)
     assert load_json(folder / "published.json")["run_id"] == sources.bank
+
+    destination = tmp_path / "extended"
+    before = tree_digest(live)
+    last = extra / models.TR01_ARTIFICIAL_CELLS[-1]["name"] / "receipt.json"
+    receipt = load_json(last)
+    write_json_atomic(last, dict(receipt, manifest_sha256="wrong"))
+    with pytest.raises(ValueError, match="source campaign"):
+        tr01_students.assemble(live, extra, destination)
+    assert not destination.exists()
+    write_json_atomic(last, dict(receipt, parent_payloads={}))
+    with pytest.raises(ValueError, match="source campaign"):
+        tr01_students.assemble(live, extra, destination)
+    assert not destination.exists()
+    write_json_atomic(last, receipt)
+    identity = tr01_students.assemble(live, extra, destination)
+    extended = read_recording(destination / "compute")
+    assert tree_digest(live) == before
+    assert identity == extended.run_id != sources.bank
+    assert len(list(extended.directory.glob("tr??/*/*/seeds/*"))) == 123
+    assert len(extended.details["students"]) == 21
+    assert extended.unit("students", "coba_artificial__canonical__seed44") == (
+        extended.directory / "tr01/full-mnist/artificial-i/seeds/44"
+    )
+    from experiments.exp022.code import analyse
+    from experiments.exp022.code.custom.artificial_analyse import student_bank
+
+    assert len(list(analyse.students(extended))) == 21
+    comparison = selection.Sources(bank=extended)
+    assert len(comparison.training) == 6
+    assert all(
+        "/tr02/" in name and name.endswith("/42") for name in comparison.training
+    )
+    full = selection.student(
+        extended, "coba_artificial__canonical__seed44", None, 44, "TR-01"
+    )
+    for student in (full, comparison[comparison.training[0]]):
+        cfg = student.details["execution"]["configuration"]
+        assert cfg["source_run"] == sources.bank
+        assert student_bank(student, cfg).run_id == extended.run_id
+    with pytest.raises(FileExistsError):
+        tr01_students.assemble(live, extra, destination)
 
 
 @pytest.fixture

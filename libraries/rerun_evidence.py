@@ -49,6 +49,25 @@ def tr02_name(model, target, seed):
     return f"{model}__{label}__seed{seed}"
 
 
+def paired_name(run_id, model, target, seed):
+    """TR-01 and the unpenalised TR-02 condition have distinct parents."""
+    if run_id == "TR-01" and target is None:
+        return f"{model}__canonical__seed{seed}"
+    if run_id == "TR-02" and target in TR02_TARGETS:
+        return tr02_name(model, target, seed)
+    raise ValueError(f"Unknown student condition for {run_id}: {target}")
+
+
+def student_parent_run(bank):
+    """Keep the original checkpoint identity through extension and optional replay."""
+    if "tr01_extension" in bank.details:
+        source = bank.details["tr01_extension"]["source_run"]
+        if bank.details["inputs"].get("parent_bank") != {"run_id": source}:
+            raise ValueError("Inconsistent TR-01 parent bank")
+        return source
+    return bank.details.get("digit_zero_off", {}).get("parent_run", bank.run_id)
+
+
 def _seed_directory(folder, condition, model, seed):
     return f"{folder}/{condition}/{model}/seeds/{seed}"
 
@@ -58,12 +77,19 @@ def tr02_directory(model, target, seed):
     return _seed_directory("tr02", label, model, seed)
 
 
-def student_conditions():
-    return {
+def student_conditions(*, include_tr01=False):
+    conditions = {
         tr02_name("coba_artificial", target, seed): (target, seed)
         for target in TR02_TARGETS
         for seed in TRAINING_SEEDS
     }
+    if include_tr01:
+        for seed in TRAINING_SEEDS:
+            conditions[paired_name("TR-01", "coba_artificial", None, seed)] = (
+                None,
+                seed,
+            )
+    return conditions
 
 
 def _base_directory(cell):
@@ -132,15 +158,27 @@ def training_paths(definition):
             paths[f"snapshots/{name}"] = f"{paths[name]}/probe"
     if len(seeds) != 34 or any(s != set(TRAINING_SEEDS) for s in seeds.values()):
         raise ValueError("Incomplete exp022 condition and seed grid")
-    expected = student_conditions()
+    expected = student_conditions(
+        include_tr01=definition.get("schema") == "exp022.recipe/v10"
+    )
     students = definition["students"]
     registered = {c["name"]: (c["rate_target_hz"], c["seed"]) for c in students}
     if len(students) != len(expected) or registered != expected:
-        raise ValueError("Incomplete TR-02 target and seed grid")
-    for name, (target, seed) in expected.items():
-        if any(tr02_name(k, target, seed) not in paths for k in ("ping", "coba")):
-            raise ValueError(f"Missing TR-02 parent for {name}")
-        paths[f"students/{name}"] = tr02_directory("artificial-i", target, seed)
+        raise ValueError("Incomplete TR-02 target and seed grid or TR-01 student set")
+    for cell in students:
+        name = cell["name"]
+        target, seed = expected[name]
+        run_id = cell["training_run_id"]
+        if name != paired_name(run_id, "coba_artificial", target, seed) or any(
+            paired_name(run_id, kind, target, seed) not in paths
+            for kind in ("ping", "coba")
+        ):
+            raise ValueError(f"Missing or mismatched parent for {name}")
+        paths[f"students/{name}"] = (
+            _seed_directory("tr01", "full-mnist", "artificial-i", seed)
+            if run_id == "TR-01"
+            else tr02_directory("artificial-i", target, seed)
+        )
     return paths
 
 
@@ -273,21 +311,52 @@ def selected_checkpoint(root):
     return selected
 
 
-def require_student_results(root, execution, cfg, target, seed):
+def require_student_results(root, execution, cfg, target, seed, run_id="TR-02"):
     from libraries import scientific_precision as precision
 
     if (
-        cfg.get("training_run_id") != "TR-02"
-        or cfg.get("training_family") != "artificial_inhibition"
+        cfg.get("training_run_id") != run_id
+        or cfg.get("training_family")
+        != (
+            "canonical_artificial_inhibition"
+            if run_id == "TR-01"
+            else "artificial_inhibition"
+        )
         or cfg["rate_target_hz"] != target
         or cfg["precision"] != precision.POLICY
         or cfg["seed"] != seed
-        or any(cfg[k + "_cell"] != tr02_name(k, target, seed) for k in ("coba", "ping"))
+        or any(
+            cfg[k + "_cell"] != paired_name(run_id, k, target, seed)
+            for k in ("coba", "ping")
+        )
         or cfg["epochs"] != 10
     ):
-        raise ValueError("Unexpected TR-02 student configuration")
+        raise ValueError(f"Unexpected {run_id} student configuration")
     precision.require_cuda_report(execution["precision"])
-    selected = load_json(root / "native-metrics.json")["selection_record"]["epoch"]
+    metrics = load_json(root / "native-metrics.json")
+    selected = metrics["selection_record"]["epoch"]
+    if run_id == "TR-01":
+        counts = metrics["batch_counts"]
+        requested = metrics["performance"]["requested"]
+        if (
+            (cfg["train_images"], cfg["validation_images"]) != (54000, 6000)
+            or cfg["rate_penalty"] != 0
+            or cfg["batch_size"] != 256
+            or cfg["microbatch_size"] is not None
+            or cfg["compile_mode"] != "default"
+            or requested["compile_mode"] != "default"
+            or requested["cuda_graphs"] != "auto"
+            or requested["precision"] != precision.POLICY
+            or cfg["validation_draws"] != 3
+            or cfg["inhibition_method"] != "poisson_moment_matched_v1"
+            or counts["effective_batch_size"] != 256
+            or counts["microbatch_size"] != 256
+            or counts["examples"] != 540000
+            or counts["optimizer_updates"] != 2110
+            or counts["microbatches"] != 2110
+            or [e["epoch"] for e in metrics["epochs"]] != list(range(11))
+        ):
+            raise ValueError("Incomplete full-MNIST student protocol")
     graph = load_json(root / "network.bundle/manifest.json")["graph_digest"]
     teacher = load_json(root / "teacher.bundle/manifest.json")["graph_digest"]
     if (

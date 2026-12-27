@@ -17,7 +17,6 @@ import numpy as np
 import torch
 from libraries import scientific_precision as precision
 from scipy.signal import lfilter
-from sklearn.model_selection import train_test_split
 from snnlab import extensions, sim
 from torchvision.datasets import MNIST
 
@@ -39,9 +38,24 @@ def digest(array):
     return hashlib.sha256(np.ascontiguousarray(array).tobytes()).hexdigest()
 
 
-def source_indices(labels):
-    pool = np.random.RandomState(42).choice(len(labels), 7000, replace=False)
-    return train_test_split(pool, test_size=700, random_state=42, stratify=labels[pool])
+def source_indices(labels, run_id="TR-02"):
+    return recipe.mnist_indices(labels, sum(recipe.student_split(run_id)))
+
+
+def check_parent_split(cfg, train, validation):
+    """Reject missing, reordered or mismatched rows before teacher calibration."""
+    if (len(train), len(validation)) != recipe.student_split(cfg["training_run_id"]):
+        raise ValueError("Unexpected student MNIST split")
+    for kind in ("coba", "ping"):
+        split = cfg["source_configurations"][kind]["dataset_split"]
+        if (
+            split["optimizer_train_samples"] != len(train)
+            or split["validation_samples"] != len(validation)
+            or split["train_ids_sha256"] != digest(train.astype("<i8"))
+            or split["validation_ids_sha256"] != digest(validation.astype("<i8"))
+            or split["official_test_used_during_training"] is not False
+        ):
+            raise ValueError(f"Different MNIST split for {kind} parent")
 
 
 def sensory(pixels, original_index, cfg):
@@ -684,7 +698,7 @@ def validate_source_configuration(conf, cfg):
     expected = {
         "dt": 0.1,
         "t_ms": 200.0,
-        "max_samples": 7000,
+        "max_samples": sum(recipe.student_split(cfg.get("training_run_id", "TR-02"))),
         "input_rate": 25.0,
         "fr_reg_upper_strength": cfg["rate_penalty"],
         "fr_reg_upper_target_hz": cfg.get("rate_target_hz") or 0.0,
@@ -732,7 +746,7 @@ def source_bank(cfg, *, root=None):
 def load_source(cfg):
     if not cfg.get("source_run"):
         raise ValueError(
-            "TR-02 fine-tuning requires an explicit --source exp022 bank or compact export"
+            "Fine-tuning requires an explicit --source exp022 bank or compact export"
         )
     bank, _ = source_bank(cfg)
     provenance = (
@@ -1472,10 +1486,12 @@ def evaluate_final_training(bundle, checkpoint, dataset, encoder, cfg):
 
 
 @precision.highest()
-def train_student(run, bank, pins, *, rate_target_hz, seed):
+@torch.compiler.config.patch(recompile_limit=recipe.COMPILER_RECOMPILE_LIMIT)
+def train_student(run, bank, pins, *, rate_target_hz, seed, training_run_id="TR-02"):
     """Fine-tune a COBA model with its same-target, same-seed PING teacher."""
     started = time.perf_counter()
     cfg = recipe.artificial_configuration(
+        training_run_id=training_run_id,
         device="cuda",
         threads=8,
         compile_mode="auto",
@@ -1487,9 +1503,10 @@ def train_student(run, bank, pins, *, rate_target_hz, seed):
         os.environ.get("SNNLAB_DEVICE", "cuda") != "cuda"
         or not torch.cuda.is_available()
     ):
-        raise RuntimeError("TR-02 fine-tuning requires CUDA")
+        raise RuntimeError("Student fine-tuning requires CUDA")
+    cfg["compiler_recompile_limit"] = torch.compiler.config.recompile_limit
     cfg["retention_estimate"] = (
-        "Portable TR-02 student with full replay and 70 calibration rows"
+        f"Portable {training_run_id} student with full replay and 70 calibration rows"
     )
     cfg["profile_encoding"] = False
     profile = False
@@ -1503,11 +1520,10 @@ def train_student(run, bank, pins, *, rate_target_hz, seed):
     )
     labels = dataset.targets.numpy().astype(np.int64)
     pixels = dataset.data.numpy().reshape(-1, cfg["n_input"])
-    source_train, source_validation = source_indices(labels)
-    train, validation = (
-        source_train[: cfg["train_images"]],
-        source_validation[: cfg["validation_images"]],
-    )
+    if len(labels) != recipe.MNIST_TRAIN_SAMPLES:
+        raise ValueError("Expected the official MNIST training partition")
+    train, validation = source_indices(labels, training_run_id)
+    check_parent_split(cfg, train, validation)
     ids = np.concatenate((train, validation))
     cfg["dataset_sha256"] = {"pixels": digest(pixels), "labels": digest(labels)}
     cfg["source_code_sha256"] = {
@@ -1555,8 +1571,8 @@ def train_student(run, bank, pins, *, rate_target_hz, seed):
         ids=ids,
         features=pixels[ids],
         labels=labels[ids],
-        source_train=source_train,
-        source_validation=source_validation,
+        source_train=train,
+        source_validation=validation,
         **{generator_key(cfg): alpha},
         amplitude=amplitude,
         **count_arrays,

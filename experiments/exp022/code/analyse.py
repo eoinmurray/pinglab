@@ -183,8 +183,8 @@ def bank_composition(record: dict, names: set[str]) -> dict | None:
 def student_cell(cfg):
     """Resolve the fine-tuned model even for historical student configurations."""
     return recipe.training_run_cell(
-        "TR-02",
-        family="artificial_inhibition",
+        "TR-01" if cfg.get("training_run_id") == "TR-01" else "TR-02",
+        model="coba_artificial",
         seed=cfg["seed"],
         rate_target_hz=cfg["rate_target_hz"],
     )
@@ -193,10 +193,16 @@ def student_cell(cfg):
 def students(compute):
     """Select the minimum validation loss, breaking ties by accuracy then epoch."""
     records = compute.details["students"]
-    expected = student_conditions()
+    expected = student_conditions(
+        include_tr01=(
+            "unit_paths" in compute.details
+            and compute.details["execution"]["configuration"].get("schema")
+            == "exp022.recipe/v10"
+        )
+    )
     if "unit_paths" in compute.details:
         if set(records) != set(expected):
-            raise ValueError("Missing or unexpected TR-02 student")
+            raise ValueError("Missing or unexpected student")
         keys = expected
     else:
         # Imported archives have numbered keys and one student per target.
@@ -213,13 +219,13 @@ def students(compute):
             or ("unit_paths" in compute.details and key != name)
             or cfg["inhibition_method"] != recipe.ARTIFICIAL_POISSON_METHOD
         ):
-            raise ValueError("Unexpected TR-02 student condition")
+            raise ValueError("Unexpected student condition")
         seen.add(name)
         history = load_json(compute.file("students", key, "native-metrics.json"))[
             "epochs"
         ]
         if [row["epoch"] for row in history] != list(range(cfg["epochs"] + 1)):
-            raise ValueError("Incomplete TR-02 student validation history")
+            raise ValueError("Incomplete student validation history")
         best = min(
             history,
             key=lambda r: (
@@ -248,7 +254,7 @@ def students(compute):
         )
         yield row, curve, cfg
     if seen != set(expected):
-        raise ValueError("Missing TR-02 student condition")
+        raise ValueError("Missing student condition")
 
 
 def analyse():
@@ -471,7 +477,7 @@ def measure(compute):
             "raster_files": raster_files,
             "measurement_notes": {
                 "artificial_inputs": "No-penalty digit 0. Occupied private input bins regenerated with the recorded CPU validation draw before synaptic delay.",
-                "artificial_inhibition": "TR-02 students use minimum validation cross-entropy, ties by higher accuracy then earlier epoch. Rates from final validation. Biological inhibition disconnected.",
+                "artificial_inhibition": "Students use minimum validation cross-entropy, ties by higher accuracy then earlier epoch. Rates from final validation. Biological inhibition disconnected.",
                 "accuracy": "metrics.best_acc; selected epoch defined by retained checkpoint policy",
                 "rates": "last retained epoch test_rate_e/test_rate_i, falling back to rate_e/rate_i",
                 "curves": "retained epoch acc field; legacy field name does not change dataset provenance",

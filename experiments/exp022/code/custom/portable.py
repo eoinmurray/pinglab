@@ -51,9 +51,10 @@ def retain_calibration(root, data, cal, cfg):
     if (
         cfg["inhibition_method"] != recipe.ARTIFICIAL_POISSON_METHOD
         or cfg["replay_batch_size"] != 16
-        or (cfg["train_images"], cfg["validation_images"]) != (6300, 700)
+        or (cfg["train_images"], cfg["validation_images"])
+        != recipe.student_split(cfg.get("training_run_id", "TR-02"))
     ):
-        raise ValueError("Unexpected portable TR-02 calibration protocol")
+        raise ValueError("Unexpected portable student calibration protocol")
     count = cfg["train_images"] + cfg["validation_images"]
     labels = data["labels"]
     if (
@@ -139,6 +140,7 @@ def validate_audit(root, cfg):
         validate_teacher_activity,
     )
     from experiments.exp022.code.custom.artificial_compute import (
+        check_parent_split,
         poisson_expected_moments,
         validate_poisson_parameters,
     )
@@ -156,6 +158,17 @@ def validate_audit(root, cfg):
         ids = summary["ids"]
         if len(ids) != nt + cfg["validation_images"] or len(np.unique(ids)) != len(ids):
             raise ValueError("Incomplete ordered calibration identities")
+        if cfg.get("training_run_id") == "TR-01":
+            if (
+                record["full_validation"]["images"] != recipe.CANONICAL_MAX_SAMPLES
+                or not np.array_equal(
+                    np.sort(ids), np.arange(recipe.CANONICAL_MAX_SAMPLES)
+                )
+                or not np.array_equal(ids[:nt], summary["source_train"])
+                or not np.array_equal(ids[nt:], summary["source_validation"])
+            ):
+                raise ValueError("Missing or reordered full-MNIST calibration rows")
+            check_parent_split(cfg, ids[:nt], ids[nt:])
         for key in FULL:
             if (
                 dict(**array_record(summary[key]), retained="full")
@@ -312,13 +325,15 @@ def check_probe(root, cfg):
         return int(data["image_index"]), array_record(data["input_spikes"])
 
 
-def compact_bank(run):
+def compact_bank(run, *, additions=None):
     """Resolve paths only after grouping. Preserve unique native snapshots intact."""
     from snnlab import sim
 
     root = run.export
     paths = run.details["unit_paths"]
-    referenced, native = [], []
+    previous = run.details["retention"] if additions is not None else {}
+    referenced = list(previous.get("snapshot_references", ()))
+    native = list(previous.get("native_snapshots", ()))
 
     def capture(directory, source, mode):
         if (
@@ -333,7 +348,8 @@ def compact_bank(run):
         )
 
     paired = []
-    for cell in recipe.CANONICAL_CELLS:
+    base_cells = recipe.CANONICAL_CELLS if additions is None else ()
+    for cell in base_cells:
         name = cell["name"]
         unit = root / paths[name]
         metrics = load_json(unit / "metrics.json")
@@ -351,10 +367,12 @@ def compact_bank(run):
             if cell["training_run_id"] == "TR-01":
                 paired.append(info)
             capture(probe / "inference/start", final, "probe")
-    if len(paired) != 2 or paired[0] != paired[1]:
+    if additions is None and (len(paired) != 2 or paired[0] != paired[1]):
         raise ValueError("Canonical probes need paired sensory inputs")
 
     for key, cfg in run.details["students"].items():
+        if additions is not None and key not in additions:
+            continue
         unit = root / paths["students/" + key]
         if any((unit / name).exists() for name in ("dataset.npz", "calibration.npz")):
             raise ValueError("Working calibration found in portable output")
@@ -403,7 +421,14 @@ def compact_bank(run):
         snapshot_references=sorted(referenced),
         native_snapshots=sorted(native),
         student_replays="full",
-        calibration="7000 validated, 70 retained per student",
+        calibration=(
+            "60000 validated per TR-01 student, 7000 per TR-02 student, 70 sampled per student"
+            if any(
+                c.get("training_run_id") == "TR-01"
+                for c in run.details["students"].values()
+            )
+            else "7000 validated, 70 retained per student"
+        ),
         weights="FP32, positive-zero matrices expanded from one scalar",
     )
 

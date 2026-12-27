@@ -37,6 +37,54 @@ CONCRETE_TIERS = (
 )
 
 
+def test_compiler_limit_covers_short_batches_and_is_scoped(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from experiments.exp022.code.custom import artificial_compute
+
+    before = torch.compiler.config.recompile_limit
+
+    def inspect(*args, **kwargs):
+        assert torch.compiler.config.recompile_limit == recipe.COMPILER_RECOMPILE_LIMIT
+        assert torch.compiler.config.recompile_limit > 8
+        assert torch.get_float32_matmul_precision() == "highest"
+        raise RuntimeError("checked compiler policy")
+
+    monkeypatch.setattr(recipe, "training_settings", inspect)
+    monkeypatch.setattr(recipe, "artificial_configuration", inspect)
+    monkeypatch.setattr(exp022, "resolve_checkpoint", inspect)
+    with pytest.raises(RuntimeError, match="checked compiler policy"):
+        exp022.train_cell({}, tmp_path / "cell", 60000, 50)
+    assert torch.compiler.config.recompile_limit == before
+    with pytest.raises(RuntimeError, match="checked compiler policy"):
+        artificial_compute.train_student(
+            None,
+            SimpleNamespace(run_id="fixture"),
+            {},
+            rate_target_hz=None,
+            seed=42,
+            training_run_id="TR-01",
+        )
+    assert torch.compiler.config.recompile_limit == before
+    with pytest.raises(RuntimeError, match="checked compiler policy"):
+        exp022.run_inference(
+            train=tmp_path,
+            output=None,
+            attachments=None,
+            training={"seed": 42, "t_ms": 200},
+            request=dict(
+                input="snapshot",
+                checkpoint_role="final_epoch",
+                digit=0,
+                sample=0,
+                encoder_seed=42,
+                t_ms=200,
+                batch_size=1,
+            ),
+        )
+    assert torch.compiler.config.recompile_limit == before
+
+
 def test_registry_has_102_unique_cells_partitioned_once() -> None:
     names = [cell["name"] for cell in recipe.CANONICAL_CELLS]
     assert len(names) == len(set(names)) == 102
@@ -1266,6 +1314,67 @@ def test_native_training_snapshots_capture_final_and_selected_weights(
         assert set(snapshot.load_parameters()) == set(exp022.PARAMETERS)
 
 
+def test_full_mnist_students_share_the_canonical_split_and_no_penalty_protocol():
+    from experiments.exp022.code.custom import artificial_compute as ac
+    from libraries.rerun_evidence import training_paths
+    from sklearn.model_selection import train_test_split
+
+    labels = np.arange(60000) % 10
+    for run_id, size in (("TR-01", 60000), ("TR-02", 7000)):
+        pool = (
+            np.arange(60000)
+            if size == 60000
+            else np.random.RandomState(42).choice(60000, 7000, replace=False)
+        )
+        expected = train_test_split(
+            pool, test_size=size // 10, random_state=42, stratify=labels[pool]
+        )
+        actual = ac.source_indices(labels, run_id)
+        for saved, generated in zip(expected, actual, strict=True):
+            np.testing.assert_array_equal(saved, generated)
+    cells = recipe.training_run_cells("TR-01")
+    assert len(cells) == 9
+    assert list(cells[6:]) == recipe.TR01_ARTIFICIAL_CELLS
+    definition = recipe.configuration(tr01_students=True)
+    paths = training_paths(definition)
+    for seed, row in zip((42, 43, 44), cells[6:], strict=True):
+        cfg = recipe.artificial_configuration(
+            training_run_id="TR-01", seed=seed, device="cuda"
+        )
+        assert recipe.cell_samples_epochs(row) == (60000, 10)
+        assert (
+            paths["students/" + row["name"]]
+            == f"tr01/full-mnist/artificial-i/seeds/{seed}"
+        )
+        assert cfg["coba_cell"] == f"coba__canonical__seed{seed}"
+        assert cfg["ping_cell"] == f"ping__canonical__seed{seed}"
+        assert (cfg["train_images"], cfg["validation_images"]) == (54000, 6000)
+        assert cfg["rate_target_hz"] is None and cfg["rate_penalty"] == 0
+        assert cfg["epochs"] == 10 and cfg["validation_draws"] == 3
+        assert (
+            cfg["precision"] == "highest" and ac.performance(cfg).cuda_graphs == "auto"
+        )
+        assert cfg["compile_mode"] == "default" and cfg["microbatch_size"] is None
+        for model in ("ping", "coba"):
+            parent = recipe.training_run_cell("TR-01", model=model, seed=seed)
+            settings = recipe.training_settings(parent, 60000, 50)
+            ac.validate_source_configuration(settings, cfg)
+            with pytest.raises(ValueError):
+                ac.validate_source_configuration(dict(settings, max_samples=7000), cfg)
+    for bad in (
+        dict(rate_target_hz=1),
+        dict(train_images=6300),
+        dict(epochs=9),
+        dict(ping_cell="ping__off__seed42"),
+        dict(precision="auto"),
+    ):
+        with pytest.raises(ValueError):
+            recipe.artificial_configuration(training_run_id="TR-01", **bad)
+    definition["students"].pop(0)
+    with pytest.raises(ValueError, match="Incomplete"):
+        training_paths(definition)
+
+
 def test_tr02_ends_with_eighteen_matched_students():
     assert set(recipe.TRAINING_RUN_IDS.values()) == {f"TR-{i:02}" for i in range(1, 8)}
     with pytest.raises(ValueError, match="unknown exp022 training-run ID"):
@@ -1289,11 +1398,13 @@ def test_tr02_ends_with_eighteen_matched_students():
     with pytest.raises(ValueError, match="recorded artificial_configuration"):
         recipe.scientific_contract(cells[0], 7000, 50)
     actual = [c["name"] for c in recipe.TRAINING_CELLS]
-    assert len(set(actual)) == len(actual) == 120
-    assert len(recipe.cells_for_names(actual)) == 120
+    assert len(set(actual)) == len(actual) == 123
+    assert len(recipe.cells_for_names(actual)) == 123
     legacy = [
-        c["name"] for c in recipe.TRAINING_CELLS
-        if c["model"] != "coba_artificial" or c["seed"] == 42
+        c["name"]
+        for c in recipe.TRAINING_CELLS
+        if c["model"] != "coba_artificial"
+        or (c["seed"] == 42 and c["training_run_id"] == "TR-02")
     ]
     assert len(recipe.cells_for_names(legacy)) == 108
     with pytest.raises(ValueError):
@@ -1332,12 +1443,16 @@ def test_sequential_tr02_finishes_before_tr03(tmp_path, monkeypatch):
         assert not plumbing
         order.append(cell["name"])
 
-    def students(run, root):
+    def students(run, root, run_id):
         assert root == tmp_path / "cells"
-        order.extend(cell["name"] for cell in recipe.ARTIFICIAL_CELLS)
+        order.extend(
+            cell["name"]
+            for cell in recipe.STUDENT_CELLS
+            if cell["training_run_id"] == run_id
+        )
 
     monkeypatch.setattr(exp022, "_train_one_cell", base)
-    monkeypatch.setattr(exp022, "train_tr02_students", students)
+    monkeypatch.setattr(exp022, "train_students", students)
     exp022.train_sequential(SimpleNamespace(export=tmp_path))
     assert order == [c["name"] for c in recipe.TRAINING_CELLS]
 
@@ -1348,12 +1463,15 @@ def test_report_groups_legacy_and_current_students_identically():
     current = recipe.TRAINING_CELLS
     legacy = [
         dict(c, training_run_id="TR-08") if c["model"] == "coba_artificial" else c
-        for c in current if c["model"] != "coba_artificial" or c["seed"] == 42
+        for c in current
+        if c["model"] != "coba_artificial"
+        or (c["seed"] == 42 and c["training_run_id"] == "TR-02")
     ]
     for rows in (legacy, current):
         tr02, students = tr02_rows(rows)
         assert [r["name"] for r in tr02] == [
-            c["name"] for c in recipe.training_run_cells("TR-02")
+            c["name"]
+            for c in recipe.training_run_cells("TR-02")
             if rows is current or c["model"] != "coba_artificial" or c["seed"] == 42
         ]
         assert students == tr02[36:]
@@ -1374,7 +1492,8 @@ def test_complete_candidate_includes_all_students_before_publication(
         with pytest.raises(ValueError):
             exp022._writable_compute_root(destination)
 
-    def student(task, bank, pins, *, rate_target_hz, seed):
+    def student(task, bank, pins, *, rate_target_hz, seed, training_run_id):
+        assert training_run_id == "TR-02"
         assert len(pins) == 2
         cfg = recipe.artificial_configuration(
             rate_target_hz=rate_target_hz, seed=seed, source_run=bank.run_id
@@ -1431,7 +1550,7 @@ def test_complete_candidate_includes_all_students_before_publication(
     monkeypatch.setattr(artificial_compute, "train_student", student)
     with exp022.bank_stage(recipe.configuration()) as run:
         fake_bank(run)
-        exp022.train_tr02_students(run, run.export)
+        exp022.train_students(run, run.export, "TR-02")
     hashes = metadata_hashes(slot)
     rows = list(analyse.students(read_recording(slot / "compute")))
     assert len(rows) == 18 and all(row["best_epoch"] == 3 for row, _, _ in rows)
@@ -1447,7 +1566,7 @@ def test_complete_candidate_includes_all_students_before_publication(
         exp022.bank_stage(recipe.configuration()) as run,
     ):
         fake_bank(run)
-        exp022.train_tr02_students(run, run.export)
+        exp022.train_students(run, run.export, "TR-02")
     assert metadata_hashes(slot) == hashes
 
 
