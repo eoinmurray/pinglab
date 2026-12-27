@@ -135,7 +135,6 @@ SUBSET_MAX_SAMPLES = 7000  # reduced sweep training pool
 MAX_SAMPLES = 100  # plumbing cap on every cell
 EPOCHS = 2  # plumbing depth on every cell
 BATCH_SIZE = 256  # fixed across every recipe
-FINE_DT_MICROBATCH_SIZE = 128
 
 
 def rate_target_label(target_hz: float | None) -> str:
@@ -396,13 +395,6 @@ def require_training_run_cells(
         )
 
 
-def training_microbatch_size(cell):
-    """Bound activation memory for the 4,000-step TR-04 condition."""
-    if cell["family"] == "dt" and cell["dt_ms"] == 0.05:
-        return FINE_DT_MICROBATCH_SIZE
-    return None
-
-
 def scientific_contract(cell: dict, max_samples: int, epochs: int) -> dict:
     """Cold-readable scientific fields that must not hide behind CLI defaults."""
     if cell.get("family") == "artificial_inhibition":
@@ -465,7 +457,7 @@ def scientific_contract(cell: dict, max_samples: int, epochs: int) -> dict:
             "gradient_clip_norm": GRAD_CLIP_NORM,
             "voltage_gradient_damping_divisor": 1000.0,
             "batch_size": BATCH_SIZE,
-            "microbatch_size": training_microbatch_size(cell),
+            "microbatch_size": None,
             "epochs": int(epochs),
         },
         "readout": {

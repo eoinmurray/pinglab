@@ -1909,6 +1909,17 @@ def execution_device():
     return device
 
 
+def base_performance(device):
+    """Compile on CUDA and let SNNLab capture eligible repeated shapes."""
+    cuda = torch.device(device).type == "cuda"
+    return sim.Performance(
+        compile_mode="default" if cuda else None,
+        cuda_graphs="auto" if cuda else "off",
+        precision=precision.POLICY,
+        fused_optimizer="off",
+    )
+
+
 def digit_zero(training, device, seed, rate):
     """Use a private stream for the same official image in matched conditions."""
     _, pixels, _, labels = load_dataset(
@@ -1986,7 +1997,7 @@ def run_inference(*, train, output, attachments, training, request):
     drive, index, digest = digit_zero(
         training, device, request["encoder_seed"], request["input_rate_hz"]
     )
-    performance = sim.Performance(compile_mode=None, precision=precision.POLICY)
+    performance = base_performance(device)
     # The diagnostic graph exposes additional traces and has its own digest.
     params = {
         name: state[key].clamp_min(0) if key.startswith("W_ff") else state[key]
@@ -2055,6 +2066,7 @@ def run_inference(*, train, output, attachments, training, request):
         rate_e_hz=rates["hid"],
         rate_i_hz=rates["inh"],
         precision=precision.report(),
+        performance=result.metrics["performance"],
     )
     if file_sha256(checkpoint["path"]) != checkpoint["sha256"]:
         raise ValueError("Checkpoint changed during inference")
@@ -2244,14 +2256,11 @@ def train_native(bundle, initial, bindings, reference, cfg, directory):
         seed=cfg["seed"],
         device=cfg["device"],
         diagnostics=False,
-        performance=sim.Performance(
-            compile_mode=None, precision=precision.POLICY, fused_optimizer="off"
-        ),
+        performance=base_performance(cfg["device"]),
         epochs=cfg["epochs"],
         batch_size=cfg["batch_size"],
-        batching=sim.Batching(
-            order="shuffle", remainder="keep", microbatch_size=cfg["microbatch_size"]
-        ),
+        # SNNLab 0.36 disables training graph replay for gradient accumulation.
+        batching=sim.Batching(order="shuffle", remainder="keep"),
         input_bindings=(training,),
         validation=sim.ValidationSpec(
             input_bindings=(validation,),
@@ -2274,16 +2283,14 @@ def train_native(bundle, initial, bindings, reference, cfg, directory):
 def require_batch_schedule(cfg, counts):
     """Check SNNLab's completed updates, including a short final batch."""
     batch = cfg["batch_size"]
-    physical = cfg["microbatch_size"] or batch
     examples = cfg["dataset_split"]["optimizer_train_samples"]
-    full, tail = divmod(examples, batch)
-    per_epoch = full * math.ceil(batch / physical) + math.ceil(tail / physical)
+    updates = cfg["epochs"] * math.ceil(examples / batch)
     if (
         counts["effective_batch_size"] != batch
-        or counts["microbatch_size"] != physical
+        or counts["microbatch_size"] != batch
         or counts["examples"] != cfg["epochs"] * examples
-        or counts["optimizer_updates"] != cfg["epochs"] * math.ceil(examples / batch)
-        or counts["microbatches"] != cfg["epochs"] * per_epoch
+        or counts["optimizer_updates"] != updates
+        or counts["microbatches"] != updates
     ):
         raise ValueError("Native training changed the requested batch schedule")
 
@@ -2322,7 +2329,7 @@ def train_cell(cell, directory, samples, epochs):
         executor="snnlab.sim.train",
         graph_digest=bundle.manifest["graph_digest"],
         precision=precision.POLICY,
-        microbatch_size=recipe.training_microbatch_size(cell),
+        microbatch_size=None,
         realized_presentation_duration_ms=len(reference) * cfg["dt"],
         device=str(device),
         validation_encoder_draws=recipe.validation_protocol(),
@@ -2370,6 +2377,7 @@ def train_cell(cell, directory, samples, epochs):
             init=init,
             end=end,
             precision=precision.report(),
+            performance=result.metrics["performance"],
             checkpoint_tensors=tensors,
             checkpoints=checkpoints,
             protocol=dict(

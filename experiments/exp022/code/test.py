@@ -304,29 +304,37 @@ def test_every_production_setting_has_a_saved_scientific_projection(
         assert expected
 
 
-def test_only_fine_timestep_accumulates_gradients():
-    split = []
+def test_cuda_policy_for_base_models_and_students():
+    from experiments.exp022.code.custom import artificial_compute
+
+    cfg = recipe.artificial_configuration(device="cuda")
+    for policy in (
+        exp022.base_performance("cuda:0"),
+        artificial_compute.performance(cfg),
+        artificial_compute.performance(cfg, calibration=True),
+    ):
+        assert policy.compile_mode == "default"
+        assert policy.cuda_graphs == "auto"
+        assert policy.precision == "highest"
+    assert exp022.base_performance("cuda").fused_optimizer == "off"
+    assert cfg["microbatch_size"] is None
     for cell in recipe.CANONICAL_CELLS:
         contract = recipe.scientific_contract(cell, *recipe.cell_samples_epochs(cell))
         assert contract["optimizer"]["batch_size"] == 256
-        physical = contract["optimizer"]["microbatch_size"]
-        if physical is not None:
-            assert physical == 128 and contract["dynamics"]["presentation_steps"] == 4000
-            split.append(cell["name"])
-    assert split == [f"ping__dt0p05__seed{s}" for s in (42, 43, 44)]
+        assert contract["optimizer"]["microbatch_size"] is None
 
 
 def test_fine_timestep_keeps_the_partial_batch_and_one_update_per_batch():
     cell = recipe.cells_in_resource_tier("fine_dt")[0]
     contract = recipe.scientific_contract(cell, *recipe.cell_samples_epochs(cell))
     cfg = dict(contract["optimizer"], dataset_split=contract["dataset"])
-    # Each epoch ends with 156 examples, processed as 128 + 28.
+    # Each epoch ends with a single 156-image batch.
     counts = dict(
         effective_batch_size=256,
-        microbatch_size=128,
+        microbatch_size=256,
         examples=50 * 6300,
         optimizer_updates=50 * 25,
-        microbatches=50 * 50,
+        microbatches=50 * 25,
     )
     exp022.require_batch_schedule(cfg, counts)
     for key in counts:
@@ -1066,7 +1074,6 @@ def toy_mnist(monkeypatch):
     monkeypatch.setenv("PINGLAB_DEVICE", "cpu")
     monkeypatch.setattr(recipe, "MNIST_TRAIN_SAMPLES", 30)
     monkeypatch.setattr(recipe, "MNIST_TEST_SAMPLES", 3)
-    monkeypatch.setattr(recipe, "FINE_DT_MICROBATCH_SIZE", 2)
     settings = recipe.training_settings
 
     def small(cell, samples, epochs):
@@ -1170,19 +1177,25 @@ def test_native_training_snapshots_capture_final_and_selected_weights(
     ]
     assert [row["ep"] for row in rows] == [1, 2]
     counts = metrics["protocol"]["batch_counts"]
-    fine = name == "ping__dt0p05__seed42"
     assert counts["optimizer_updates"] == 14 and counts["examples"] == 54
     assert counts["effective_batch_size"] == 4
-    assert counts["microbatches"] == (28 if fine else 14)
-    assert counts["microbatch_size"] == (2 if fine else 4)
+    assert counts["microbatches"] == 14 and counts["microbatch_size"] == 4
     assert (
         metrics["best_epoch"]
         == min(rows, key=lambda row: (row["test_loss"], -row["acc"], row["ep"]))["ep"]
     )
     assert metrics["precision"]["observed"][0]["autocast"] == "off"
     assert torch.device(cfg["device"]).type == device
+    perf = metrics["performance"]
+    assert perf["requested"]["precision"] == "highest"
     if device == "cuda":
         exp022.precision.require_cuda_report(metrics["precision"])
+        assert perf["resolved"]["compile_mode"] == "default"
+        replay = perf["resolved"]["cuda_graphs"]
+        assert replay["selected"] == "cuda_graphs", replay
+        assert replay["replayed_updates"] == counts["optimizer_updates"], replay
+    else:
+        assert perf["resolved"]["compile_mode"] is None
     assert metrics["protocol"]["training"]["streams"]["spike_encoding"] == 42
     assert metrics["protocol"]["validation"]["draw_seeds"] == list(
         recipe.VALIDATION_DRAW_SEEDS
@@ -1227,10 +1240,13 @@ def test_native_training_snapshots_capture_final_and_selected_weights(
     )
     assert exp022.portable.check_probe(probe, cfg)[0] == 0
     assert (probe / "inference/start/snapshot.json").exists()
-    probe_precision = json.loads((probe / "metrics.json").read_text())["precision"]
+    probe_metrics = json.loads((probe / "metrics.json").read_text())
+    probe_precision = probe_metrics["precision"]
     assert probe_precision["observed"]
     if device == "cuda":
         exp022.precision.require_cuda_report(probe_precision)
+        assert probe_metrics["performance"]["resolved"]["compile_mode"] == "default"
+        assert probe_metrics["performance"]["requested"]["cuda_graphs"] == "auto"
     assert not list(directory.rglob("train.npz")) and not list(
         directory.rglob("validation.npz")
     )

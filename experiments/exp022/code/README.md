@@ -28,16 +28,23 @@ specification and the original ordered weight draws. SNNLab 0.36.0 owns AdamW,
 clipping, constraints, validation and selection. Base training disables fused
 optimisation. Nonfinite gradients abort the candidate. Keep FP32 throughout.
 
+On CUDA, base models, students and their diagnostics request SNNLab's
+`compile_mode="default"`, `cuda_graphs="auto"` and `precision="highest"`.
+This keeps BF16 autocast and TF32 off. SNNLab captures eligible repeated
+work. A single diagnostic may never repeat a shape. Check
+`performance.resolved.cuda_graphs` and `performance.fallbacks` in the base
+model and probe `metrics.json` or the student's `native-metrics.json` for
+what actually ran. CPU and MPS fixtures stay in eager mode.
+
 1. **Inputs.** Split the same MNIST rows with seed 42. Record hashes of the
    ordered training and validation image IDs. Shuffle with the model seed plus
    the zero-based epoch index. Keep batches of 256 and the final short batch.
    Native `batch_v1` encoding refreshes training spikes each presentation.
    TR-06 draws uniformly from its eleven rates and uses spike counts.
-   The three TR-04 models at 0.05 ms unroll 4,000 steps. To limit GPU memory,
-   SNNLab processes up to 128 images at a time for training and validation.
-   It weights each partial gradient by its share of the batch and clips once
-   before each AdamW update. This preserves 25 updates per epoch over 6,300
-   training images, including the last 156. The worker checks the counts and
+   The three TR-04 models at 0.05 ms unroll 4,000 steps. They now use
+   unsplit batches because SNNLab 0.36 disables training graph replay during
+   gradient accumulation. The 6,300 training images still give 25 updates per
+   epoch, including a final batch of 156. The worker checks the counts and
    records them in `metrics.json` under `protocol.batch_counts`.
 2. **Random streams.** Models paired within a seed share ordering and sensory
    streams. The training encoder root is the model seed. Validation uses root
@@ -45,9 +52,9 @@ optimisation. Nonfinite gradients abort the candidate. Keep FP32 throughout.
    spike streams separately for each batch from the root, domain, phase,
    epoch, row indices and draw ID. Validation fixes the epoch at zero. See
    `metrics.json` under `protocol` for the executed settings. The v9 recipe
-   permits different spikes from historical training. Changing the groups of
-   row indices at 0.05 ms can change both training and validation spikes even
-   with the same seeds.
+   permits different spikes from historical training. Removing the earlier
+   128-image split at 0.05 ms can change both training and validation spikes
+   even with the same seeds.
 3. **Selection.** Minimise mean validation cross-entropy, excluding the rate
    penalty. Break ties by higher accuracy and then earlier epoch. Only the
    students can select epoch zero. Keep both best and final weights.
@@ -230,8 +237,8 @@ submission.
 
 Each job requests one A100, eight CPUs and 32 GB of host RAM on
 `OLEARY-SL2-GPU`, partition `ampere`, QoS `gpu1`. The two TR-02 arrays run in
-sequence. Peak concurrency is 24. These wall times set limits. The migrated code
-has yet to be timed on CSD3.
+sequence. Peak concurrency is 24. These wall times set limits. The compiled
+base trainer has yet to complete a full production campaign on CSD3.
 
 ### 2. Submit only when authorised
 

@@ -1063,6 +1063,7 @@ def encode_native(
 def performance(cfg, *, calibration=False):
     return sim.Performance(
         compile_mode=cfg["compile_mode"],
+        cuda_graphs="auto" if cfg["device"] == "cuda" else "off",
         precision=precision.POLICY,
     )
 
