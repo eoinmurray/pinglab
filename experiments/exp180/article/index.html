@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Feedback inhibition reduced the excitatory spike count at 80% digit recognition accuracy, but doubled the time to reach it."><title>Spiking classifiers with inhibition · exp180</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Oscillatory activity, asynchrony and spiking neural networks."><title>Spiking classifiers with inhibition · exp180</title>
 <link rel="icon" type="image/x-icon" href="assets/favicon.ico">
 <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <link rel="preload" href="assets/fonts/cmunbx.ttf" as="font" type="font/ttf" crossorigin>
@@ -10,102 +10,69 @@
 <body><a class="skip-link" href="#content">Skip to article</a><main id="content">
 <header class="article-header">
 <h1>Spiking classifiers with inhibition</h1>
-<div class="article-meta"><span class="authors">Eoin Murray</span>
+<div class="article-meta"><span class="authors">Eoin Murray and Timothy O'Leary</span>
 <time datetime="2026-12-17">17 December 2026</time>
 </div>
-<p class="article-description">How does feedback inhibition change the number of spikes and the time needed to recognise a handwritten digit?</p>
 </header>
 <nav class="article-toc" aria-labelledby="contents">
 <div><h2 id="contents">Contents</h2><ol>
-<li><a href="#volleys"><span>I</span>How feedback groups spikes</a></li>
-<li><a href="#cycles"><span>II</span>Who fires on each cycle?</a></li>
-<li><a href="#decision"><span>III</span>Fewer spikes, later decisions</a></li>
-<li><a href="#timing"><span>IV</span>Training and inhibitory timing</a></li>
-<li><a href="#duration"><span>V</span>How long should a digit remain visible?</a></li>
-<li><a href="#methods"><span>VI</span>Measurements and evidence</a></li>
+<li><a href="#introduction"><span>I</span>Introduction</a></li>
+<li><a href="#results"><span>II</span>Results</a></li>
 </ol></div>
 </nav>
-<section class="article-abstract" aria-labelledby="abstract">
-<h2 id="abstract">Abstract</h2>
-<p>How many spikes does a network need to recognise a handwritten digit? At 80% accuracy, a classifier with feedback inhibition had produced an average of 1,217 excitatory spikes, compared with 2,277 with the loop switched off. Reaching that accuracy took 61.5 ms with feedback and 30 ms without it. The saving in spikes therefore came at a cost in time. A third classifier with artificial inhibition took almost as long as the feedback network and used nearly as many spikes as the network without feedback.</p>
-</section>
 <div class="article-body">
-<section aria-labelledby="volleys">
-<h2 id="volleys">I. How feedback groups spikes</h2>
-<p>The same handwritten zero drives all three circuits in Figure 1. In the feedback circuit, excitatory neurons recruit inhibitory neurons, which briefly suppress further excitation. As inhibition fades, another volley can begin. This mechanism is called pyramidal–interneuron network gamma (PING).</p>
+<section aria-labelledby="introduction">
+<h2 id="introduction">I. Introduction</h2>
+<p>Oscillatory activity is ubiquitous in the brain, with prominent rhythms detectable macroscopically in EEG and at the circuit and single-unit level. The functional role of oscillations is debated. On one hand, peaks in spectral power are strong indicators of behaviourally relevant brain states and circuit regimes, ranging from motor engagement [REF Alpha rhythms], spatial reasoning [REF Hippocampus], olfactory processing [REF Rinberg] to sleep and visual attention [REF].</p>
+<p>On the other hand, asynchronous, irregular activity is observed at the single unit level in a variety of cortical regions during behaviour [REF]. This has  motivated influential theories that downplay the role of temporal structure in firing activity, positing that spatiotemporal average firing rates are the relevant quantity for neural processing [REF London et al and others].</p>
+<p>In parallel to biological questions, ongoing efforts to construct reliable, power efficient spiking neural networks take inspiration from the fact the brain uses relatively low firing rates to support complex behaviour. Success in this endeavor has been mixed, with spiking neural networks (SNNs) being less reliable and harder to train than their rate-based counterparts, with efficiency gains in special cases.</p>
+<p>Whether in the brain or in artificial circuits, a key obstacle in spike-based processing is asynchrony [REF Burger et al]. Parallelism and spatial integration of multiple inputs can only be exploited on a per-spike basis if spikes land within a window that allows postsynaptic units to integrate them. Uncertainty in the arrival times of spikes, whether through intrinsic noise or through deterministic sensitive dependence (chaos) can easily disrupt a computation in an extended network [REF London et al, others]. This issue compounds for recurrent pathways or feedforward pathways of increasing depth.</p>
+<p>Proposed solutions to asynchrony trade biological plausibility, efficiency, robustness and complexity. The simplest solution is to rely solely on average rates and ignore individual spikes. Unfortunately, encoding rates reliably requires very high rates that undermine efficiency and are implausible biologically. Alternatively, employing redundancy in large networks transforms temporal averaging into spatial averaging, making questionable use of expensive computational resources both biologically and in hardware. Other fixes include introducing intrinsic memory due to slow timescale membrane currents and synaptic dynamics [REF] or encoding continuous attractors in subthreshold dynamics.</p>
+<p>An alternative solution is to reduce asynchrony by exploiting natural rhythmic activity that is observed throughout the brain.</p>
+<p>To be continued...</p>
+</section>
+<section aria-labelledby="results">
+<h2 id="results">II. Results</h2>
+<h3 id="reciprocal-inhibition">Feedback inhibition generates sparse, rhythmic activity</h3>
+<p>We first asked whether reciprocal excitatory–inhibitory coupling could produce rhythmic population activity while maintaining low firing rates in individual excitatory neurons. We compared three conductance-based spiking networks trained to classify handwritten digits from MNIST (<a href="#figure-1">Figure 1A–C</a>). The first received <strong>no inhibition</strong>. The second incorporated <strong>feedback inhibition</strong> through reciprocal coupling between excitatory (E) and inhibitory (I) populations. The feedback circuit implements the canonical pyramidal–interneuron network gamma (PING) architecture, in which excitatory neurons recruit inhibitory interneurons that transiently suppress further excitation. As inhibition decays, another excitatory volley can emerge [REF]. To distinguish the effects of inhibitory strength from those of temporal organisation, we introduced a third condition with <strong>independent Poisson inhibition</strong>. We calibrated the inhibitory inputs to reproduce the mean and variance of inhibitory conductance in a reference feedback circuit while eliminating the shared rhythmic structure of the inhibitory volleys. All three networks received the same 200 ms Poisson input encoding a handwritten zero at a maximum pixel rate of 25 Hz.</p>
 </section>
 <figure class="figure-wide" id="figure-1">
 <div class="figure-visual">
-<a href="assets/figures/figure_grid_1.svg"><img loading="lazy" decoding="async" width="2834" height="1594" src="assets/figures/figure_grid_1.svg" alt="Figure 1. The same zero drives three networks. Only the reciprocal circuit shows regular bands of inhibitory spikes above the excitatory raster."></a>
+<a href="assets/figures/figure_grid_1.svg"><img loading="lazy" decoding="async" width="2834" height="1594" src="assets/figures/figure_grid_1.svg" alt="Excitatory spikes are dense without inhibition and form sparse vertical bands with feedback inhibition. Independent Poisson inhibition also reduces firing, but the spikes remain dispersed. Across the input sweep, excitatory rates rise most steeply without inhibition."></a>
 </div>
 <figcaption>
-<p><span class="figure-number">Figure 1.</span> <strong>Feedback groups spikes into volleys.</strong></p>
-<p><span class="panel-letter">A–C</span> Each mark records one spike. Read across the three rasters to compare the loop switched off, the loop switched on and artificial inhibition. Regular bands of inhibitory spikes appear with reciprocal feedback.</p>
-<p><span class="panel-letter">D</span> The rate curves show how the populations respond as the input rate increases. These averages hide the timing of individual volleys.</p>
+<p><span class="figure-number">Figure 1.</span> <strong>Feedback inhibition groups excitatory spikes into volleys.</strong></p>
+<p><span class="panel-letter">A–C</span> Circuit diagrams and spike rasters for the same 200 ms Poisson input (X) encoding an MNIST zero at a maximum pixel rate of 25 Hz. Each black mark denotes a spike from one excitatory neuron (E). Insets show the power spectrum of the excitatory population activity, normalised to unit area over 5–150 Hz.</p>
+<p><span class="panel-letter">A</span> No inhibition. Inhibitory neurons (I) remain silent. <span class="panel-letter">B</span> Feedback inhibition. Excitatory neurons recruit inhibitory neurons (red spikes), which feed back onto the excitatory population. <span class="panel-letter">C</span> Independent Poisson inhibition. Each excitatory neuron receives inhibitory events (blue) through a separate channel. Event rates and amplitudes were fitted to reproduce the mean and variance of inhibitory conductance in a reference network with feedback inhibition.</p>
+<p><span class="panel-letter">D</span> Mean rates over 200 ms as the maximum pixel rate varies from 2 to 100 Hz. Black curves show spikes per excitatory neuron per second. Red curves show spikes per inhibitory neuron per second with feedback inhibition (Feedback) and events per channel per second with independent Poisson inhibition (Poisson). Each point represents one presentation of the same image to one trained network per condition (seed 42).</p>
 </figcaption>
 </figure>
-<section aria-labelledby="cycles">
-<h2 id="cycles">II. Who fires on each cycle?</h2>
-<p>A regular population rhythm can coexist with sparse firing by individual neurons. At an inhibitory decay time of 6 ms, an excitatory neuron fired no spikes on about 73.5% of cycles and one spike on about 26.0%. The averages give each network equal weight.</p>
+<section aria-labelledby="reciprocal-inhibition">
+<p>Without inhibition, excitatory spikes were dispersed and inhibitory neurons remained silent (<a href="#figure-1">Figure 1A</a>). With feedback inhibition, excitatory firing was sparser and the two populations produced recurring volleys characteristic of PING dynamics [REF] (<a href="#figure-1">Figure 1B</a>). The excitatory population spectrum peaked at 85 Hz, within the gamma frequency band (30–100 Hz) [REF]. Independent Poisson inhibition also reduced excitatory firing, but the spikes remained dispersed (<a href="#figure-1">Figure 1C</a>).</p>
+<p>During the 200 ms presentation shown in <a href="#figure-1">Figure 1A–C</a>, the mean firing rate per excitatory neuron was 258.3 Hz without inhibition, 25.1 Hz with feedback inhibition and 40.2 Hz with independent Poisson inhibition. As we increased the maximum pixel rate from 2 to 100 Hz, excitatory firing rose steeply in the network without inhibition. Both forms of inhibition kept excitatory firing below this baseline throughout the sweep (<a href="#figure-1">Figure 1D</a>).</p>
+<p>Both forms of inhibition substantially reduced excitatory firing. However, only feedback inhibition organised excitatory spikes into rhythmic volleys. This comparison suggests that the temporal organisation of inhibition contributes to population dynamics beyond the suppression of excitatory firing alone.</p>
+</section>
+<section aria-labelledby="coupling-and-decay">
+<h3 id="coupling-and-decay">Rhythmic activity persists across a broad range of coupling strengths and inhibitory timescales</h3>
+<p>We next asked whether rhythmic activity required precise tuning of the mean coupling strengths in the excitatory (E→I) and inhibitory (I→E) pathways. We varied these strengths independently in untrained networks (<a href="#figure-2">Figure 2A</a>). We measured rhythmicity by the contrast between the initial peak and the first trough in the autocorrelation of excitatory population activity. When either pathway was absent, excitatory neurons fired at about 169&nbsp;Hz and rhythmicity was close to zero. Strengthening both pathways reduced excitatory firing while inhibitory neurons continued to fire. At the strongest coupling tested, excitatory neurons fired at 3.8&nbsp;Hz on average and rhythmicity approached its maximum. High rhythmicity extended across a broad range of E→I and I→E coupling strengths.</p>
 </section>
 <figure class="figure-wide" id="figure-2">
 <div class="figure-visual">
-<a href="assets/figures/figure_grid_2.svg"><img loading="lazy" decoding="async" width="907" height="510" src="assets/figures/figure_grid_2.svg" alt="Figure 2. Coupling maps, excitatory participation per cycle and the stability of a population model as drive increases."></a>
+<a href="assets/figures/figure_grid_2.svg"><img loading="lazy" decoding="async" width="907" height="510" src="assets/figures/figure_grid_2.svg" alt="Stronger reciprocal coupling reduces excitatory firing and increases rhythmicity. About a quarter of excitatory neurons fire per cycle. As inhibition decays more slowly, oscillation frequency falls in both the mean-field model and the spiking classifiers."></a>
 </div>
 <figcaption>
-<p><span class="figure-number">Figure 2.</span> <strong>Slower inhibition changes the rhythm.</strong></p>
-<p><span class="panel-letter">A</span> The coupling maps show how the rhythm depends on the strengths of the connections between excitatory and inhibitory neurons.</p>
-<p><span class="panel-letter">B</span> As the decay time increases from 6 to 27 ms, the fraction of silent neuron–cycle pairs rises to 81.7%.</p>
-<p><span class="panel-letter">C</span> The population model tracks the stability of steady firing as drive changes. It describes the onset of oscillations, while the spike recordings show how individual neurons participate.</p>
+<p><span class="figure-number">Figure 2.</span> <strong>Strong population rhythms coexist with sparse excitatory firing.</strong></p>
+<p><span class="panel-letter">A</span>&nbsp;Mean firing rates per excitatory (E) and inhibitory (I) neuron and rhythmicity of the E population. <var>W</var><sub>EI</sub> and <var>W</var><sub>IE</sub> set the mean coupling strengths from E to I and I to E, respectively. We used one untrained network per grid point, with the same random seed (42) throughout the 11 × 11 grid. Independent 100&nbsp;Hz Poisson inputs drove the network. We measured the final 900&nbsp;ms of each 1&nbsp;s trial. The E and I colour scales saturate at 30 and 300&nbsp;Hz, respectively.</p>
+<p><span class="panel-letter">B</span>&nbsp;Mean percentage of E neurons firing at least once per cycle (stars, left axis) and rhythmicity (triangles, right axis). We varied inhibitory decay in one trained classifier, using the same ten encodings of each of 500 test images at every setting. The inset shows the fraction of neuron–cycle pairs with zero, one, two or at least three spikes in a separate experiment. Each point gives equal weight to three classifiers trained at that decay time.</p>
+<p><span class="panel-letter">C</span>&nbsp;Real and imaginary parts of the eigenvalues (<var>λ</var>) of the mean-field model at steady state. Colour denotes the external current (<var>I</var><sub>ext</sub>). Circles mark the pair that crosses the imaginary axis. The upper inset shows the peak-to-peak amplitude of the E firing rate as current increases and decreases. The lower inset compares the mean-field onset frequency (MF) with the median spectral peak of the three spiking classifiers (SNN) at each decay time.</p>
 </figcaption>
 </figure>
-<section aria-labelledby="decision">
-<h2 id="decision">III. Fewer spikes, later decisions</h2>
-<p>To compare classifiers at the same accuracy, we follow each accuracy curve until it reaches and stays at or above 80% and count the excitatory spikes accumulated by then. Feedback reduced that count by about 47%. The extra 31.5 ms matters if the next image arrives before the classifier has gathered enough evidence.</p>
-</section>
-<figure class="figure-wide" id="figure-3">
-<div class="figure-visual">
-<a href="assets/figures/figure_grid_3.svg"><img loading="lazy" decoding="async" width="907" height="605" src="assets/figures/figure_grid_3.svg" alt="Figure 3. Learning curves, firing-rate limits, inhibitory pool sizes and test accuracy versus time and cumulative excitatory spikes."></a>
-</div>
-<figcaption>
-<p><span class="figure-number">Figure 3.</span> <strong>Fewer spikes can mean a later decision.</strong></p>
-<p><span class="panel-letter">A–C</span> Training curves, firing-rate limits and changes in the number of inhibitory neurons show how performance depends on the network configuration.</p>
-<p><span class="panel-letter">D</span> Each point shows the spike count and time needed to reach 80% accuracy for a different inhibitory decay time.</p>
-<p><span class="panel-letter">E–F</span> The loop-off network reached 80% accuracy in 30 ms with about 2,277 excitatory spikes per image. Artificial inhibition took 59 ms and about 2,276 excitatory spikes. The feedback network took 61.5 ms and about 1,217 spikes. Waiting longer alone cannot explain the lower count.</p>
-</figcaption>
-</figure>
-<section aria-labelledby="timing">
-<h2 id="timing">IV. Training and inhibitory timing</h2>
-<p>Does a trained classifier benefit if we simply switch on feedback? When the loop was added after training, increasing its strength from zero to 0.2 reduced mean test accuracy from 90.4% to 76.8%. A network trained with the loop in place has a chance to adapt to the inhibition it receives.</p>
-</section>
-<figure class="figure-wide" id="figure-4">
-<div class="figure-visual">
-<a href="assets/figures/figure_grid_4.svg"><img loading="lazy" decoding="async" width="907" height="510" src="assets/figures/figure_grid_4.svg" alt="Figure 4. Adding a loop after training, training with recurrence, deleting or inserting spikes and shifting inhibitory events."></a>
-</div>
-<figcaption>
-<p><span class="figure-number">Figure 4.</span> <strong>Training and spike timing both matter.</strong></p>
-<p><span class="panel-letter">A–B</span> The first comparison varies loop strength after training. The second varies the conditions during training.</p>
-<p><span class="panel-letter">C–D</span> Deleting or inserting spikes changes the input to the circuit. Shifting inhibitory events tests sensitivity to timing. With independent timing shifts, increasing the standard deviation from 0 to 1 ms lowered mean accuracy from 89.8% to 73.5%. The excitatory firing rate also fell, so this comparison cannot isolate timing from rate.</p>
-</figcaption>
-</figure>
-<section aria-labelledby="duration">
-<h2 id="duration">V. How long should a digit remain visible?</h2>
-<p>The five digits in Figure 5 illustrate how the winning class builds a lead over its nearest competitor. To measure performance across images, we compare eleven input rates at four presentation durations. At 25 Hz, extending the presentation from 25 to 200 ms raised mean test accuracy from 75.2% to 90.3%.</p>
-</section>
-<figure class="figure-wide" id="figure-5">
-<div class="figure-visual">
-<a href="assets/figures/figure_grid_5.svg"><img loading="lazy" decoding="async" width="2834" height="1417" src="assets/figures/figure_grid_5.svg" alt="Figure 5. Five correctly classified digits and a grid of mean test accuracy across eleven input rates and four durations."></a>
-</div>
-<figcaption>
-<p><span class="figure-number">Figure 5.</span> <strong>Longer presentations improve accuracy.</strong></p>
-<p><span class="panel-letter">A</span> The sequence 1, 7, 9, 5, 2 was classified correctly. The traces compare the true class with the runner-up for each digit.</p>
-<p><span class="panel-letter">B</span> Each cell gives mean accuracy for one rate and duration. Read along a row to compare durations at a fixed input rate. The five examples above illustrate individual decisions and do not estimate test accuracy.</p>
-</figcaption>
-</figure>
-<section aria-labelledby="methods">
-<h2 id="methods">VI. Measurements and evidence</h2>
-<p>The decision comparison uses 200 ms recordings with a 0.1 ms time step. Latency measures when accuracy across examples reaches the threshold and stays there or higher for the rest of the recording. It does not measure the response time of an individual digit. The spike count excludes inhibitory spikes and cannot establish total energy use.</p>
-<p>Experiment 180 uses trained classifiers from exp022. Its coupling maps and population stability calculations use recordings originally collected in exp054 and exp117. The <a href="assets/evidence.json">evidence manifest</a> records the source runs and fingerprints of the compute and analysis data used for all five figures.</p>
+<section aria-labelledby="coupling-and-decay">
+<p>To examine how individual neurons participated in these rhythms, we placed cycle boundaries halfway between successive inhibitory volleys and measured the fraction of excitatory neurons that fired in each complete cycle. We varied inhibitory decay from 3 to 30&nbsp;ms in a single classifier trained at 6&nbsp;ms (<a href="#figure-2">Figure 2B</a>). Participation peaked at about a quarter of excitatory neurons at the training value and fell to about a fifth at the longest decay time. Rhythmicity remained high throughout the sweep.</p>
+<p>We also counted spikes per cycle in 18 classifiers trained separately at six inhibitory decay times (<a href="#figure-2">Figure 2B</a>, inset). Giving each network equal weight, we found that excitatory neurons skipped about three quarters of cycles. When they participated, they usually fired once.</p>
+<p>We used a separate four-variable mean-field model to examine how oscillations emerged as external drive increased (<a href="#figure-2">Figure 2C</a>). At 0.594 nA, a complex conjugate pair of eigenvalues crossed the imaginary axis and steady firing lost stability. The oscillation frequency at onset was 27.6 Hz. Above onset, the amplitude of the excitatory rate oscillations grew continuously and followed nearly identical paths as we increased and decreased the drive. This numerical evidence is consistent with a supercritical Hopf bifurcation.</p>
+<p>Slower inhibition lengthened the population cycle in both models (<a href="#figure-2">Figure 2C</a>, lower inset). As the inhibitory decay time increased from 4.5 to 27&nbsp;ms, the median spectral peak of the spiking classifiers fell from 67 to 12&nbsp;Hz, well below the gamma band [REF]. The comparison is qualitative because we measured frequency at the onset of oscillations in the mean-field model and during image presentation in the classifiers.</p>
+<p>Together, these results are consistent with the PING mechanism [REF]. The broad region of high rhythmicity suggests that, once both pathways were sufficiently strong, sustaining the rhythm required little fine-tuning of their mean coupling strengths. Individual excitatory neurons can participate sparsely in this rhythm, allowing the population to oscillate at gamma frequencies while maintaining substantially lower firing rates at the single-neuron level. As inhibition decays more slowly, the interval between successive volleys increases and the population rhythm eventually falls below the gamma band.</p>
 </section>
 </div>
 </main><small class="demolab-version" data-demolab-version="8.1.0" aria-label="Demolab version 8.1.0">Demolab v8.1.0</small></body></html>

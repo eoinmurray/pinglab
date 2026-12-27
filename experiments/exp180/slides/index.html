@@ -10,9 +10,9 @@
 <main class="deck" id="content"><section class="slide slide--title" aria-labelledby="title"><div class="title-layout"><header class="title-intro"><h1 id="title">Manuscript: Spiking Classifiers with Inhibition</h1><p class="lead">How does feedback inhibition change the number of spikes and the time needed to recognise a handwritten digit?</p><p class="meta">Eoin Murray · 15 December 2026 · exp180</p></header></div></section>
 <section class="slide slide--contents" aria-labelledby="deck-contents"><nav class="title-contents" aria-labelledby="deck-contents"><h2 id="deck-contents">Table of Contents</h2><ol class="title-toc" data-title-toc></ol></nav></section>
 <section class="slide slide--figure-only" aria-labelledby="result-1">
-<h2 id="result-1">Feedback groups spikes into volleys</h2>
+<h2 id="result-1">Feedback inhibition groups spikes into volleys</h2>
 <figure class="central-figure" id="figure-1" aria-labelledby="result-1">
-<img src="assets/figures/figure_grid_1.svg" alt="Figure 1. The same zero drives three networks. Only the reciprocal circuit shows regular bands of inhibitory spikes above the excitatory raster." loading="lazy" decoding="async" width="2834" height="1594">
+<img src="assets/figures/figure_grid_1.svg" alt="Figure 1. The same zero drives three networks with no inhibition, feedback inhibition or independent Poisson inhibition. Only the network with feedback inhibition shows recurring excitatory and inhibitory volleys." loading="lazy" decoding="async" width="2834" height="1594">
 <figcaption class="visually-hidden">The rate curves average over the spike timing visible in the three rasters.</figcaption>
 </figure></section>
 <section class="slide slide--figure-only" aria-labelledby="result-2">
@@ -25,12 +25,12 @@
 <h2 id="result-3">Fewer spikes can mean a later decision</h2>
 <figure class="central-figure" id="figure-3" aria-labelledby="result-3">
 <img src="assets/figures/figure_grid_3.svg" alt="Figure 3. Learning curves, firing-rate limits, inhibitory pool sizes and test accuracy versus time and cumulative excitatory spikes." loading="lazy" decoding="async" width="907" height="605">
-<figcaption class="visually-hidden">At 80% accuracy, feedback reduced the excitatory spike count from 2,277 to 1,217 and increased the decision time from 30 to 61.5 ms.</figcaption>
+<figcaption class="visually-hidden">At 80% accuracy, the network with no inhibition used 2,277 excitatory spikes in 30 ms, the network with feedback inhibition used 1,217 in 61.5 ms and the network with independent Poisson inhibition used 2,276 in 59 ms.</figcaption>
 </figure></section>
 <section class="slide slide--figure-only" aria-labelledby="result-4">
 <h2 id="result-4">Training and spike timing both matter</h2>
 <figure class="central-figure" id="figure-4" aria-labelledby="result-4">
-<img src="assets/figures/figure_grid_4.svg" alt="Figure 4. Adding a loop after training, training with recurrence, deleting or inserting spikes and shifting inhibitory events." loading="lazy" decoding="async" width="907" height="510">
+<img src="assets/figures/figure_grid_4.svg" alt="Figure 4. Adding feedback inhibition after training, training with recurrence, deleting or inserting spikes and shifting inhibitory events." loading="lazy" decoding="async" width="907" height="510">
 <figcaption class="visually-hidden">Panels A and B compare changes during and after training. Panels C and D test changes to spikes and their timing.</figcaption>
 </figure></section>
 <section class="slide slide--figure-only" aria-labelledby="result-5">

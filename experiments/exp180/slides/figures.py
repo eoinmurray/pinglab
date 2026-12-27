@@ -215,7 +215,7 @@ def load_coordinates(directory, *, json_name="coordinates.json"):
 
 
 MODELS = ("coba", "ping")
-MODEL_LABELS = {"coba": "Loop off", "ping": "Loop on"}
+MODEL_LABELS = {"coba": "No inhibition", "ping": "Feedback", "artificial": "Poisson"}
 MODEL_COLORS = {
     "coba": INK_BLACK,
     "ping": DEEP_RED,
@@ -329,7 +329,7 @@ def _artificial_raster(axis, data):
     axis.set_yticks([n_e / 2, n_e + gap + n_e / 2], ["E", "I"])
     selected = data["raster_selection"]
     axis.set_title(
-        f"Artificial I ({selected['label']}→{selected['predicted']})",
+        f"{MODEL_LABELS['artificial']} ({selected['label']}→{selected['predicted']})",
         loc="left",
         fontsize=SIZE_LABEL,
         fontweight="semibold",
@@ -364,7 +364,7 @@ def _learning_comparison(axis, curves, artificial, *, connect_endpoints=False):
         ms=3,
         lw=1.3,
         color=MODEL_COLORS["artificial"],
-        label="Artificial I",
+        label=MODEL_LABELS["artificial"],
     )
     if connect_endpoints:
         off = curves["coba"]
@@ -400,11 +400,8 @@ def _ceiling_response_dual_axis(axis, cases):
     ordered.append(next(row for row in cases if row["target_hz"] is None))
     x = np.arange(len(ordered))
     maximum, handles = 0, []
-    for kind, label, marker in (
-        ("coba", "Loop off", "s"),
-        ("ping", "Loop on", "D"),
-        ("artificial", "Artificial I", "^"),
-    ):
+    for kind, label in MODEL_LABELS.items():
+        marker = MODEL_MARKERS[kind]
         colour = MODEL_COLORS[kind]
         points = [
             row["test"] if kind == "artificial" else row["controls"][kind]
@@ -474,7 +471,7 @@ def _ceiling_response_dual_axis(axis, cases):
 
 
 def _opening_circuit_diagram(axis, kind):
-    """Compact aligned circuit key; loop off contains only the sensory path."""
+    """Without inhibition, only the sensory path is active."""
     from matplotlib.patches import FancyBboxPatch
 
     axis.set(xlim=(0, 1), ylim=(0, 1))
@@ -486,7 +483,7 @@ def _opening_circuit_diagram(axis, kind):
         (
             0.81,
             0.32 if kind == "artificial" else 0.16,
-            "Artificial I" if kind == "artificial" else "I",
+            MODEL_LABELS[kind] if kind == "artificial" else "I",
             source_colour if kind != "coba" else GREY_MID,
         ),
     )
@@ -572,9 +569,7 @@ def plot_opening(data, timestep, *, axes, diagram_axes):
     for raster, kind in zip(rasters, (*MODELS, "artificial"), strict=True):
         values = dynamics["spectra"][kind]
         band = (values["frequency_hz"] >= 5) & (values["frequency_hz"] <= 150)
-        label = {"coba": "Loop off", "ping": "Loop on", "artificial": "Artificial I"}[
-            kind
-        ]
+        label = MODEL_LABELS[kind]
         spectrum = (
             values["frequency_hz"][band],
             values["band_normalized_density"][band],
@@ -705,7 +700,7 @@ def plot_loop_transfer(points, rhythmicity, axis):
             strengths, values - sd, values + sd, color=colour, alpha=0.15, linewidth=0
         )
     rate.set(
-        xlabel="Loop strength",
+        xlabel="Feedback strength",
         ylabel="Rate (Hz)",
         xlim=(-0.05, 1.05),
         ylim=(0, None),
@@ -859,7 +854,7 @@ def plot_perturbation_overlay(data, axis):
                 markerfacecolor=MODEL_COLORS[model] if key == "drop" else "white",
                 markersize=4,
                 linewidth=1.4,
-                label=f"{MODEL_LABELS[model]} {'delete' if key == 'drop' else 'insert'}",
+                label=f"{MODEL_LABELS[model]}, {'deletion' if key == 'drop' else 'insertion'}",
             )
             axis.fill_between(
                 row["x"],
@@ -1396,9 +1391,7 @@ def plot_decision_budget(data, temporal, efficiency):
         kind = row["kind"]
         times = curves["time_ms"]
         accuracy = 100 * curves[kind + "_accuracy"]
-        label = {"coba": "Loop off", "ping": "Loop on", "artificial": "Artificial I"}[
-            kind
-        ]
+        label = MODEL_LABELS[kind]
         spikes = curves[kind + "_e_spikes"]
         if row["latency_ms"] is None:
             label += " (80% not sustained)"
@@ -2202,12 +2195,8 @@ def split_input_response(axis):
     axis.clear()
     axis.set_axis_off()
     response_axes = []
-    for index, (label, selected) in enumerate(
-        (
-            ("Loop off", traces[:1]),
-            ("Loop on", traces[1:3]),
-            ("Artificial I", traces[3:]),
-        )
+    for index, (kind, selected) in enumerate(
+        (("coba", traces[:1]), ("ping", traces[1:3]), ("artificial", traces[3:]))
     ):
         response = axis.inset_axes(
             [index * 0.365, 0, 0.27, 0.78], gid="input-response-condition"
@@ -2229,7 +2218,7 @@ def split_input_response(axis):
         response.text(
             0.5,
             1.17,
-            label,
+            MODEL_LABELS[kind],
             transform=response.transAxes,
             ha="center",
             va="bottom",

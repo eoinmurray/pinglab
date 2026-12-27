@@ -58,8 +58,15 @@ def test_article_shares_slide_figures_and_evidence():
     for source in [assets / "evidence.json", *(assets / "figures").iterdir()]:
         relative = source.relative_to(assets)
         assert (article / "assets" / relative).read_bytes() == source.read_bytes()
-        if source.suffix == ".svg":
-            assert f'src="assets/{relative}"' in html
+    # The manuscript introduces the shared grids in order as results are migrated.
+    figures = re.findall(r'<figure\b.*?</figure>', html, re.S)
+    assert figures
+    for number, figure in enumerate(figures, 1):
+        name = f"figures/figure_grid_{number}.svg"
+        assert (assets / name).is_file()
+        assert f'id="figure-{number}"' in figure
+        assert f'src="assets/{name}"' in figure
+        assert f'href="assets/{name}"' in figure
 
 
 def test_only_pinned_source_experiments():
@@ -218,9 +225,9 @@ def test_grids_keep_panel_ids_and_matches_raster_spectra(
             assert conditions[0].get_ylabel() == "Rate (Hz)"
             assert [len(ax.lines) for ax in conditions] == [1, 2, 2]
             assert [ax.texts[0].get_text() for ax in conditions] == [
-                "Loop off",
-                "Loop on",
-                "Artificial I",
+                "No inhibition",
+                "Feedback",
+                "Poisson",
             ]
             assert all(
                 conditions[0].get_shared_y_axes().joined(conditions[0], ax)
@@ -509,6 +516,12 @@ def _check_training_and_perturbation(collected, data, pt, present):
     )
     merged = collected["F20"]
     assert len(merged.lines) == 4
+    assert [t.get_text() for t in merged.get_legend().get_texts()] == [
+        "No inhibition, deletion",
+        "Feedback, deletion",
+        "No inhibition, insertion",
+        "Feedback, insertion",
+    ]
     off, on = merged.lines[:2]
     assert (off.get_markevery(), on.get_markevery()) == ((0, 2), (1, 2))
     assert off.get_linewidth() > on.get_linewidth()
@@ -580,9 +593,9 @@ def _check_loop_and_decision(fig, collected, data, present):
         )
     assert main.get_legend() is None
     assert [t.get_text() for t in main.figure.legends[0].get_texts()] == [
-        "Loop off",
-        "Loop on",
-        "Artificial I",
+        "No inhibition",
+        "Feedback",
+        "Poisson",
     ]
     rows = data["decision_budget"]["numbers"]["conditions"]
     assert [t.get_text() for t in main.texts] == [
