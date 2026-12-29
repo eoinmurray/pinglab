@@ -47,9 +47,9 @@ def cases(definition, *, quick=False):
     rows = {r["name"]: r for r in definition["cells"] + definition["students"]}
     if quick:
         # Measure the longest unroll first, before other CUDA graphs can accumulate.
-        selected = []
+        # Use the production pool: the second full validation batch exhausted memory.
+        selected = [rows[grid["tr04", "dt-0.05ms", "ping", 42][0]]]
         for tr, condition, model, pool in (
-            ("tr04", "dt-0.05ms", "ping", 1880),
             ("tr01", "full-mnist", "coba", 3680),
             ("tr02", "1hz", "ping", 4440),
         ):
@@ -131,12 +131,15 @@ def batches(samples):
 class Audit:
     def __init__(self, row):
         self.student = "settings" not in row
+        self.fine = not self.student and row["settings"]["dt"] == 0.05
         self.recurrent = row["training_run_id"] == "TR-05"
         self.split = (
             recipe.student_split(row["training_run_id"])
             if self.student
             else recipe._split_sizes(row["settings"]["max_samples"])
         )
+        if self.fine:
+            require("0.05 ms production split", self.split, (6300, 700))
         self.data = {"calibration_seconds": 0.0}
         self.calibration_peak = 0
 
@@ -181,6 +184,7 @@ class Audit:
         require("compilation", resolved["compile_mode"], "default")
         wrapper = resolved["compiler_wrapper"]
         self.data.update(
+            dataset_prefetch=resolved["dataset_prefetch"],
             compiler_wrapper=wrapper,
             execution_paths=resolved["execution_paths"],
             compiler_recompile_limit=cfg["compiler_recompile_limit"],
@@ -398,6 +402,8 @@ def measure(root, row, definition):
 def validate_measurements(row, metrics):
     audit = Audit(row)
     training, validation = audit.split
+    if audit.fine:
+        require("0.05 ms dataset prefetch", metrics["dataset_prefetch"], 0)
     require("training updates", metrics["updates_per_epoch"], len(batches(training)))
     require(
         "last training batch", metrics["last_training_batch"], batches(training)[-1]

@@ -100,9 +100,12 @@ The compiler limit is recorded with each run and restored on exit.
    the zero-based epoch index. Keep batches of 256 and the final short batch.
    Native `batch_v1` encoding refreshes training spikes each presentation.
    TR-06 draws uniformly from its eleven rates and uses spike counts.
-   The three TR-04 models at 0.05 ms unroll 4,000 steps. They now use
-   unsplit batches because SNNLab 0.36 disables training graph replay during
-   gradient accumulation. The 6,300 training images still give 25 updates per
+   The three TR-04 models at 0.05 ms unroll 4,000 steps. They encode each
+   batch on demand (`dataset_prefetch=0`) for both training and validation.
+   Prefetching a second 256-image batch exhausted A100 memory in validation.
+   Each full FP32 spike tensor alone occupies 2.99 GiB. Keep unsplit batches
+   because SNNLab 0.36 disables training graph replay during gradient
+   accumulation. The 6,300 training images still give 25 updates per
    epoch, including a final batch of 156. The worker checks the counts and
    records them in the working bank's `metrics.json` under `protocol.batch_counts`.
 2. **Random streams.** Models paired within a seed share ordering and sensory
@@ -278,8 +281,10 @@ separate. Three seed-42 cases run two epochs each in one process, using
 production network sizes, 200 ms presentations and batches of 256.
 
 1. TR-04 PING at 0.05 ms runs first to measure 4,000 steps before other
-   cases allocate GPU memory. Its 1,880 images give six full training batches,
-   a final batch of 156 and one validation batch of 188 per draw.
+   cases allocate GPU memory. Use the complete production split. Each epoch
+   has 24 batches of 256 training images and a final batch of 156. Each of
+   three validation draws must contain 256, 256 and 188 images in that order.
+   The check rejects a shortened pool or enabled prefetch.
 2. TR-01 COBA uses 3,680 images. Each validation draw uses batches of 256 and 112.
 3. TR-02 PING at 1 Hz uses 4,440 images. Each validation draw uses batches of 256 and 188.
 

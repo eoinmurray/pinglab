@@ -243,7 +243,7 @@ def execution_device():
     return device
 
 
-def base_performance(device):
+def base_performance(device, *, dt_ms):
     """Compile on CUDA and let SNNLab capture eligible repeated shapes."""
     cuda = torch.device(device).type == "cuda"
     return sim.Performance(
@@ -251,6 +251,8 @@ def base_performance(device):
         cuda_graphs="auto" if cuda else "off",
         precision=concurrent_compute.PRECISION,
         fused_optimizer="off",
+        # At 4,000 steps each prefetched FP32 input costs another 2.99 GiB.
+        dataset_prefetch=0 if dt_ms == 0.05 else 1,
     )
 
 
@@ -390,7 +392,7 @@ def train_native(bundle, initial, bindings, cfg, directory, *, audit=None):
         seed=cfg["seed"],
         device=cfg["device"],
         diagnostics=False,
-        performance=base_performance(cfg["device"]),
+        performance=base_performance(cfg["device"], dt_ms=cfg["dt"]),
         epochs=cfg["epochs"],
         batch_size=cfg["batch_size"],
         # SNNLab 0.36 disables training graph replay for gradient accumulation.

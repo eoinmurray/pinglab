@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -332,17 +333,22 @@ def test_frozen_manifest_keeps_every_production_setting(tmp_path):
 def test_cuda_policy_for_base_models_and_students():
     cfg = recipe.artificial_configuration(device="cuda")
     for policy in (
-        exp022.base_performance("cuda:0"),
+        exp022.base_performance("cuda:0", dt_ms=0.1),
+        exp022.base_performance("cuda:0", dt_ms=0.05),
         exp022.student_performance(cfg),
     ):
         assert policy.compile_mode == "default"
         assert policy.cuda_graphs == "auto"
         assert policy.precision == "highest"
-    assert exp022.base_performance("cuda").fused_optimizer == "off"
+    assert exp022.base_performance("cuda", dt_ms=0.1).fused_optimizer == "off"
     assert cfg["microbatch_size"] is None
     for cell in BASE_CELLS:
         settings = recipe.training_settings(cell, *recipe.cell_samples_epochs(cell))
         assert settings["batch_size"] == 256
+        policy = exp022.base_performance("cuda", dt_ms=settings["dt"])
+        assert policy.dataset_prefetch == (
+            0 if recipe.cell_resource_tier(cell) == "fine_dt" else 1
+        )
 
 
 def test_fine_timestep_keeps_the_partial_batch_and_one_update_per_batch():
@@ -2307,6 +2313,53 @@ def test_preflight_observes_native_short_batches(tmp_path, toy_mnist, monkeypatc
     exp022.train_cell(row, tmp_path / "toy", audit=audit)
 
 
+def test_fine_prefetch_preserves_native_training(tmp_path, toy_mnist, monkeypatch):
+    """Keep actual production batch shapes on a small CPU network."""
+    pixels, labels = toy_mnist
+    monkeypatch.setattr(recipe, "MNIST_TRAIN_SAMPLES", 7000)
+    monkeypatch.setattr(
+        exp022,
+        "load_dataset",
+        lambda name: (np.resize(pixels, (7000, 16)), np.resize(labels, 7000)),
+    )
+    cell = next(c for c in BASE_CELLS if c["name"] == "ping__dt0p05__seed42")
+    settings = recipe.training_settings(cell, 7000, 2)
+    settings.update(batch_size=256, t_ms=2.0)
+    row = dict(cell, settings=settings)
+    audit = preflight.Audit(row)
+
+    def inspect(metrics, cfg):
+        assert len(metrics["updates"]) == 50
+        for epoch in metrics["epochs"][1:]:
+            draws = epoch["observations"]["validation"]["observer_draws"]
+            assert [d["observers"]["batches"]["values"]["sizes"] for d in draws] == [
+                [256, 256, 188]
+            ] * 3
+
+    monkeypatch.setattr(audit, "record", inspect)
+    current = tmp_path / "on-demand"
+    previous = tmp_path / "prefetched"
+    exp022.train_cell(row, current, audit=audit)
+    policy = exp022.base_performance
+    monkeypatch.setattr(
+        exp022,
+        "base_performance",
+        lambda *a, **kw: replace(policy(*a, **kw), dataset_prefetch=1),
+    )
+    exp022.train_cell(row, previous)
+    new = load_json(current / "metrics.json")
+    old = load_json(previous / "metrics.json")
+    assert new["performance"]["resolved"]["dataset_prefetch"] == 0
+    assert old["performance"]["resolved"]["dataset_prefetch"] == 1
+    assert new["epochs"] == old["epochs"]
+    for filename in ("weights.pth", "weights_final.pth"):
+        assert evidence.parameter_digest(
+            evidence.checkpoint_tensors(current / filename, settings)
+        ) == evidence.parameter_digest(
+            evidence.checkpoint_tensors(previous / filename, settings)
+        )
+
+
 def fake_measurements(row):
     audit = preflight.Audit(row)
     train, val = audit.split
@@ -2324,6 +2377,7 @@ def fake_measurements(row):
                 }
             ],
         },
+        "dataset_prefetch": 0 if audit.fine else 1,
         "compiler_wrapper": {"selected": "python"},
         "execution_paths": [{"selected": "compiled_blocks"}],
         "compile_mode": "default",
@@ -2537,14 +2591,24 @@ def test_quick_preflight(tmp_path, monkeypatch):
     preflight.require_report(gpu=True)
     results = load_json(path)["cases"]
     assert sorted(r["metrics"]["validation_batches"] for r in results.values()) == [
-        [188],
         [256, 112],
         [256, 188],
+        [256, 256, 188],
     ]
     fine = results["ping__dt0p05__seed42"]["metrics"]
     settings = fine["settings"]
     assert settings["dt"] == 0.05 and settings["t_ms"] == 200
     assert settings["batch_size"] == 256
-    assert fine["updates_per_epoch"] == 7 and fine["last_training_batch"] == 156
+    assert fine["updates_per_epoch"] == 25 and fine["last_training_batch"] == 156
+    row = preflight.cases(recipe.configuration(), quick=True)[0]
+    assert row == next(
+        r for r in preflight.cases(recipe.configuration()) if r["name"] == row["name"]
+    )
+    with pytest.raises(ValueError, match="production split"):
+        preflight.Audit(dict(row, settings=dict(settings, max_samples=1880)))
+    with pytest.raises(ValueError, match="dataset prefetch"):
+        preflight.validate_measurements(row, dict(fine, dataset_prefetch=1))
+    with pytest.raises(ValueError, match="validation batches"):
+        preflight.validate_measurements(row, dict(fine, validation_batches=[188]))
     assert all("estimate_seconds" not in r for r in results.values())
     assert len(preflight.cases(recipe.configuration())) == 9
