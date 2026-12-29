@@ -267,6 +267,25 @@ before copying results back.
 
 ### A100 preflight
 
+For a routine check, submit from the clean checkout with a fresh output directory.
+
+```sh
+sbatch experiments/exp022/code/custom/quick.sbatch /rds/user/em586/hpc-work/exp022-quick-01
+```
+
+The job has nine minutes from allocation, including startup. Queue time is
+separate. Two seed-42 cases share one process and use production network
+sizes and presentation duration. TR-01 COBA uses 3,680 MNIST images and
+TR-02 PING at 1 Hz uses 4,440. Both run two epochs. Each validation draw
+must show 256 images followed by 112 or 188 respectively. The check verifies
+precision, compilation, graph replay, gradients and checkpoint reload.
+
+The quick report can be selected for training using `PINGLAB_PREFLIGHT_REPORT`.
+It provides no full-job timing estimates, student calibration or fine-timestep
+coverage. The job never launches training arrays.
+
+#### Full rehearsal
+
 On one allocated Wilkes3 A100, use a clean checkout, the pinned environment
 and a populated cache. Choose a fresh directory on shared storage outside
 the checkout. The [preflight](custom/preflight.py) writes its manifest,
@@ -317,7 +336,7 @@ than one full batch misses this transition.
 | TR-01 | 54,000 | 211 | 240 | 6,000 | 112 |
 | Sweeps | 6,300 | 25 | 156 | 700 | 188 |
 
-The report passes only if all nine cases complete and meet
+The full report passes only if all nine cases complete and meet
 the following criteria. For failures, retain the expected and observed
 values and the log path.
 
@@ -391,7 +410,7 @@ Use a fresh directory on shared storage outside the checkout for each campaign.
 The local Mac and any other checkout need their own backup checks before
 replacement. The CSD3 guard can only see the data in the CSD3 checkout.
 
-On an allocated GPU, check the native training and checkpoint paths with fabricated
+For separate troubleshooting on an allocated GPU, check the native training and checkpoint paths with fabricated
 inputs before submitting the arrays. The device check prevents a false pass
 from skipped CUDA tests. These small networks do not exercise the production
 batch transitions or measure production memory and runtime. Those checks

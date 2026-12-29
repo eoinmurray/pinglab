@@ -31,7 +31,7 @@ REPORT_ENV = "PINGLAB_PREFLIGHT_REPORT"
 MODULE = "experiments.exp022.code.custom.preflight"
 
 
-def cases(definition):
+def cases(definition, *, quick=False):
     """Select the full-scale cases in dependency order, preserving production settings."""
     grid = recipe.training_grid(definition)
     selections = [
@@ -44,6 +44,16 @@ def cases(definition):
         ("tr06", "variable-rate", "ping"),
     ]
     rows = {r["name"]: r for r in definition["cells"] + definition["students"]}
+    if quick:
+        # Keep a full batch before each historical short validation batch.
+        selected = []
+        for tr, condition, model, pool in (
+            ("tr01", "full-mnist", "coba", 3680),
+            ("tr02", "1hz", "ping", 4440),
+        ):
+            row = rows[grid[tr, condition, model, 42][0]]
+            selected.append(dict(row, settings=dict(row["settings"], max_samples=pool)))
+        return selected
     return [
         rows[grid[tr, condition, model, 42][0]] for tr, condition, model in selections
     ]
@@ -120,7 +130,11 @@ class Audit:
     def __init__(self, row):
         self.student = "settings" not in row
         self.recurrent = row["training_run_id"] == "TR-05"
-        self.full = row["training_run_id"] == "TR-01"
+        self.split = (
+            recipe.student_split(row["training_run_id"])
+            if self.student
+            else recipe._split_sizes(row["settings"]["max_samples"])
+        )
         self.data = {"calibration_seconds": 0.0}
         self.calibration_peak = 0
 
@@ -147,7 +161,7 @@ class Audit:
             "precision", metrics["precision"], {"policy": "highest", "autocast": "off"}
         )
         require("epochs", cfg["epochs"], EPOCHS)
-        training, validation = (54000, 6000) if self.full else (6300, 700)
+        training, validation = self.split
         per_epoch = len(batches(training))
         counts = metrics["batch_counts"]
         for key, value in {
@@ -359,6 +373,11 @@ def worker(root, name):
     require("GPU", gpu_name(), manifest["gpu"])
     definition = recipe.configuration()
     row = next(c for c in cases(definition) if c["name"] == name)
+    measure(root, row, definition)
+
+
+def measure(root, row, definition):
+    name = row["name"]
     audit = Audit(row)
     torch.cuda.reset_peak_memory_stats()
     try:
@@ -371,7 +390,7 @@ def worker(root, name):
 
 def validate_measurements(row, metrics):
     audit = Audit(row)
-    training, validation = (54000, 6000) if audit.full else (6300, 700)
+    training, validation = audit.split
     require("training updates", metrics["updates_per_epoch"], len(batches(training)))
     require(
         "last training batch", metrics["last_training_batch"], batches(training)[-1]
@@ -416,7 +435,7 @@ def estimate(row, elapsed, times):
     return elapsed + (epochs - EPOCHS) * times[1]
 
 
-def run(output, mnist_cache):
+def run(output, mnist_cache, *, quick=False):
     from experiments.exp022.code import compute
 
     root = check_root(output)
@@ -427,18 +446,35 @@ def run(output, mnist_cache):
         compute.production_runtime(mnist_cache)
         require("MNIST cache link", Path("/tmp/mnist").resolve(), mnist_cache.resolve())
         definition = recipe.configuration()
-        selected = cases(definition)
+        selected = cases(definition, quick=quick)
         manifest = {
             "identity": identity(),
             "gpu": gpu_name(),
             "cache": str(mnist_cache.resolve()),
             "cases": selected,
-            "overrides": {"epochs": EPOCHS, "parent_epoch": EPOCHS},
+            "mode": "quick" if quick else "full",
+            "overrides": {"epochs": EPOCHS}
+            if quick
+            else {"epochs": EPOCHS, "parent_epoch": EPOCHS},
         }
         write_json_atomic(root / "manifest.json", manifest)
         report["manifest_sha256"] = file_sha256(root / "manifest.json")
         for row in selected:
             name = row["name"]
+            if quick:
+                print(f"Checking {name}", flush=True)
+                start = perf_counter()
+                measure(root, row, definition)
+                elapsed = perf_counter() - start
+                metrics = load_json(root / f"{name}.json")
+                validate_measurements(row, metrics)
+                report["cases"][name] = {
+                    "passed": True,
+                    "elapsed_seconds": elapsed,
+                    "metrics": metrics,
+                }
+                write_json_atomic(path, report)
+                continue
             log = root / f"{name}.log"
             result = {"log": log.name, "passed": False}
             report["cases"][name] = result
@@ -519,12 +555,17 @@ def require_report(*, reference=..., gpu=False):
     )
     manifest = load_json(root / "manifest.json")
     require("preflight environment", identity(), manifest["identity"])
-    require(
-        "overrides", manifest["overrides"], {"epochs": EPOCHS, "parent_epoch": EPOCHS}
-    )
+
     if gpu:
         require("GPU", gpu_name(), manifest["gpu"])
-    rows = cases(recipe.configuration())
+    quick = manifest["mode"] == "quick"
+    require("preflight mode", manifest["mode"], "quick" if quick else "full")
+    require(
+        "overrides",
+        manifest["overrides"],
+        {"epochs": EPOCHS} if quick else {"epochs": EPOCHS, "parent_epoch": EPOCHS},
+    )
+    rows = cases(recipe.configuration(), quick=quick)
     require("case definitions", manifest["cases"], rows)
     require("case names", sorted(report["cases"]), sorted(row["name"] for row in rows))
     for row in rows:
@@ -534,6 +575,13 @@ def require_report(*, reference=..., gpu=False):
         metrics = load_json(root / f"{name}.json")
         require(name + " measurements", result["metrics"], metrics)
         validate_measurements(row, metrics)
+        if quick:
+            require(
+                "quick settings",
+                metrics["settings"],
+                dict(row["settings"], epochs=EPOCHS),
+            )
+            continue
         seconds = estimate(row, result["elapsed_seconds"], metrics["epoch_seconds"])
         require(name + " estimate", result["estimate_seconds"], seconds)
         require(name + " limit", result["limit_seconds"], limit_seconds(row))

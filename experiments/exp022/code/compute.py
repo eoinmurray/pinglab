@@ -121,9 +121,9 @@ def train_sequential(run):
             train_students(run, bank, run_id)
 
 
-def preflight(*, output, mnist_cache):
+def preflight(*, output, mnist_cache, quick=False):
     """Run isolated two-epoch checks on one allocated A100."""
-    return checks.run(Path(output), Path(mnist_cache))
+    return checks.run(Path(output), Path(mnist_cache), quick=quick)
 
 
 def main(argv=None):
@@ -158,6 +158,11 @@ def main(argv=None):
         metavar="OUTPUT",
         help="Run the nine isolated A100 checks in a fresh directory",
     )
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="Check two short MNIST splits in one process with --preflight",
+    )
     parser.add_argument("--mnist-cache", type=Path, help="Preflight MNIST cache")
     modes.add_argument("--bank-create", type=Path, metavar="ROOT")
     for action in ("status", "list", "validate", "finalize"):
@@ -173,8 +178,8 @@ def main(argv=None):
         parser.print_help()
         return
     args = parser.parse_args(argv)
-    if args.mnist_cache and not args.preflight:
-        parser.error("--mnist-cache requires --preflight")
+    if (args.quick or args.mnist_cache) and not args.preflight:
+        parser.error("--quick and --mnist-cache require --preflight")
     if (args.tier or args.retry_only) and not args.bank_list:
         parser.error("--tier and --retry-only require --bank-list")
     student = args.bank_train_student is not None
@@ -194,7 +199,11 @@ def main(argv=None):
     if args.preflight:
         if not args.mnist_cache:
             parser.error("--preflight requires --mnist-cache")
-        print(preflight(output=args.preflight, mnist_cache=args.mnist_cache))
+        print(
+            preflight(
+                output=args.preflight, mnist_cache=args.mnist_cache, quick=args.quick
+            )
+        )
         return
     if args.list or args.bank:
         try:

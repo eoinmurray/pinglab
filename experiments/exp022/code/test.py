@@ -2309,7 +2309,7 @@ def test_preflight_observes_native_short_batches(tmp_path, toy_mnist, monkeypatc
 
 def fake_measurements(row):
     audit = preflight.Audit(row)
-    train, val = (54000, 6000) if audit.full else (6300, 700)
+    train, val = audit.split
     draws = list(range(3)) if audit.student else list(recipe.VALIDATION_DRAW_SEEDS)
     count = len(preflight.batches(train))
     execution = {
@@ -2516,3 +2516,28 @@ def test_preflight_parent_epoch_exception(tmp_path):
     cfg["seed"] = 43
     with pytest.raises(ValueError, match="seed"):
         evidence.checked_parameters(cfg, bank, pins, preflight=True)
+
+
+def test_quick_preflight(tmp_path, monkeypatch):
+    monkeypatch.setattr(exp022, "production_runtime", lambda cache: None)
+    monkeypatch.setattr(preflight, "identity", lambda: {"commit": "fixed"})
+    monkeypatch.setattr(preflight, "gpu_name", lambda: "A100")
+
+    def measure(root, row, definition):
+        metrics = fake_measurements(row)
+        metrics["settings"] = dict(row["settings"], epochs=2)
+        write_json_atomic(root / (row["name"] + ".json"), metrics)
+
+    monkeypatch.setattr(preflight, "measure", measure)
+    root = tmp_path / "short"
+    exp022.main(["--preflight", str(root), "--mnist-cache", "/tmp/mnist", "--quick"])
+    path = root / "report.json"
+    monkeypatch.setenv(preflight.REPORT_ENV, str(path))
+    preflight.require_report(gpu=True)
+    results = load_json(path)["cases"]
+    assert sorted(r["metrics"]["validation_batches"] for r in results.values()) == [
+        [256, 112],
+        [256, 188],
+    ]
+    assert all("estimate_seconds" not in r for r in results.values())
+    assert len(preflight.cases(recipe.configuration())) == 9
