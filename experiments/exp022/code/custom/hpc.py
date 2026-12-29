@@ -1,28 +1,36 @@
 """Prepare, preview, submit and explicitly recover an exp022 Wilkes3 bank."""
 
 import argparse
+import getpass
 import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from experiments.exp022.code import compute, recipe
-from experiments.exp022.code.custom import hpc_recovery
-from libraries.atomic import load_json, operation_lock, write_json_atomic
-from libraries.hpc.provenance import capture_code
+from experiments.exp022.code import compute, evidence, recipe
+from libraries.hpc.provenance import (
+    capture_code,
+    load_json,
+    operation_lock,
+    write_json_atomic,
+)
 from libraries.hpc.slurm_submit import submit_pipeline
 
 REPO = Path(__file__).resolve().parents[4]
 
-# Each stage gets one GPU per task. The two eight-slot arrays never overlap.
+# One GPU per model. The two parent/child pairs each share their allocation.
+GPU_LIMIT = 24
 LIMITS = {
     "tr01": (6, "24:00:00"),
     "parents": (8, "04:00:00"),
     "sweeps": (10, "06:00:00"),
     "students": (8, "02:00:00"),
+    "tr01_students": (3, "24:00:00"),
     "collect": (1, "02:00:00"),
 }
 PARENTS = {
@@ -30,23 +38,21 @@ PARENTS = {
     "parents": (),
     "sweeps": (),
     "students": ("parents",),
-    "collect": ("tr01", "parents", "sweeps", "students"),
+    "tr01_students": ("tr01",),
+    "collect": tuple(stage for stage in LIMITS if stage != "collect"),
 }
-
-
-def runtime(cache):
-    # Login-node manifest creation and the --export=NONE jobs must agree.
-    if not (Path(cache) / "MNIST").is_dir():
-        raise ValueError("exp022 requires a populated MNIST cache")
-    os.environ.update(
-        PINGLAB_DEVICE="cuda",
-        SNNLAB_DEVICE="cuda",
-        OMP_NUM_THREADS="8",
-        OPENBLAS_NUM_THREADS="8",
-        MKL_NUM_THREADS="8",
-        PINGLAB_DATASET_CACHE=str(cache),
-    )
-    compute.torch.set_num_threads(8)
+TERMINAL_STATES = {
+    "BOOT_FAIL",
+    "CANCELLED",
+    "COMPLETED",
+    "DEADLINE",
+    "FAILED",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "PREEMPTED",
+    "REVOKED",
+    "TIMEOUT",
+}
 
 
 def schedule(manifest):
@@ -56,15 +62,17 @@ def schedule(manifest):
             row["training_run_id"], "sweeps"
         )
         indices[stage].append(index)
-    indices["students"] = list(range(len(manifest["students"])))
-    if [len(v) for v in indices.values()] != [6, 36, 60, 18, 0]:
+    for index, row in enumerate(manifest["students"], start=len(manifest["cells"])):
+        stage = {"TR-01": "tr01_students", "TR-02": "students"}[row["training_run_id"]]
+        indices[stage].append(index)
+    if [len(v) for v in indices.values()] != [6, 36, 60, 18, 3, 0]:
         raise ValueError("Unexpected exp022 training registry")
     return indices
 
 
 def build_plan(path, manifest, code, cache, backup):
     plan = dict(
-        schema="exp022.hpc/v3",
+        schema="exp022.hpc/v4",
         repo=str(REPO),
         code=code,
         manifest=str(path),
@@ -84,18 +92,18 @@ def build_plan(path, manifest, code, cache, backup):
             for key, (cap, wall) in LIMITS.items()
         },
     )
-    return dict(plan, plan_sha256=compute.manifest_hash(plan))
+    return dict(plan, plan_sha256=evidence.manifest_hash(plan))
 
 
 def check_plan(plan):
-    if plan.get("schema") != "exp022.hpc/v3" or plan.get("repo") != str(REPO):
-        raise ValueError("prepare a fresh v3 plan in the frozen checkout")
+    if plan.get("schema") != "exp022.hpc/v4" or plan.get("repo") != str(REPO):
+        raise ValueError("prepare a fresh v4 plan in the frozen checkout")
     code = capture_code(REPO, REPO)
     if code["dirty"] or code != plan["code"]:
         raise ValueError("HPC execution requires the exact frozen plan source")
-    runtime(plan["mnist_cache"])
+    compute.production_runtime(plan["mnist_cache"])
     path = Path(plan["manifest"])
-    manifest = compute._checked_bank_manifest(path)
+    manifest = evidence.checked_bank_manifest(path)
     if plan != build_plan(path, manifest, code, plan["mnist_cache"], plan["backup"]):
         raise ValueError("HPC plan, identity or resource assignment changed")
     return manifest
@@ -107,7 +115,7 @@ def prepare(args):
     code = capture_code(REPO, REPO)
     if code["dirty"]:
         raise ValueError("commit execution code before preparing HPC work")
-    runtime(args.mnist_cache)
+    compute.production_runtime(args.mnist_cache)
     args.root.mkdir(parents=True)
     subprocess.run(
         [
@@ -115,14 +123,12 @@ def prepare(args):
             str(REPO / "experiments/exp022/code/compute.py"),
             "--bank-create",
             str(args.root / "bank"),
-            "--execution-origin",
-            "slurm-wilkes",
         ],
         cwd=REPO,
         check=True,
     )
     path = args.root / "bank/bank.json"
-    manifest = compute._checked_bank_manifest(path)
+    manifest = evidence.checked_bank_manifest(path)
     backup = os.environ.get("PINGLAB_RERUN_BACKUP")
     plan = build_plan(
         path,
@@ -211,15 +217,281 @@ def submit(args, plan, indices, receipt, *, existing=None, previous=None):
     )
 
 
+def requested_indices(args, plan, manifest):
+    """Restrict the frozen allocation without renumbering workers or adding jobs."""
+    if getattr(args, "collect_only", False):
+        if compute.has_selection(args):
+            raise ValueError("Cannot combine --collect-only with a training selection")
+        for row in evidence.bank_tasks(manifest):
+            if not evidence.result_status(manifest, row)["valid"]:
+                raise ValueError(
+                    f"Incomplete bank, check {row['name']} before collection"
+                )
+        return {"collect": []}
+    if not compute.has_selection(args):
+        return plan["indices"]
+    tasks = compute.selected_tasks(args)
+    rows = evidence.bank_tasks(manifest)
+    indices = {}
+    for stage, group in plan["indices"].items():
+        selected = [i for i in group if rows[i]["name"] in tasks]
+        if selected:
+            indices[stage] = selected
+    if sum(map(len, indices.values())) != len(tasks):
+        raise ValueError("Selection differs from the frozen registry")
+    students = [row for row in manifest["students"] if row["name"] in tasks]
+    evidence.require_parents(manifest, students, tasks)
+    return indices
+
+
+def submission_history(plan, submissions):
+    """Include intended allocations even when submission stopped between stages."""
+    paths = sorted(submissions.glob("[0-9]*.json"))
+    jobs, requested, batches = {}, {}, []
+    previous = None
+    for i, path in enumerate(paths):
+        receipt = load_json(path)
+        context = receipt["context"]
+        if (
+            path.name != f"{i:04d}.json"
+            or context["previous"] != previous
+            or context["plan_sha256"] != plan["plan_sha256"]
+        ):
+            raise ValueError("Mismatched or missing submission receipt")
+        if set(receipt["commands"]) != set(receipt["jobs"]):
+            raise ValueError(
+                f"Unconfirmed submission in {path}. Reconcile with Slurm first"
+            )
+        batch = {}
+        for stage, indices in context["indices"].items():
+            if (
+                stage not in plan["indices"]
+                or not set(indices) <= set(plan["indices"][stage])
+                or indices != sorted(set(indices))
+                or (stage != "collect" and not indices)
+            ):
+                raise ValueError(f"Invalid allocation in {path}")
+            requested.setdefault(stage, set()).update(indices)
+        for stage, job in receipt["jobs"].items():
+            if not job.isdigit() or job in jobs:
+                raise ValueError(f"Invalid job in {path}")
+            batch[job] = jobs[job] = (stage, context["indices"][stage])
+        batches.append(batch)
+        previous = path.name
+    return SimpleNamespace(
+        jobs=jobs,
+        requested=requested,
+        batches=batches,
+        previous=previous,
+        receipt=f"{len(paths):04d}.json",
+    )
+
+
+def _query(command):
+    return subprocess.run(
+        command, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+
+
+def active_jobs(jobs):
+    """Two batched queries regardless of task count. Missing accounting is unsafe."""
+    if not jobs:
+        return {}
+    queued = {
+        job.strip()
+        for job in _query(
+            ["squeue", "--noheader", "--user", getpass.getuser(), "--format=%F"]
+        )
+    }
+    rows = _query(
+        [
+            "sacct",
+            "--allocations",
+            "--array",
+            "--noheader",
+            "--parsable2",
+            "--jobs",
+            ",".join(jobs),
+            "--format=JobID%64,State%40",
+        ]
+    )
+    states = {}
+    for line in rows:
+        key, state = line.strip().split("|")
+        if key in states or not state.strip():
+            raise ValueError(f"Ambiguous accounting for {key}")
+        states[key] = state.split()[0]
+    active = {}
+    for job, (stage, indices) in jobs.items():
+        keys = [f"{job}_{i}" for i in indices] if indices else [job]
+        if job in queued:
+            active[job] = (stage, indices)
+        elif any(states.get(key) not in TERMINAL_STATES for key in keys):
+            raise ValueError(f"Cannot confirm terminal Slurm state for {job}")
+    return active
+
+
+def peak_slots(indices):
+    """Within a submission each student array waits for its own parents."""
+
+    def slots(stage):
+        return min(len(indices.get(stage, [])), LIMITS[stage][0])
+
+    return (
+        max(slots("tr01"), slots("tr01_students"))
+        + max(slots("parents"), slots("students"))
+        + slots("sweeps")
+    )
+
+
+def require_capacity(history, active, indices):
+    """Count pending arrays too, including separate submissions to the same stage."""
+    reserved = sum(
+        peak_slots({stage: ids for job, (stage, ids) in batch.items() if job in active})
+        for batch in history.batches
+    )
+    if reserved + peak_slots(indices) > GPU_LIMIT:
+        raise ValueError(f"Selection would exceed the {GPU_LIMIT}-GPU campaign limit")
+
+
 def review(args):
     plan = load_json(args.plan)
     manifest = check_plan(plan)
-    submissions = Path(manifest["bank_root"]) / "submissions"
-    receipt = submissions / "0000.json"
-    if args.live:
-        with operation_lock(submissions):
-            return submit(args, plan, plan["indices"], receipt)
-    return submit(args, plan, plan["indices"], receipt)
+    root = Path(manifest["bank_root"])
+    submissions = root / "submissions"
+    # Serialize only receipt checks and submission. Training uses per-model locks.
+    with operation_lock(submissions) if args.live else nullcontext():
+        history = submission_history(plan, submissions)
+        if (
+            evidence.publication_path(manifest).exists()
+            or "collect" in history.requested
+        ):
+            raise ValueError(
+                "Collection already requested. Use recover to inspect this bank"
+            )
+        indices = requested_indices(args, plan, manifest)
+        for stage, ids in indices.items():
+            overlap = history.requested.get(stage, set()).intersection(ids)
+            if overlap:
+                raise ValueError(
+                    f"Already requested {stage} tasks {sorted(overlap)}. Use recover for retries"
+                )
+        if args.live:
+            active = active_jobs(history.jobs)
+            if "collect" in indices and active:
+                raise ValueError("Wait for active jobs to finish before collection")
+            require_capacity(history, active, indices)
+        return submit(
+            args,
+            plan,
+            indices,
+            submissions / history.receipt,
+            previous=history.previous,
+        )
+
+
+def _stale_owner(manifest, name, job_ids, index):
+    lock = evidence.lock_path(manifest, name)
+    owner = load_json(lock)
+    status = load_json(evidence.status_path(manifest, name))
+    if (
+        owner["cell_name"] != name
+        or status["cell_name"] != name
+        or status["attempt_id"] != owner["attempt_id"]
+        or status["bank_manifest_sha256"] != manifest["manifest_sha256"]
+        or status.get("slurm_array_job_id") not in job_ids
+        or status.get("slurm_array_task_id") != str(index)
+    ):
+        raise ValueError(f"Cannot confirm inactive lock owner for {name}")
+    return owner["attempt_id"]
+
+
+def release_stale(manifest, locks):
+    """Called under the campaign submission lock after checking all old job IDs."""
+    for name, attempt in locks.items():
+        path = evidence.lock_path(manifest, name)
+        if load_json(path)["attempt_id"] != attempt:
+            raise ValueError(f"Attempt owner changed for {name}")
+        evidence.release_attempt(path, attempt)
+
+
+def plan_recovery(plan, manifest, recorded, queued):
+    """Select missing work and verify lock owners without changing the bank."""
+    if not recorded.previous:
+        raise ValueError("No previous submission to recover")
+    jobs = recorded.jobs
+    active = {}
+    for job, (stage, indices) in queued.items():
+        # A partial array can share its stage with a failed job from another
+        # submission. Wait rather than skip those failures or retry live tasks.
+        if stage in active or set(indices) != recorded.requested[stage]:
+            raise ValueError(f"Wait for outstanding {stage} subsets before recovery")
+        active[stage] = job
+    retry, reasons, locks = {}, {}, {}
+    recovery = dict(
+        indices=retry,
+        reasons=reasons,
+        active=active,
+        locks=locks,
+        previous=recorded.previous,
+        receipt=recorded.receipt,
+    )
+    if "collect" in active:
+        raise ValueError("Collector is still queued or running. Wait for it to finish")
+    published = evidence.published_run(manifest)
+    if published is not None:
+        recovery["published"] = published
+        return recovery
+
+    if evidence.live_matches(manifest):
+        retry["collect"] = []
+        reasons["collect"] = ["Verify existing publication and repair its receipt"]
+        return recovery
+
+    # An array still in the queue retains its full allowance. New stages can
+    # depend on it, but a second copy of that array cannot be submitted.
+    rows = evidence.bank_tasks(manifest)
+    for stage in plan["indices"]:
+        indices = sorted(recorded.requested.get(stage, ()))
+        if stage == "collect":
+            continue
+        if stage in active:
+            if any(parent in retry for parent in plan["stages"][stage]["after"]):
+                raise ValueError("Waiting for the previous student dependency to clear")
+            continue
+        for index in indices:
+            row = rows[index]
+            name = row["name"]
+            if evidence.lock_path(manifest, name).exists():
+                old = {j for j, (s, ids) in jobs.items() if s == stage and index in ids}
+                locks[name] = _stale_owner(manifest, name, old, index)
+            status = evidence.result_status(manifest, row)
+            if not status["valid"]:
+                reasons[name] = status["reasons"]
+            elif (
+                row["resource_tier"] == "student"
+                and set(evidence.student_parents(row).values()) & reasons.keys()
+            ):
+                reasons[name] = [
+                    "Recheck matched parents after recovery, reuse if unchanged"
+                ]
+            else:
+                continue
+            retry.setdefault(stage, []).append(index)
+    # A student-only request can depend on parents produced directly in
+    # a GPU allocation. Never expand the retry to train those parents.
+    selected = [rows[i] for ids in retry.values() for i in ids]
+    scheduled = {row["name"] for row in selected}
+    for _, ids in queued.values():
+        scheduled.update(rows[i]["name"] for i in ids)
+    evidence.require_parents(
+        manifest,
+        (row for row in selected if row["resource_tier"] == "student"),
+        scheduled,
+    )
+    if "collect" in recorded.requested:
+        retry["collect"] = []
+    return recovery
 
 
 def recover(args):
@@ -227,12 +499,15 @@ def recover(args):
     manifest = check_plan(plan)
     submissions = Path(manifest["bank_root"]) / "submissions"
     with operation_lock(submissions):
-        recovery = hpc_recovery.inspect(plan, manifest, submissions)
+        history = submission_history(plan, submissions)
+        active = active_jobs(history.jobs)
+        recovery = plan_recovery(plan, manifest, history, active)
         print(json.dumps(recovery, indent=2))
         if not recovery["indices"]:
             return
+        require_capacity(history, active, recovery["indices"])
         if args.live:
-            hpc_recovery.release_stale(manifest, recovery["locks"])
+            release_stale(manifest, recovery["locks"])
         submit(
             args,
             plan,
@@ -247,24 +522,22 @@ def worker(args):
     plan = load_json(args.plan)
     manifest = check_plan(plan)
     stage = args.stage
-    cmd = [sys.executable, str(REPO / "experiments/exp022/code/compute.py")]
     if stage == "collect":
         if plan.get("backup"):
             os.environ["PINGLAB_RERUN_BACKUP"] = plan["backup"]
-        cmd.extend(["--bank-finalize", plan["manifest"]])
+        cmd = [
+            sys.executable,
+            str(REPO / "experiments/exp022/code/compute.py"),
+            "--bank-finalize",
+            plan["manifest"],
+        ]
     else:
         index = int(os.environ["SLURM_ARRAY_TASK_ID"])
         if index not in plan["indices"][stage]:
             raise ValueError(f"Slurm array index outside frozen {stage} allocation")
-        student = stage == "students"
-        row = manifest["students" if student else "cells"][index]
-        cmd.extend(
-            [
-                "--bank-train-student" if student else "--bank-train-cell",
-                row["name"],
-                "--bank",
-                plan["manifest"],
-            ]
+        row = evidence.bank_tasks(manifest)[index]
+        cmd = evidence.bank_worker_command(
+            plan["manifest"], row["name"], student=row["resource_tier"] == "student"
         )
     subprocess.run(cmd, cwd=REPO, check=True)
 
@@ -282,6 +555,12 @@ def main():
         group.add_argument("--live", action="store_true")
         if action == "review":
             group.add_argument("--test-only", action="store_true")
+            compute.add_selectors(group_parser)
+            group_parser.add_argument(
+                "--collect-only",
+                action="store_true",
+                help="Collect a complete shared bank",
+            )
     worker_parser = sub.add_parser("worker")
     worker_parser.add_argument("plan", type=Path)
     worker_parser.add_argument("stage", choices=tuple(LIMITS))

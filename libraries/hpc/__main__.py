@@ -17,14 +17,16 @@ import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from experiments.recordings import (
+from libraries.hpc.provenance import (
+    EXP022_RUN_SCHEMA,
+    Stage,
     experiment_dir,
     file_sha256,
+    load_json,
     metadata_hashes,
-    read_recording,
-    selected_input,
+    replacement,
+    write_json_atomic,
 )
-from libraries.atomic import load_json, replacement, write_json_atomic
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -40,7 +42,7 @@ def source_inputs(root, identities, *, include_ancestry=True):
     def visit(identity, reference=None):
         if identity in active:
             raise ValueError("cycle in source ancestry")
-        source = selected_input(root, identity, reference=reference)
+        source = Stage.select(root, identity, reference=reference)
         identity = source.run_id
         if identity in sources:
             if source.reference != sources[identity].reference:
@@ -206,7 +208,7 @@ def deploy(args, repo=REPO):
         experiment_dir(repo / "experiments", args.experiment) / "data/live"
     )
     payload["selectors"] = {
-        key: selected_input(repo / "experiments", key).reference for key in args.input
+        key: Stage.select(repo / "experiments", key).reference for key in args.input
     }
     for ref in payload["selectors"].values():
         if ref["run_id"] not in sources:
@@ -286,7 +288,7 @@ def worker(path):
     if dirty:
         raise ValueError("deployed checkout has uncommitted changes")
     for reference in payload["input_refs"]:
-        selected_input(Path("experiments"), reference["run_id"], reference=reference)
+        Stage.select(Path("experiments"), reference["run_id"], reference=reference)
     live = Path(payload["entrypoint"]).parents[1] / "data/live"
     before = generation(live)
     run([sys.executable, payload["entrypoint"], *payload["arguments"]])
@@ -294,22 +296,22 @@ def worker(path):
     result = generation(live)
     if result.get(stage) == before.get(stage):
         raise ValueError("No new stage result")
-    write_json_atomic(
-        path.parent / "completion.json",
-        dict(
-            job_id=os.environ["SLURM_JOB_ID"],
-            commit=commit,
-            experiment=payload["experiment"],
-            stage=stage,
-            generation=result,
-            files=inventory(live),
-        ),
+    completion = dict(
+        job_id=os.environ["SLURM_JOB_ID"],
+        commit=commit,
+        experiment=payload["experiment"],
+        stage=stage,
+        generation=result,
+        files=inventory(live),
     )
+    if payload["experiment"] == "exp022":
+        completion["stage_sha256"] = metadata_hashes(live)
+    write_json_atomic(path.parent / "completion.json", completion)
 
 
 def generation(live):
     return {
-        stage: read_recording(live / stage).run_id
+        stage: Stage.read(live / stage).run_id
         for stage in ("compute", "analyse")
         if (live / stage).exists()
     }
@@ -355,21 +357,32 @@ def collect(receipt, directory, repo=REPO):
         ):
             raise ValueError("Transfer changed during collection")
         stage = job["stage"]
-        result = read_recording(candidate / stage)
+        result = Stage.read(candidate / stage)
         if result.record["experiment"] != experiment or result.record["stage"] != stage:
             raise ValueError("Wrong stage")
+        compute = result
         if stage == "analyse":
-            compute = read_recording(candidate / "compute")
+            compute = Stage.read(candidate / "compute")
             if compute.run_id not in result.record["depends_on"]:
                 raise ValueError("Mismatched analysis")
         elif (candidate / "analyse").exists():
-            analysis = read_recording(candidate / "analyse")
+            analysis = Stage.read(candidate / "analyse")
             if result.run_id not in analysis.record["depends_on"]:
                 raise ValueError("Stale analysis")
-        if load_json(candidate / "fingerprints.json") != metadata_hashes(candidate):
+        if (
+            experiment == "exp022"
+            and compute.record.get("schema") == EXP022_RUN_SCHEMA
+            and "metadata_sha256" in compute.record
+        ):
+            from experiments.exp022.code.evidence import verify_training_stage
+
+            if marker.get("stage_sha256") != metadata_hashes(candidate):
+                raise ValueError("Inconsistent exp022 stage metadata")
+            verify_training_stage(compute)
+        elif load_json(candidate / "fingerprints.json") != metadata_hashes(candidate):
             raise ValueError("Inconsistent stage metadata")
         for selector, ref in job["selectors"].items():
-            selected_input(repo / "experiments", selector, reference=ref)
+            Stage.select(repo / "experiments", selector, reference=ref)
     write_json_atomic(receipt, dict(job, status="collected"))
 
 

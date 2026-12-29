@@ -1,17 +1,18 @@
 # Training PING networks on MNIST
 
-TR-01 to TR-07 use the 102 models and 34 fixed-image probes from the Wilkes bank
-(`exp022-r038-compute`), the source for exp180's baseline. The 21 retrained
-COBA models and all PING models use a voltage-gradient divisor of 1,000.
+TR-01 to TR-07 train 102 base models and 21 artificial-inhibition students.
+The 21 COBA models and all PING models use a voltage-gradient divisor of 1,000.
+New banks contain training evidence only. See the [exp180 checklist](../../exp180/README.md)
+for the figure-specific inference needed after training.
 
 TR-02 has two parts and 54 models. First train 36 COBA and PING models across
 six activity targets and three seeds. Then fine-tune all 18 COBA models for
 ten epochs with artificial inhibition. Each uses the frozen PING teacher at
 the same target and seed. Both parents come from epoch 50. The seed identifies
-the parent pair. Fine-tuning keeps the original fixed shuffle, calibration
-and encoder random streams across pairs.
+the parent pair. Fine-tuning keeps fixed shuffle and encoder random
+streams across pairs.
 
-TR-01 optionally adds three students, one for each of seeds 42, 43 and 44.
+TR-01 trains six base models and three students, one for each of seeds 42, 43 and 44.
 Each starts from its full-MNIST COBA parent at epoch 50. Its frozen PING
 teacher is the epoch-50 model from the same seed. As in unpenalised TR-02,
 the teacher sets the per-image mean and standard deviation of the artificial
@@ -21,37 +22,67 @@ The TR-01 student uses all 60,000 official MNIST training images. The ordered
 split must match the hashes recorded by both parents. It gives 54,000 images
 for optimisation and 6,000 for validation, compared with 6,300 and 700 for
 TR-02. Neither uses the official test set. Ten epochs at batch size 256 give
-2,110 updates per TR-01 student. Evaluate epoch zero and every completed
-epoch with three validation draws.
+2,110 updates per TR-01 student. Students use three validation draws before
+fine-tuning and after every epoch. After the last validation, exp022 saves
+the results without running the student over the training split again.
 
-The historical analysis called the six seed-42 adaptations TR-08
-(`exp022-r171047-compute` through `exp022-r171052-compute`). The previous live
-selection, based on `exp022-r039-compute`, is preserved in
-`data/archive/pre-wilkes-live` with the original student probes.
+For Table 1, use `val_e_hz` and `val_i_hz` at the best-validation epoch
+of each 1 Hz TR-02 parent. The rates in `analyse/results.json` describe
+the final epoch.
 
-The report uses validation cross-entropy to select checkpoints. For Table 1,
-read `test_rate_e` and `test_rate_i` from `epochs[best_epoch - 1]` in each
-1 Hz TR-02 metrics.json. These legacy fields measure validation activity.
-The rates in analyse/results.json describe the final epoch instead.
+## Code layout
 
-## Native training and probes
+1. [recipe.py](recipe.py) defines the models, settings and training grid.
+2. [compute.py](compute.py) selects tasks and runs training and fine-tuning.
+   It runs one model per worker process for a shared bank.
+3. [evidence.py](evidence.py) records the manifest, verifies native
+   checkpoints and parent pairs, exports the three files per model,
+   and publishes compute and analysis. Each worker uses
+   `model_attempt()` to lock one model and stage its results privately.
+   Sequential training and Slurm collection both use `bank_stage()` to
+   check, compact and publish a complete bank.
+4. [analyse.py](analyse.py) measures and compares saved results.
+5. [custom/hpc.py](custom/hpc.py) handles Slurm scheduling, job status and
+   explicit recovery.
+6. [custom/observations.py](custom/observations.py) selects SNNLab
+   measurements and checks update and validation draw counts for base models.
+
+## Training recipe
+
+[recipe.py](recipe.py) defines TR-01 through TR-07. Each call to
+`configuration()` builds a fresh bank. The 102 base models carry their
+resolved training settings. Each of the 21 student entries identifies a COBA
+parent and its matched PING teacher by TR, activity target and seed.
+`artificial_configuration()` resolves the fine-tuning settings when the
+worker knows the parent run and device.
+
+```python
+from experiments.exp022.code import recipe
+
+bank = recipe.configuration()
+tasks = recipe.training_grid(bank)
+name, path = tasks["tr02", "1hz", "ping", 42]
+```
+
+The grid follows TR order with parents before students. The recorded lists
+preserve Slurm indices, including TR-07 before TR-06. Compute and analysis
+support only the current v12 bank.
+
+## Native training and observations
 
 Each base model uses one `snnlab.sim.train` call with the compiled training
 specification and the original ordered weight draws. SNNLab 0.36.0 owns AdamW,
 clipping, constraints, validation and selection. Base training disables fused
 optimisation. Nonfinite gradients abort the candidate. Keep FP32 throughout.
 
-On CUDA, base models, students and their diagnostics request SNNLab's
-`compile_mode="default"`, `cuda_graphs="auto"` and `precision="highest"`.
-This keeps BF16 autocast and TF32 off. SNNLab captures eligible repeated
-work. A single diagnostic may never repeat a shape. Check
-`performance.resolved.cuda_graphs` and `performance.fallbacks` in the base
-model and probe `metrics.json` or the student's `native-metrics.json` for
-what actually ran. CPU and MPS fixtures stay in eager mode.
+On CUDA, base models and students request SNNLab's `compile_mode="default"`,
+`cuda_graphs="auto"` and `precision="highest"`. This keeps BF16 autocast
+and TF32 off. Check `execution.cuda_graphs` and
+`execution.fallbacks` in the exported `config.json` for what actually ran.
 
-Exp022 allows 64 compiled variants per PyTorch code object during training
-and probes. The default limit of eight was exhausted at the first short
-validation batch (112 images for TR-01 or 188 for the sweeps). This keeps
+Exp022 allows 64 compiled variants per PyTorch code object during training.
+The default limit of eight was exhausted at the first short validation
+batch (112 images for TR-01 or 188 for the sweeps). This keeps
 all short batches, the original gradient settings and highest precision.
 The compiler limit is recorded with each run and restored on exit.
 
@@ -64,47 +95,32 @@ The compiler limit is recorded with each run and restored on exit.
    unsplit batches because SNNLab 0.36 disables training graph replay during
    gradient accumulation. The 6,300 training images still give 25 updates per
    epoch, including a final batch of 156. The worker checks the counts and
-   records them in `metrics.json` under `protocol.batch_counts`.
+   records them in the working bank's `metrics.json` under `protocol.batch_counts`.
 2. **Random streams.** Models paired within a seed share ordering and sensory
    streams. The training encoder root is the model seed. Validation uses root
    zero and three fixed draw IDs (20260415–20260417). SNNLab derives rate and
    spike streams separately for each batch from the root, domain, phase,
-   epoch, row indices and draw ID. Validation fixes the epoch at zero. See
-   `metrics.json` under `protocol` for the executed settings. The v9 recipe
-   permits different spikes from historical training. Removing the earlier
-   128-image split at 0.05 ms can change both training and validation spikes
-   even with the same seeds.
+   epoch, row indices and draw ID. Validation fixes the epoch at zero.
 3. **Selection.** Minimise mean validation cross-entropy, excluding the rate
    penalty. Break ties by higher accuracy and then earlier epoch. Only the
    students can select epoch zero. Keep both best and final weights.
-4. **Audit.** In `metrics.json`, `init` precedes 50 completed base epochs.
-   Each row records per-draw results, global gradient norms before clipping,
-   weight norms and validation summaries. Training loss averages the update
-   losses. The `rate_e` and `rate_i` fields describe the fixed seed-0, 25 Hz
-   digit-zero reference. This observation never enters checkpoint selection.
-   SNNLab callbacks reduce the spikes to timing statistics in memory.
-5. **Diagnostics.** For the 34 seed-42 cells, `sim.simulate` uses each final
-   checkpoint mapped to the graph with additional observables. Record the
-   exact sensory input at 25 Hz, except TR-06 at 5 Hz. The canonical COBA and
-   PING inputs must match.
-6. **Rhythmicity.** A reference with no measurable contrast stores JSON
-   `null` and a reason. The TR-05 plot shows measurable seeds out of three.
-   Average defined contrasts, including genuine zeros. Omit the standard
-   error below two measurements and the bar when none are measurable.
-   Firing rates and accuracy still use all seeds.
+4. **Measurements.** The worker checks all three validation draws and records
+   the epoch averages. Training loss averages the update losses. The gradient
+   norm is measured before clipping. No official test image is presented to
+   the network. Exp180 will measure
+   [fixed-image rates and rhythmicity](../../exp180/README.md) from final weights.
 
 ## Output layout
 
-The default bank (v9) has 120 models. The extended bank (v10) has 123.
-Both use the layout
+The v12 bank has 123 models under
 `experiments/exp022/data/live/compute/trXX/<condition>/<model>/seeds/<seed>/`.
-Every condition and model pair has seeds `42`, `43` and `44`. Each base
-model retains its configuration, epoch metrics, weights and snapshot evidence.
-All 34 fixed-image probes sit in `probe/` under their seed-42 model.
+Every condition and model pair has seeds `42`, `43` and `44`. The bank retains
+validation histories and teacher calibration evidence. It omits fixed-image
+probes, student rasters and final student training-set evaluations.
 
 | TR | Condition folders | Model folders | Runs |
 | --- | --- | --- | ---: |
-| `tr01` | `full-mnist` | `ping`, `coba`, plus `artificial-i` in v10 | 6 or 9 |
+| `tr01` | `full-mnist` | `ping`, `coba`, `artificial-i` | 9 |
 | `tr02` | `no-penalty`, `25hz`, `10hz`, `5hz`, `2.5hz`, `1hz` | `ping`, `coba`, `artificial-i` | 54 |
 | `tr03` | `tau-gaba-4.5ms`, `tau-gaba-6ms`, `tau-gaba-9ms`, `tau-gaba-12ms`, `tau-gaba-18ms`, `tau-gaba-27ms` | `ping` | 18 |
 | `tr04` | `dt-0.05ms`, `dt-0.1ms`, `dt-0.2ms`, `dt-0.3ms`, `dt-0.6ms` | `ping` | 15 |
@@ -112,135 +128,225 @@ All 34 fixed-image probes sit in `probe/` under their seed-42 model.
 | `tr06` | `variable-rate` | `ping` | 3 |
 | `tr07` | `w-in-0.05`, `w-in-0.1`, `w-in-0.3`, `w-in-0.9` | `ping` | 12 |
 
-For example, `tr02/2.5hz/ping/seeds/42/` contains the training files and
-`probe/recording.npz`. The corresponding student checkpoints and calibration
-data live in `tr02/2.5hz/artificial-i/seeds/42/`. The optional digit-zero
-replay goes in `tr02/no-penalty/artificial-i/seeds/42/student-zero-off.npz`.
+For example, `tr02/2.5hz/ping/seeds/42/` and
+`tr02/2.5hz/artificial-i/seeds/42/` each contain exactly three files.
 
-The stage selector `exp022/live/compute` identifies the complete bank.
-At the compute root, `details.json` maps the original model and probe IDs
-to their directories in `unit_paths`. Shared records and circuit diagrams
-also sit at the compute root.
-Both compute paths validate and replace the whole live directory together.
-Optional analysis writes combined measurements and plot data separately to
-`data/live/analyse/`. Exp180 needs only the complete `compute/` directory.
-Previous flat recordings and archives remain readable in their original locations.
+```text
+config.json
+history.csv
+weights.pt
+```
+
+1. **`config.json`** records the model identity, settings, MNIST split,
+   validation protocol, network definition hashes, execution precision,
+   compilation and replay behaviour, and both checkpoint epochs and hashes.
+   For a student it also identifies the two epoch-50 parents and summarises
+   the teacher calibration over all 60,000 TR-01 or 7,000 TR-02 images.
+2. **`history.csv`** records `epoch,train_loss,val_loss,val_accuracy_pct,val_e_hz,val_i_hz,grad_norm`.
+   Validation loss is mean cross-entropy without the rate penalty. Accuracy
+   is a percentage. Rates are per neuron in Hz. Gradient norm is the mean
+   global norm before clipping. Base models have 50 rows, one per epoch.
+   Students include initial validation and ten fine-tuning epochs. Training
+   loss, inhibitory rate and gradient norm are blank for students.
+3. **`weights.pt`** contains two ordinary PyTorch dictionaries keyed by
+   `best_validation` and `final_epoch`. All matrices retain their FP32 bits.
+   Base models keep the six original names, including two zero placeholders.
+   Students keep five native SNNLab parameters. Clone an expanded zero matrix
+   before modifying it. The teacher can be recovered from its PING parent.
 
 ## Portable compute bundle
 
-Copy the whole `compute/` directory, including `run.json`, `details.json` and
-`integrity.json`. The latter lists relative file paths, sizes and SHA-256
-digests. The stage digest covers the payload and this inventory.
-`details.json` records the retention policy and payload size excluding the
-three root metadata files. The expected total is about 1.5 GB in decimal
-units. Any unique evidence takes priority over that estimate. Allow extra
-space for scratch data, candidate output, the old bank and Slurm worker files.
+The collector and sequential route use the same exporter. Before publication
+it reconstructs the graphs, compares both weight sets to native snapshots,
+checks each student against the two saved parents and re-reads all three
+files. A failed export leaves the previous live bank in place.
 
-1. Both `weights.pth` and `weights_final.pth` are ordinary PyTorch files.
-   Every matrix remains FP32. An all-positive-zero matrix expands from a single
-   scalar. Call `.clone()` before writing to a loaded matrix. Each save checks
-   the original tensor bits against the reloaded file and records hashes in
-   `metrics.json`.
-2. Each `probe/recording.npz` keeps the actual input, E and I spikes, output
-   scores, timing and image identity. Its `retention.json` lists the omitted
-   dense voltage and conductance traces. All student `raster.npz` files
-   retain the full replay, including private events, prehistory and conductance.
-3. Each student keeps both graphs, the frozen `teacher/start` parameters and
-   the native `final.checkpoint/` with optimiser state, random state and
-   selected checkpoint. When the standalone selection matches the nested
-   directory byte for byte, `selected-checkpoint.json` points to the latter.
-   Distinct selections remain in `best.checkpoint/`.
-4. A `snapshot-reference.json` replaces a repeated snapshot only after
-   reconstruction matches its original parameter bytes. It records the
-   original metadata, relative source, transformation and hashes. Use
-   `bank.restore_bundle("ping__canonical__seed42/training/end", destination)`
-   on a recording loaded with `experiments.recordings.read_recording`.
-   The destination must be a new directory outside the bank. For example,
-   the selected student role is
-   `students/coba_artificial__off__seed42/best.checkpoint`.
-5. Full training inputs exist in scratch space during fine-tuning and replay.
-   All calibration rows are validated before publication, 60,000 per TR-01
-   student and 7,000 per TR-02 student. Each student
-   keeps ordered image IDs, labels, splits, teacher counts and rates, and
-   maximum relative errors per image in `calibration-summary.npz`.
-   `retention.json` records the full array hashes, shapes, dtypes, generator
-   settings, split rate summaries and validation results.
-6. `audit-sample.npz` preserves original positions, MNIST IDs, labels, pixels,
-   teacher means and standard deviations, Poisson rates and amplitudes for
-   70 images. Select the first five training images of each digit, the first
-   16 validation images and the first validation zero. Fill to 20 distinct
-   validation images in split order. The sample supports the optional replay.
-   Independent checks of the remaining images require fresh teacher inference.
-   The sample cannot be reused as a complete training dataset.
+Copy the entire `compute/` directory. It contains all 371 files, including
+369 model files and two shared records.
+
+1. **`compute/run.json`** (`exp022.run/v1`) records the stage identity,
+   dependencies, Git revision, execution environment, shared recipe,
+   retention policy and payload digest. Its `models` index has one entry
+   per model. Each entry gives the relative `path` and, for Slurm runs,
+   the worker `attempt` with its job ID and native output checksum. Read
+   individual settings and validation protocols from each `config.json`.
+   The reader checks `metadata_sha256` over the other fields in the record.
+2. **`compute/integrity.json`** lists each model file's relative path,
+   size and SHA-256 digest. The payload digest in `run.json` covers the
+   inventory and all 369 model files.
+
+Use the stage selector `exp022/live/compute`. Optional analysis reads
+the verified model histories and writes `analyse/results.json` (selected
+accuracy, final rates and means across seeds), `analyse/curves.json`
+(validation accuracy by epoch) and `analyse/run.json` (compute dependency
+and metadata checksum). It rejects older bank formats before writing.
+
+```python
+from pathlib import Path
+from libraries.hpc.provenance import load_json
+from experiments.exp022.code.evidence import (
+    TrainingBank, read_model_history, read_model_weights, verify_training_stage,
+)
+
+bank = TrainingBank.read(Path("experiments/exp022/data/live/compute"))
+verify_training_stage(bank)
+folder = bank.unit("students", "coba_artificial__off__seed42")
+config = load_json(folder / "config.json")
+history = read_model_history(folder, config)
+weights = read_model_weights(folder, config)["final_epoch"]
+```
+
+The CSD3 working bank retains native checkpoints and snapshots for
+collection and recovery. Each student checks the Poisson fit for every
+image before training and records aggregate error and rate summaries.
+The input arrays are temporary. To recover individual calibrations, run
+the teacher with its saved parent weights and the same inputs.
+Exp180 needs the [reader and inference changes](../../exp180/README.md) to use v12.
 
 ## Workflow
 
 Run from the repository root. Only run compute with explicit authorisation.
 
-1. `uv run python experiments/exp022/code/compute.py` replaces live compute and invalidates the previous analysis on success.
-2. For the Figure 6 diagnostic, `uv run python experiments/exp022/code/compute.py --probe-student-zero` retains the bank and adds a CPU replay of the first validation zero at the selected no-penalty student checkpoint. This requires inference permission.
-3. `uv run python experiments/exp022/code/analyse.py` measures saved live evidence without simulation.
-4. `uv run python experiments/exp022/report/figures.py` renders the slides’ SVG, PDF and PNG figures from verified analysis. Pass `--archive NAME` to select a named snapshot. Review the text against the selected evidence after changing runs.
-5. `uv run python .demolab/tools/check_report.py experiments/exp022/report` checks the offline report.
+1. `uv run python experiments/exp022/code/compute.py --full` trains the entire bank sequentially. Success replaces live compute and invalidates the previous analysis. With no arguments the command displays help.
+2. `uv run python experiments/exp022/code/analyse.py` measures saved live evidence without simulation.
 
 ## Full rerun
 
-The [readiness report](../../rerun-readiness.md) describes the offline checks
-and required backups. Keep the nine historical sources read-only. The standard
-Slurm campaign and default sequential command use `exp022.recipe/v9`. For
-a fresh sequential v10 run, pass `--include-tr01-students` to `compute.py`.
-Exp022 analysis retains all 18 or 21 students. The historical exp022 figure
-panels and exp180 comparison select the six TR-02 seed-42 students.
-The optional Figure 6 replay is a separate
-experiment operation and is outside this workflow.
+The [A100 preflight](#proposed-a100-preflight) is a proposal. The current
+commands can start training without a preflight report. Review the
+[backup requirements](#backup-requirements) before replacing live results.
 
 1. Production training uses CUDA with eight CPU threads and SNNLab
-   `precision="highest"`. The six TR-02 students previously used BF16. The
-   calibration batch size on CUDA is 64. Keep the original data splits and seeds.
+   `precision="highest"`. The calibration batch size on CUDA is 64. Keep the original data splits and seeds.
 2. The nominal presentation is 200 ms. For 0.3 and 0.6 ms timesteps the executed
    duration is 199.8 ms. The two conditions use 666 and 333 steps respectively.
-3. Before compute, provide a populated MNIST cache and set
-   `PINGLAB_RERUN_BACKUP` to the independent backup root. Sequential execution
-   needs the MNIST cache visible at `/tmp/mnist`. For parallel training use
-   `experiments.exp022.code.custom.hpc` with a clean, frozen checkout. Set the
-   backup path before preparing the plan so the collector can recover it.
+3. Use a populated MNIST cache. Sequential execution needs the cache
+   visible at `/tmp/mnist`. For parallel training use
+   `experiments.exp022.code.custom.hpc` with a clean, frozen checkout.
 4. Sequential execution finishes TR-02 fine-tuning before TR-03. Under Slurm,
    independent sweeps continue during fine-tuning. Both routes use the same
    student trainer and require the same epoch-50 parent weights.
 
-## Add TR-01 students to a v9 campaign
+### Backup requirements
 
-Keep the original campaign and its deployment unchanged. Use a separate
-checkout for the extension. Set `PINGLAB_DATASET_CACHE` to the same MNIST
-cache and use the same CUDA and SNNLab environment as the parent workers.
-Each seed needs both completed parent results in the working bank. The
-three workers can run independently. They write separate results and
-receipts under a shared directory outside the bank and `experiments/`.
+Before replacing an existing live bank, set `PINGLAB_RERUN_BACKUP` to a
+directory outside `experiments/`. For Slurm, set it before preparing the
+plan so the collector receives the path. Copy these directories from
+`experiments/`, preserving the paths shown relative to the backup root.
 
-The following examples use `$campaign` for the original working directory,
-`$v9_live` for the original portable live directory and `$extra` for a new
-working directory. Run the first command once per seed with authorisation.
+| Directory | Required when replacing |
+| --- | --- |
+| `exp022/data/live/` | exp022 |
+| `exp180/data/live/` | exp022 or exp180 |
+| `exp180/article/assets/` | exp022 or exp180 |
+| `exp180/slides/assets/` | exp022 or exp180 |
+
+The [backup check](evidence.py) compares paths and
+file contents and rejects symlinks and files shared with the originals.
+It also checks for exp180's `compute/details.json`, `analyse/coordinates.json`
+and `analyse/arrays.npz` under `data/live/`, plus `figures/figure_grid_1.svg`
+through `figure_grid_5.svg` in both asset directories. A fresh CSD3 checkout
+with no live bank skips this check. Verify the local originals separately
+before copying results back.
+
+### Proposed A100 preflight
+
+**Unimplemented.** The proposed `preflight(*, output, mnist_cache)` in
+[compute.py](compute.py) would run independently on one allocated A100.
+It would use a populated MNIST cache and a fresh directory outside
+`experiments/` for its manifest, logs and `report.json`. It would require
+no production bank, backup or Slurm plan. Success and failure must both
+leave live and archived data untouched and submit no jobs.
+
+Run **nine cases at seed 42 for two complete epochs each**, one fresh
+process per case. Use the production registry, trainers, encoders,
+calibration and checkpoint writers. Keep production dimensions, durations,
+MNIST splits, batches of 256 and three validation draws. Check the full
+registry offline, including TR-03 and TR-07.
+
+| TR | Cases | What to check |
+| --- | --- | --- |
+| TR-01 | Full MNIST COBA, PING and artificial-I | Unpenalised training and full calibration |
+| TR-02 | 1 Hz COBA, PING and artificial-I | Rate penalty and matched teacher |
+| TR-04 | PING at 0.05 ms | Peak memory and runtime for 4,000 steps |
+| TR-05 | PING with trainable feedback initialised from PING | Recurrent gradients |
+| TR-06 | Variable-rate PING | Rate sampling and spike-count readout |
+
+Only the preflight may pair students with epoch-2 preflight parents.
+Verify both parents' seed, condition, checkpoint contents and ordered
+image hashes. Freeze the PING teacher and check calibration across the
+entire split. Production must reject these checkpoints and require epoch 50.
+
+**Keep every short batch.** The previous compiler failure occurred when
+validation switched from 256 images to 112 or 188. A validation set smaller
+than one full batch misses this transition.
+
+| Split | Training images | Updates per epoch | Last training batch | Validation images | Last batch per draw |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TR-01 | 54,000 | 211 | 240 | 6,000 | 112 |
+| Sweeps | 6,300 | 25 | 156 | 700 | 188 |
+
+The proposed report would pass only if all nine cases complete and meet
+the following criteria. For failures, retain the expected and observed
+values and the log path.
+
+1. **Execution.** Confirm highest-precision FP32, autocast and TF32 off,
+   compiler limit 64, active compilation and observed CUDA graph replay
+   on repeated training batches. Record fallbacks and verify both validation
+   batch transitions.
+2. **Results.** Check finite losses and gradients, update counts, all three
+   validation draws, firing rates and calibration summaries. Reload the
+   selected and final weights from the portable export. Confirm no fixed-image
+   probes ran. Two epochs have no accuracy target.
+3. **Resources.** Measure peak GPU and host memory, both epoch times,
+   calibration and export. TR-04 at 0.05 ms previously timed out after
+   epoch 28. Estimate the full job using epoch one plus the remaining
+   epochs at the epoch-two rate. Count one-off work once. Flag any estimate
+   above the [Slurm limits](#1-prepare-and-review) as a failure.
+4. **Reproducibility.** Record the clean commit, dependency lock, SNNLab,
+   PyTorch, CUDA, GPU class, dataset hashes and resolved settings. Record
+   preflight overrides separately. Recheck the environment in each allocation.
+
+The proposed submission check would reject missing, incomplete, altered
+or mismatched reports before sequential training or the first `sbatch`
+for a full or filtered run. Plan previews would remain available. A passing
+report would still require separate authorisation to start training.
+
+## Select a TR, set, model or seed
+
+Use the folder names in the [output layout](#output-layout). Each line from
+`--list` identifies one training task. Listing requires neither a bank nor a GPU.
 
 ```sh
-module=experiments.exp022.code.custom.tr01_students
-uv run --no-sync python -m "$module" train --bank "$campaign/bank/bank.json" \
-    --seed 42 --output "$extra/students"
+compute=experiments/exp022/code/compute.py
+uv run --no-sync python -B "$compute" --list
+uv run --no-sync python -B "$compute" --list --tr tr04
+uv run --no-sync python -B "$compute" --list --tr tr02 --set 1hz
+uv run --no-sync python -B "$compute" --list --tr tr02 --set 1hz/ping --seed 42
 ```
 
-After all three workers and the original v9 collector finish, assemble a
-separate portable bank. The destination must be new and outside both inputs
-and `experiments/`. Use the original compute stage before optional replay.
+A set is the condition folder. For TR-02, `--set 1hz` selects all nine models
+at that target. Adding `--seed 42` selects the two parents and their student.
+Use `--set 1hz/ping` or `--set 1hz --model ping` to select only PING. Omitted
+filters include every matching task. For example, `--seed 44` alone selects
+41 models. An empty selection is an error.
+
+After [preparing the campaign](#1-prepare-and-review), use the same selectors
+on an allocated GPU with the frozen checkout and shared manifest. SNNLab
+reads `/tmp/mnist`, which must point at the cache used when freezing the bank.
+This command runs the selection in order, one process per model. It never
+collects or publishes. Use the scheduler below for concurrent runs.
 
 ```sh
-uv run --no-sync python -m "$module" assemble --source "$v9_live/compute" \
-    --students "$extra/students" --output "$extra/live"
+export PINGLAB_DATASET_CACHE="$work/datasets/mnist"
+libraries/hpc/ensure-mnist-link.sh "$PINGLAB_DATASET_CACHE"
+uv run --no-sync python -B "$compute" --bank "$campaign/bank/bank.json" \
+    --tr tr02 --set 1hz/ping --seed 42
 ```
 
-Assembly verifies the original bank, receipts and parent checkpoints. It
-copies the 120 models and 34 probes, adds the three students under
-`$extra/live/compute/tr01/full-mnist/artificial-i/seeds/{42,43,44}/` and
-records a new compute ID and file inventory. It leaves the original bank
-in place. No additional inference or training is needed for assembly.
+A student needs both epoch-50 parents for its TR, condition and seed. Include
+both in the selection or finish them first. Selecting a student alone never
+adds parent jobs. Every worker verifies the input files before use.
 
 ## CSD3 scheduling
 
@@ -250,10 +356,11 @@ Use a fresh directory on shared storage outside the checkout for each campaign.
 The local Mac and any other checkout need their own backup checks before
 replacement. The CSD3 guard can only see the data in the CSD3 checkout.
 
-On an allocated GPU, check the native training and probe paths with fabricated
+On an allocated GPU, check the native training and checkpoint paths with fabricated
 inputs before submitting the arrays. The device check prevents a false pass
-from skipped CUDA tests. These tests use small networks and do not measure
-production memory use or wall time.
+from skipped CUDA tests. These small networks do not exercise the production
+batch transitions or measure production memory and runtime. Those checks
+belong to the [proposed A100 preflight](#proposed-a100-preflight).
 
 ```sh
 uv run --no-sync python -B -c 'import torch; assert torch.cuda.is_available()' &&
@@ -266,7 +373,7 @@ uv run --no-sync python -B -m pytest -q -p no:cacheprovider \
 Run these commands from the CSD3 checkout. Set `PINGLAB_RERUN_BACKUP` first
 if replacing existing results. The login node and workers must see the
 same environment, cache, source revision and plan path. Keep the plan and
-bank together. Older plans cannot be reused with this workflow.
+bank together. Prepare a new campaign with working bank manifest version 6.
 
 ```sh
 export work=/rds/user/em586/hpc-work
@@ -279,6 +386,11 @@ uv run --no-sync python -m "$launcher" review "$plan"
 ```
 
 Preparation freezes the registry, resources, source and reserved compute ID.
+The execution identity hashes both `compute.py` and `evidence.py`.
+Slurm and local selections launch [compute.py](compute.py) in a fresh process
+for each base model and student. The worker takes the cell name and bank manifest.
+The manifest supplies the training settings and output path. Use the original
+checkout to recover a prior campaign and prepare a fresh plan for new code.
 Review prints the commands with symbolic job IDs. To check resource requests
 against CSD3 before submission, use `review "$plan" --test-only`. This contacts
 Slurm to check each job independently. Actual dependency IDs exist only after
@@ -289,28 +401,60 @@ submission.
 | TR-01 | `0-5%6` | 6 | 24 h | None |
 | TR-02 parents | `6-41%8` | 8 | 4 h | None |
 | TR-03 to TR-07 | `42-101%10` | 10 | 6 h | None |
-| TR-02 students | `0-17%8` | 8 | 2 h | All TR-02 parents |
-| Collector | Single job | 1 | 2 h | All four arrays |
+| TR-01 students | `102-104%3` | 3 | 24 h | Selected TR-01 parents |
+| TR-02 students | `105-122%8` | 8 | 2 h | Selected TR-02 parents |
+| Collector | Single job | 1 | 2 h | All five arrays in the full campaign |
 
 Each job requests one A100, eight CPUs and 32 GB of host RAM on
-`OLEARY-SL2-GPU`, partition `ampere`, QoS `gpu1`. The two TR-02 arrays run in
-sequence. Peak concurrency is 24. These wall times set limits. The compiled
-base trainer has yet to complete a full production campaign on CSD3.
+`OLEARY-SL2-GPU`, partition `ampere`, QoS `gpu1`. Within each submission the
+student arrays follow their respective parent arrays. The launcher limits the
+campaign to 24 GPUs, counting scheduled arrays across submissions. The
+TR-01 student limit is provisional. No full compiled campaign has completed
+on CSD3 yet.
 
 ### 2. Submit only when authorised
 
+Choose one workflow per campaign.
+
+1. For a fresh full campaign, use
+   `uv run --no-sync python -m "$launcher" review "$plan" --live`.
+   It submits all 123 tasks and a collector with `afterok` dependencies on
+   every training array.
+2. For separate submissions, use the same plan and pass selectors to
+   `review`. The examples below are previews. Add `--live` to an authorised
+   command to submit it. Disjoint selections can run concurrently, including
+   separate seeds of the same model. Keep the original plan for every task.
+
 ```sh
-uv run --no-sync python -m "$launcher" review "$plan" --live
+uv run --no-sync python -m "$launcher" review "$plan" --tr tr01
+uv run --no-sync python -m "$launcher" review "$plan" --tr tr02 --set 1hz/ping --seed 42
+uv run --no-sync python -m "$launcher" review "$plan" --tr tr02 --set 1hz/ping --seed 43
+uv run --no-sync python -m "$launcher" review "$plan" --tr tr04 --set dt-0.05ms
 ```
 
-The submitter writes intent and acknowledged job IDs to
-`bank/submissions/0000.json`. Find logs in `bank/logs/` and task records in
-`bank/status/`. Workers validate outputs in private attempt directories before
-moving them into `bank/cells/` or `bank/students/`. The collector validates
-all 120 results, creates 34 probes and atomically publishes the portable
-`experiments/exp022/data/live/compute/` on CSD3. It records the run ID and
-checksums in `bank/published.json`. Keep the working bank until verification
-and retrieval are complete.
+A filtered submission never includes the collector. Each task keeps its
+original array index. The launcher records successive submissions in
+`bank/submissions/0000.json`, `0001.json` and so on. It refuses overlapping
+requests. Use explicit recovery for failed work. The live command checks
+Slurm for existing jobs before reserving more GPUs.
+
+Find logs in `bank/logs/` and task records in `bank/status/`. Each worker
+locks one model, validates its result privately, then moves it into
+`bank/cells/` or `bank/students/`. Both TR-01 and TR-02 students live in
+this bank. Once all 123 results are complete and the arrays have finished,
+preview collection, then submit it separately with authorisation.
+
+```sh
+uv run --no-sync python -m "$launcher" review "$plan" --collect-only
+uv run --no-sync python -m "$launcher" review "$plan" --collect-only --live
+```
+
+The collector verifies every result and matched parent, then atomically
+publishes the portable `experiments/exp022/data/live/compute/`
+on CSD3. It records the run ID and checksums in `bank/published.json`.
+After transfer, compare the SHA-256 of `compute/run.json` with the receipt's
+`run_sha256` and run the [bank verification](#portable-compute-bundle).
+Keep the working bank until verification and retrieval are complete.
 
 ### 3. Recover explicitly
 
@@ -318,12 +462,16 @@ and retrieval are complete.
 uv run --no-sync python -m "$launcher" recover "$plan"
 ```
 
-This previews reasons, indices and dependencies. It batches `squeue` and
-`sacct` reads. Leave at least 120 seconds between recurring scheduler checks.
+Recovery covers only tasks requested in the submission receipts, including
+intended stages after an interrupted submission. It retries collection only
+if collection was requested. Wait for active subsets of the same stage to
+finish before recovering that stage. The preview shows reasons, indices
+and dependencies. It batches `squeue` and `sacct` reads. Leave at least 120
+seconds between recurring scheduler checks.
 Review the logs first. Confirm the cause is resolved before retrying.
 Recovery requires the exact source revision and runtime frozen in the plan.
-After a code fix, keep the old campaign for audit, deploy a clean checkout
-of the corrected commit and prepare a fresh campaign and plan.
+After a code fix, deploy a clean checkout of the corrected commit and
+prepare a fresh campaign and plan.
 
 ```sh
 uv run --no-sync python -m "$launcher" recover "$plan" --live
@@ -339,4 +487,4 @@ uv run --no-sync python -m "$launcher" recover "$plan" --live
    An unfinished task starts from the beginning with its old files preserved.
 3. When only collection failed, recovery submits only a collector. If publication
    succeeded but its final receipt is missing, the collector verifies the
-   matching live bank and repairs the receipt without training or new probes.
+   matching live bank and repairs the receipt without retraining.

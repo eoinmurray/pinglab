@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from libraries.atomic import load_json
+from libraries.hpc.provenance import load_json
 from libraries.hpc.slurm_submit import submit_pipeline
 
 

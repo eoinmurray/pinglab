@@ -7,9 +7,15 @@ from pathlib import Path
 
 import pytest
 
-from experiments.fixtures import fixture_path, fixture_stage
-from experiments.recordings import selected_input
+from experiments.exp022.code.evidence import TrainingBank
 from libraries.hpc import __main__ as hpc
+from libraries.hpc.provenance import (
+    Stage,
+    describe_trial,
+    metadata_hashes,
+    trial_summary,
+    write_json_atomic,
+)
 
 
 @pytest.fixture
@@ -229,22 +235,28 @@ def test_worker_refuses_login_node(tmp_path, monkeypatch):
         hpc.worker(path)
 
 
+def deployment_input(repo, stage, *, inputs=None, unit_paths=None):
+    directory = repo / "experiments/exp999/data/live" / stage
+    details = describe_trial("exp999", stage, {}, inputs or {})
+    if unit_paths:
+        details["unit_paths"] = unit_paths
+    write_json_atomic(directory / "details.json", details)
+    write_json_atomic(directory / "run.json", trial_summary(details))
+    write_json_atomic(
+        directory.parent / "fingerprints.json", metadata_hashes(directory.parent)
+    )
+    return Stage.select(repo / "experiments", details["run_id"])
+
+
 @pytest.mark.parametrize("direct_only", [False, True])
 def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct_only):
-
     repo, args = deployment
-    with fixture_stage(repo, "exp999", "compute") as compute:
-        (compute.export / "result.json").write_text('{"value": 1}\n')
-        unit = "tr02/2.5hz/artificial-i/seeds/44"
-        compute.details["unit_paths"] = {"students/example": unit}
-        students = compute.directory / unit
-        students.mkdir(parents=True)
-        (students / "result.json").write_text('{"value": 3}\n')
-    source = selected_input(repo / "experiments", compute.run_id)
-    with fixture_stage(
-        repo, "exp999", "analyse", inputs={"compute": source}
-    ) as analyse:
-        (analyse.export / "numbers.json").write_text('{"value": 2}\n')
+    unit = "tr02/2.5hz/artificial-i/seeds/44"
+    compute = deployment_input(repo, "compute", unit_paths={"students/example": unit})
+    write_json_atomic(compute.directory / "result.json", {"value": 1})
+    write_json_atomic(compute.directory / unit / "result.json", {"value": 3})
+    analyse = deployment_input(repo, "analyse", inputs={"compute": compute})
+    write_json_atomic(analyse.directory / "numbers.json", {"value": 2})
     args.input = [analyse.run_id]
     args.direct_inputs_only = direct_only
     args.live = True
@@ -252,16 +264,18 @@ def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct
     hpc.deploy(args, repo)
     remote_store = Path(args.remote_dir) / "repo/experiments"
     if direct_only:
-        assert not (fixture_path(remote_store, compute.run_id)).exists()
+        assert not (remote_store / "exp999/data/live/compute").exists()
     else:
-        restored = selected_input(remote_store, compute.run_id)
+        restored = TrainingBank.select(remote_store, compute.run_id)
         assert restored.unit("students", "example") == restored.directory / unit
-        assert json.loads(restored.file("students/example/result.json").read_text()) == {"value": 3}
+        assert json.loads(
+            restored.file("students/example/result.json").read_text()
+        ) == {"value": 3}
     for identity in (
         [analyse.run_id] if direct_only else [compute.run_id, analyse.run_id]
     ):
-        original = selected_input(repo / "experiments", identity)
-        restored = selected_input(remote_store, identity, reference=original.reference)
+        original = Stage.select(repo / "experiments", identity)
+        restored = Stage.select(remote_store, identity, reference=original.reference)
         assert restored.reference == original.reference
         assert (restored.directory / "run.json").read_bytes() == (
             original.directory / "run.json"
@@ -269,10 +283,9 @@ def test_live_transfers_validated_input_ancestry(deployment, monkeypatch, direct
 
 
 def test_corrupt_input_blocks_upload_before_receipt(deployment, monkeypatch):
-
     repo, args = deployment
-    with fixture_stage(repo, "exp999", "compute") as compute:
-        (compute.export / "result.json").write_text('{"value": 1}\n')
+    compute = deployment_input(repo, "compute")
+    write_json_atomic(compute.directory / "result.json", {"value": 1})
     (compute.directory / "run.json").write_text('{"id": "invalid"}\n')
     args.input = [compute.run_id]
     args.live = True

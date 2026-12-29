@@ -47,6 +47,9 @@ Use `--source exp080/live/compute` or `--source exp080/archive/publication/compu
 where a stage accepts a source. Each stage records its identity and dependencies
 in `run.json` and the resolved settings, including recipe seeds, in `details.json`.
 Demolab's `fingerprints.json` hashes the stage records only.
+The [exp022 training bank](experiments/exp022/code/README.md#portable-compute-bundle)
+stores stage metadata and its checksum together in `run.json`, so its
+`compute/` directory can be transferred on its own.
 
 To retain a workspace, stop writers and copy it to a fresh archive name.
 Use the archive only after the copy succeeds. A failed copy may be incomplete.

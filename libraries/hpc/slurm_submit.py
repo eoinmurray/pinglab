@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from libraries.atomic import write_json_atomic
+from libraries.hpc.provenance import write_json_atomic
 
 
 def submit_pipeline(

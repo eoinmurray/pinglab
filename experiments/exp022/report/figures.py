@@ -4,6 +4,7 @@ Read selected analysis evidence; never compute new scientific measurements here.
 
 import argparse
 import fcntl
+import hashlib
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -105,6 +106,33 @@ def save(fig, name):
     plt.close(fig)
 
 
+def report_inputs(slot):
+    """Read the pinned stage IDs before drawing any of the historical panels."""
+    compute_raw = (slot / "compute/run.json").read_bytes()
+    compute = json.loads(compute_raw)
+    if compute.get("schema") == "exp022.run/v1":
+        raise ValueError("This report requires an archived exp022 bank with raster recordings")
+    fingerprints = json.loads((slot / "fingerprints.json").read_text())
+    analysis_raw = (slot / "analyse/run.json").read_bytes()
+    for stage, raw in (("compute", compute_raw), ("analyse", analysis_raw)):
+        if hashlib.sha256(raw).hexdigest() != fingerprints.get(stage):
+            raise ValueError(f"Changed {stage} fingerprint")
+    details = json.loads((slot / "compute/details.json").read_text())
+    analysis = json.loads(analysis_raw)
+    if analysis.get("schema") == "exp022.run/v1":
+        parents = analysis["depends_on"]
+    else:
+        previous = json.loads((slot / "analyse/details.json").read_text())
+        parents = [previous["inputs"]["compute"]["run_id"]]
+    if (
+        parents != [compute["id"]]
+        or details["run_id"] != compute["id"]
+        or compute["experiment"] != ROOT.parent.name
+    ):
+        raise ValueError("Analysis and compute provenance disagree")
+    return fingerprints, details
+
+
 def render(archive=None):
     import re
 
@@ -115,16 +143,7 @@ def render(archive=None):
         raise ValueError("invalid archive name")
     slot = ROOT.parent / "data" / ("archive/" + archive if archive else "live")
     with operation_lock(slot.parent if not archive else slot.parent.parent):
-        fingerprints = json.loads((slot / "fingerprints.json").read_text())
-        analysis = json.loads((slot / "analyse/details.json").read_text())
-        compute = json.loads((slot / "compute/run.json").read_text())
-        details = json.loads((slot / "compute/details.json").read_text())
-        if (
-            analysis["inputs"]["compute"]["run_id"] != compute["id"]
-            or details["run_id"] != compute["id"]
-            or compute["experiment"] != ROOT.parent.name
-        ):
-            raise ValueError("Analysis and compute provenance disagree")
+        fingerprints, details = report_inputs(slot)
         with style("slides"):
             draw(slot / "analyse")
         ref = f"{SLUG}/" + (f"archive/{archive}" if archive else "live")

@@ -10,23 +10,29 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
-from snnlab import analysis as figure_metrics
+from snnlab import sim
+from snnlab.sim.artifacts.snapshots import SNAPSHOT_SCHEMA
 
 from experiments.exp022 import code as bank_recipe
 from experiments.exp022.code import compute as exp022
-from experiments.exp022.code import recipe
-from experiments.exp022.code.analyse import (
-    _gamma_psd,
-    bank_composition,
-    measure_snapshot,
+from experiments.exp022.code import evidence, recipe
+from experiments.exp022.code.evidence import (
+    TrainingBank,
+    read_model_history,
+    read_model_weights,
 )
-from experiments.exp022.code.custom import bank as bank_io
-from experiments.exp022.code.custom import reuse, reuse_contract
-from experiments.recordings import metadata_hashes, read_recording
+from libraries.hpc.provenance import (
+    Stage,
+    file_sha256,
+    load_json,
+    tree_digest,
+    write_json_atomic,
+)
 
 CONCRETE_TIERS = (
     "standard",
@@ -37,11 +43,37 @@ CONCRETE_TIERS = (
 )
 
 
+def test_portable_bank_and_transfer_read_the_same_metadata(tmp_path):
+    slot = tmp_path / "exp022/data/live"
+    slot.mkdir(parents=True)
+    run = evidence._new_stage(slot, "compute", {}, {})
+    relative = "tr02/off/artificial-i/seeds/42"
+    run.details["models"] = {"students/example": {"path": relative}}
+    write_json_atomic(run.directory / relative / "config.json", {"seed": 42})
+    evidence._write_metadata(run)
+
+    bank = TrainingBank.select(tmp_path, "exp022/live/compute")
+    assert bank.unit("students", "example") == run.directory / relative
+    assert load_json(bank.file("students/example/config.json")) == {"seed": 42}
+    transfer = Stage.select(tmp_path, run.run_id, reference=bank.reference)
+    assert transfer.details == bank.details
+    analysis = evidence._new_stage(slot, "analyse", {}, {"compute": bank})
+    write_json_atomic(analysis.directory / "results.json", {})
+    evidence._write_metadata(analysis)
+    assert Stage.read(analysis.directory).details["inputs"] == {
+        "compute": bank.reference
+    }
+
+    changed = load_json(run.directory / "run.json")
+    changed["models"]["students/example"]["path"] = "tr02/other"
+    write_json_atomic(run.directory / "run.json", changed)
+    with pytest.raises(ValueError, match="metadata checksum"):
+        transfer.check_unchanged()
+    with pytest.raises(ValueError, match="metadata checksum"):
+        TrainingBank.read(run.directory)
+
+
 def test_compiler_limit_covers_short_batches_and_is_scoped(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from experiments.exp022.code.custom import artificial_compute
-
     before = torch.compiler.config.recompile_limit
 
     def inspect(*args, **kwargs):
@@ -50,14 +82,13 @@ def test_compiler_limit_covers_short_batches_and_is_scoped(tmp_path, monkeypatch
         assert torch.get_float32_matmul_precision() == "highest"
         raise RuntimeError("checked compiler policy")
 
-    monkeypatch.setattr(recipe, "training_settings", inspect)
+    monkeypatch.setattr(evidence, "execution_identity", inspect)
     monkeypatch.setattr(recipe, "artificial_configuration", inspect)
-    monkeypatch.setattr(exp022, "resolve_checkpoint", inspect)
     with pytest.raises(RuntimeError, match="checked compiler policy"):
-        exp022.train_cell({}, tmp_path / "cell", 60000, 50)
+        exp022.train_cell({"settings": {}}, tmp_path / "cell")
     assert torch.compiler.config.recompile_limit == before
     with pytest.raises(RuntimeError, match="checked compiler policy"):
-        artificial_compute.train_student(
+        exp022.train_student(
             None,
             SimpleNamespace(run_id="fixture"),
             {},
@@ -66,23 +97,69 @@ def test_compiler_limit_covers_short_batches_and_is_scoped(tmp_path, monkeypatch
             training_run_id="TR-01",
         )
     assert torch.compiler.config.recompile_limit == before
-    with pytest.raises(RuntimeError, match="checked compiler policy"):
-        exp022.run_inference(
-            train=tmp_path,
-            output=None,
-            attachments=None,
-            training={"seed": 42, "t_ms": 200},
-            request=dict(
-                input="snapshot",
-                checkpoint_role="final_epoch",
-                digit=0,
-                sample=0,
-                encoder_seed=42,
-                t_ms=200,
-                batch_size=1,
-            ),
+
+
+def test_configuration_is_fresh_and_independent_of_registry_lists(monkeypatch):
+    expected = recipe.configuration()
+    changed = recipe.configuration()
+    rates = [
+        row["settings"]["input_rates"]
+        for row in changed["cells"]
+        if row["training_run_id"] == "TR-06"
+    ]
+    rates[0].append(-1)
+    assert -1 not in rates[1]
+    changed["cells"][0]["settings"]["w_in"][0] = -1
+    changed["students"][0]["seed"] = -1
+    changed["validation_encoder_draws"]["draw_seeds"].clear()
+    monkeypatch.setitem(recipe.CANONICAL_CELLS[0], "name", "edited")
+    monkeypatch.setitem(recipe.STUDENT_CELLS[0], "epochs", 1)
+    assert recipe.configuration() == expected
+    assert (
+        recipe.cells_in_resource_tier("all")[0]["name"] == expected["cells"][0]["name"]
+    )
+    assert recipe.training_run_cells("TR-01")[6]["epochs"] == 10
+
+
+def test_training_grid_preserves_bank_and_training_order():
+    definition = recipe.configuration()
+    grid = recipe.training_grid(definition)
+    assert len(grid) == 123
+    assert [name for name, _ in grid.values()] == [
+        row["name"] for row in recipe.TRAINING_CELLS
+    ]
+    assert [cell["training_run_id"] for cell in definition["cells"]] == [
+        f"TR-{tr:02}"
+        for tr, size in ((1, 6), (2, 36), (3, 18), (4, 15), (5, 12), (7, 12), (6, 3))
+        for _ in range(size)
+    ]
+    assert grid["tr02", "1hz", "ping", 42] == (
+        "ping__rt1hz__seed42",
+        "tr02/1hz/ping/seeds/42",
+    )
+    for tr, condition, model, seed in grid:
+        if model == "artificial-i":
+            for parent in ("coba", "ping"):
+                assert (tr, condition, parent, seed) in grid
+    assert ("tr01", "full-mnist", "artificial-i", 44) in grid
+
+
+def test_student_defaults_follow_the_base_recipe(monkeypatch):
+    monkeypatch.setattr(recipe, "LEARNING_RATE", 0.0007)
+    definition = recipe.configuration()
+    row = definition["cells"][0]
+    assert row["settings"]["lr"] == 0.0007
+    for student in definition["students"]:
+        cfg = recipe.artificial_configuration(
+            training_run_id=student["training_run_id"],
+            rate_target_hz=student["rate_target_hz"],
+            seed=student["seed"],
         )
-    assert torch.compiler.config.recompile_limit == before
+        assert cfg["lr"] == row["settings"]["lr"]
+        assert cfg["train_images"] + cfg["validation_images"] == student["max_samples"]
+        assert cfg["epochs"] == student["epochs"] == 10
+        assert cfg["evaluation_schedule"] == "validation_initial_and_each_epoch"
+        assert "final_training_draw" not in cfg
 
 
 def test_registry_has_102_unique_cells_partitioned_once() -> None:
@@ -94,22 +171,6 @@ def test_registry_has_102_unique_cells_partitioned_once() -> None:
         for cell in recipe.cells_in_resource_tier(tier)
     ]
     assert sorted(tiered) == sorted(names)
-
-
-def test_compact_epoch_records_feed_training_summaries(tmp_path):
-    rows = [
-        {"ep": 1, "acc": 80, "rate_e": 5, "rate_i": 20, "contrast": 0.4},
-        {
-            "ep": 2,
-            "acc": 90,
-            "test_rate_e": 6,
-            "test_rate_i": 21,
-            "contrast": 0.6,
-        },
-    ]
-    (tmp_path / "metrics.json").write_text(json.dumps({"epochs": rows}))
-    assert bank_io.training_curve(tmp_path) == ([1, 2], [80.0, 90.0])
-    assert bank_io.final_rates(tmp_path) == (6.0, 21.0)
 
 
 def test_tr02_registry_uses_explicit_hz_targets() -> None:
@@ -132,18 +193,21 @@ def test_tr02_registry_uses_explicit_hz_targets() -> None:
         )
 
 
-def test_exp110_coba_damping_scope_includes_every_coba_cell() -> None:
-    replacements = reuse_contract.replacement_cells()
-    assert len(replacements) == 21
-    assert {cell["model"] for cell in replacements} == {"coba"}
-    assert {(cell["training_run_id"], cell["family"]) for cell in replacements} == {
+def test_coba_damping_covers_all_21_parent_models() -> None:
+    parents = [cell for cell in recipe.CANONICAL_CELLS if cell["model"] == "coba"]
+    expected = {f"coba__canonical__seed{seed}" for seed in recipe.SEEDS_BASELINE} | {
+        recipe.cell_name("coba", target, seed)
+        for target in recipe.RATE_TARGET_GRID_HZ
+        for seed in recipe.SEEDS_BASELINE
+    }
+    assert len(parents) == 21
+    assert {cell["name"] for cell in parents} == expected
+    assert {(cell["training_run_id"], cell["family"]) for cell in parents} == {
         ("TR-01", "canonical"),
         ("TR-02", "activity_frontier"),
     }
     assert {
-        cell["rate_target_hz"]
-        for cell in replacements
-        if cell["training_run_id"] == "TR-02"
+        cell["rate_target_hz"] for cell in parents if cell["training_run_id"] == "TR-02"
     } == {
         None,
         25.0,
@@ -152,56 +216,9 @@ def test_exp110_coba_damping_scope_includes_every_coba_cell() -> None:
         2.5,
         1.0,
     }
-    for cell in replacements:
+    for cell in parents:
         cfg = recipe.training_settings(cell, *recipe.cell_samples_epochs(cell))
         assert cfg["v_grad_dampen"] == 1000 and cfg["ei_strength"] == 0
-        contract = recipe.scientific_contract(cell, *recipe.cell_samples_epochs(cell))
-        assert contract["optimizer"]["voltage_gradient_damping_divisor"] == 1000
-
-
-def test_replacement_projection_retains_science_and_moves_execution_metadata(
-    tmp_path: Path,
-) -> None:
-    trained = tmp_path / "trained"
-    target = tmp_path / "target"
-    trained.mkdir()
-    target.mkdir()
-    history = [{"ep": 1, "samples": 10}]
-    (trained / "metrics.jsonl").write_text(json.dumps(history[0]) + "\n")
-    for directory in (trained, target):
-        (directory / "weights.pth").write_bytes(b"best")
-        (directory / "weights_final.pth").write_bytes(b"final")
-    (target / "config.json").write_text(
-        json.dumps(
-            {
-                "v_grad_dampen": 1000,
-                "ei_strength": 0,
-                "bank_id": "working",
-                "device": "cuda",
-            }
-        )
-    )
-    (target / "metrics.json").write_text(
-        json.dumps(
-            {
-                "config": {
-                    "v_grad_dampen": 1000,
-                    "ei_strength": 0,
-                    "bank_manifest_sha256": "digest",
-                },
-                "checkpoints": {},
-                "total_elapsed_s": 1.0,
-            }
-        )
-    )
-    metadata = reuse._project_new_cell(trained, target)
-    config = json.loads((target / "config.json").read_text())
-    metrics = json.loads((target / "metrics.json").read_text())
-    assert config == {"v_grad_dampen": 1000, "ei_strength": 0}
-    assert metrics["config"] == {"v_grad_dampen": 1000, "ei_strength": 0}
-    assert metrics["epochs"] == history
-    assert metadata["config.json"]["root"]["bank_id"] == "working"
-    assert metadata["metrics.json"]["config"]["bank_manifest_sha256"] == "digest"
 
 
 def test_downstream_contract_interface_is_isolated_and_fail_closed() -> None:
@@ -225,8 +242,8 @@ def test_bank_python_identity_stays_inside_environment(
     bin_dir.mkdir(parents=True)
     python = bin_dir / "python"
     python.write_text("")
-    monkeypatch.setattr(exp022.sys, "executable", str(bin_dir / "python3"))
-    assert exp022.python_executable() == str(python)
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "python3"))
+    assert evidence.python_executable() == str(python)
 
 
 def test_bank_python_identity_normalizes_parent_alias(
@@ -238,21 +255,8 @@ def test_bank_python_identity_normalizes_parent_alias(
     python.write_text("")
     alias = tmp_path / "alias"
     alias.symlink_to(tmp_path / "real", target_is_directory=True)
-    monkeypatch.setattr(
-        exp022.sys, "executable", str(alias / "venv" / "bin" / "python3")
-    )
-    assert exp022.python_executable() == str(python)
-
-
-def test_exp022_display_path_accepts_external_bank_root(tmp_path: Path) -> None:
-    external = tmp_path / "bank" / "derived"
-    assert bank_io._display_path(external) == external
-
-
-def test_training_root_must_be_explicit(monkeypatch) -> None:
-    monkeypatch.setattr(bank_io, "TRAINING_ROOT", None)
-    with pytest.raises(RuntimeError, match="training root is not configured"):
-        bank_io.training_root()
+    monkeypatch.setattr(sys, "executable", str(alias / "venv" / "bin" / "python3"))
+    assert evidence.python_executable() == str(python)
 
 
 @pytest.mark.parametrize("family,run_id", recipe.TRAINING_RUN_IDS.items())
@@ -290,76 +294,20 @@ def test_all_resolved_settings_keep_family_contract():
             assert tuple(cfg["input_rates"]) == recipe.VARIABLE_RATE_TRAINING_RATES_HZ
 
 
-def test_all_resolved_cells_have_complete_scientific_contract(tmp_path: Path) -> None:
-    contracts = []
-    for cell in recipe.CANONICAL_CELLS:
-        samples, epochs = recipe.cell_samples_epochs(cell)
-        args = recipe.training_settings(cell, samples, epochs)
-        resolved = exp022.resolved_parameters(
-            cell,
-            args,
-            samples,
-            epochs,
-            scientific_contract=recipe.scientific_contract(cell, samples, epochs),
+def test_frozen_manifest_keeps_every_production_setting(tmp_path):
+    cells, _ = evidence._manifest_registry("all")
+    for cell in cells:
+        row = evidence._manifest_row(tmp_path, cell, "runtime")
+        assert evidence._expected_config(row) == dict(
+            cell["settings"], execution_digest="runtime"
         )
-        contract = resolved["scientific_contract"]
-        contracts.append(contract)
-        assert contract["input"]["channels"] == 784
-        assert contract["topology"] == {
-            "excitatory_neurons": 1024,
-            "inhibitory_neurons": 256,
-            "output_neurons": 10,
-            "output_population": "spiking_lif",
-            "ei_loop_enabled": cell["model"] != "coba",
-        }
-        assert contract["dynamics"]["tau_ampa_ms"] == 2.0
-        assert contract["constraints"]["dales_law"] is True
-        assert contract["optimizer"]["weight_decay"] == 0.0
-        assert contract["optimizer"]["gradient_clip_norm"] == 1.0
-        assert contract["dataset"]["optimizer_train_samples"] == round(samples * 0.9)
-        assert contract["dataset"]["validation_samples"] == samples - round(
-            samples * 0.9
-        )
-        assert contract["dataset"]["official_test_samples"] == 10000
-        assert contract["dataset"]["official_test_used_during_training"] is False
-        if cell["family"] == "variable_rate":
-            assert contract["input"]["rate_hz"] is None
-            assert contract["input"]["rate_distribution_hz"] == list(
-                recipe.VARIABLE_RATE_TRAINING_RATES_HZ
-            )
-        else:
-            assert contract["input"]["rate_hz"] == 25.0
-            assert contract["input"]["rate_distribution_hz"] is None
-
-    assert len(contracts) == 102
-
-
-def test_every_production_setting_has_a_saved_scientific_projection(
-    tmp_path: Path,
-) -> None:
-    for cell in recipe.CANONICAL_CELLS:
-        samples, epochs = recipe.cell_samples_epochs(cell)
-        args = recipe.training_settings(cell, samples, epochs)
-        parameters = exp022.resolved_parameters(
-            cell,
-            args,
-            samples,
-            epochs,
-            scientific_contract=recipe.scientific_contract(cell, samples, epochs),
-        )
-        row = {"parameters": parameters}
-        expected = exp022._expected_config(row)
-        assert expected
 
 
 def test_cuda_policy_for_base_models_and_students():
-    from experiments.exp022.code.custom import artificial_compute
-
     cfg = recipe.artificial_configuration(device="cuda")
     for policy in (
         exp022.base_performance("cuda:0"),
-        artificial_compute.performance(cfg),
-        artificial_compute.performance(cfg, calibration=True),
+        exp022.student_performance(cfg),
     ):
         assert policy.compile_mode == "default"
         assert policy.cuda_graphs == "auto"
@@ -367,15 +315,14 @@ def test_cuda_policy_for_base_models_and_students():
     assert exp022.base_performance("cuda").fused_optimizer == "off"
     assert cfg["microbatch_size"] is None
     for cell in recipe.CANONICAL_CELLS:
-        contract = recipe.scientific_contract(cell, *recipe.cell_samples_epochs(cell))
-        assert contract["optimizer"]["batch_size"] == 256
-        assert contract["optimizer"]["microbatch_size"] is None
+        settings = recipe.training_settings(cell, *recipe.cell_samples_epochs(cell))
+        assert settings["batch_size"] == 256
 
 
 def test_fine_timestep_keeps_the_partial_batch_and_one_update_per_batch():
     cell = recipe.cells_in_resource_tier("fine_dt")[0]
-    contract = recipe.scientific_contract(cell, *recipe.cell_samples_epochs(cell))
-    cfg = dict(contract["optimizer"], dataset_split=contract["dataset"])
+    cfg = recipe.training_settings(cell, *recipe.cell_samples_epochs(cell))
+    cfg["dataset_split"] = {"optimizer_train_samples": 6300}
     # Each epoch ends with a single 156-image batch.
     counts = dict(
         effective_batch_size=256,
@@ -393,7 +340,7 @@ def test_fine_timestep_keeps_the_partial_batch_and_one_update_per_batch():
 def test_validator_rejects_each_resolved_scientific_config_mismatch(
     tmp_path: Path,
 ) -> None:
-    cell = recipe.PLANNED_VARIABLE_RATE_CELLS[0]
+    cell = recipe.VARIABLE_RATE_CELLS[0]
     samples, epochs = 100, 2
     args = recipe.training_settings(cell, samples, epochs)
     row = {
@@ -401,16 +348,10 @@ def test_validator_rejects_each_resolved_scientific_config_mismatch(
         "training_run_id": cell["training_run_id"],
         "resource_tier": "variable_rate",
         "output_directory": str(tmp_path / "cells" / cell["name"]),
-        "parameters": exp022.resolved_parameters(
-            cell,
-            args,
-            samples,
-            epochs,
-            scientific_contract=recipe.scientific_contract(cell, samples, epochs),
-        ),
+        "parameters": evidence.resolved_parameters(cell, args),
     }
     directory = _write_valid_cell(row)
-    expected = exp022._expected_config(row)
+    expected = evidence._expected_config(row)
     original = json.loads((directory / "config.json").read_text())
     for key, value in expected.items():
         mutated = dict(original)
@@ -423,21 +364,21 @@ def test_validator_rejects_each_resolved_scientific_config_mismatch(
         else:
             mutated[key] = f"{value}-mismatch"
         (directory / "config.json").write_text(json.dumps(mutated))
-        result = exp022.validate_cell(row, load_checkpoint=False)
+        result = evidence.validate_cell(row, load_checkpoint=False)
         assert not result["valid"], key
         assert any(f"config {key} mismatch" in reason for reason in result["reasons"])
         (directory / "config.json").write_text(json.dumps(original))
 
 
 def _manifest_cell(tmp_path, *, epochs=2, samples=100):
-    cell = recipe.PLANNED_VARIABLE_RATE_CELLS[0]
+    cell = recipe.VARIABLE_RATE_CELLS[0]
     return {
         "name": cell["name"],
         "training_run_id": "TR-06",
         "resource_tier": "variable_rate",
         "output_directory": str(tmp_path / "cells" / cell["name"]),
-        "parameters": exp022.resolved_parameters(
-            cell, recipe.training_settings(cell, samples, epochs), samples, epochs
+        "parameters": evidence.resolved_parameters(
+            cell, recipe.training_settings(cell, samples, epochs)
         ),
     }
 
@@ -445,37 +386,16 @@ def _manifest_cell(tmp_path, *, epochs=2, samples=100):
 def _write_valid_cell(row: dict) -> Path:
     directory = Path(row["output_directory"])
     directory.mkdir(parents=True, exist_ok=True)
-    expected = exp022._expected_config(row)
+    expected = evidence._expected_config(row)
     identity = {
         "training_cell_name": row["name"],
         "training_run_id": row["training_run_id"],
         "bank_resolved_parameters": row["parameters"],
     }
-    roles = ("W_in", "W_out", "W_EE_1", "W_EI_1", "W_IE_1", "W_II_1")
-    initialization = {
-        role: {
-            "distribution": "lower_clamped_normal",
-            "zeros_remain_trainable": True,
-            "requested_initial_zero_fraction": (
-                expected.get("w_in_initial_zero_fraction", 0.0)
-                if role == "W_in"
-                else 0.0
-            ),
-            "statistics": {"n_parameters": 1},
-        }
-        for role in roles
-    }
-    config = {**expected, **identity, "weight_initialization": initialization}
-    (directory / "config.json").write_text(json.dumps(config))
-    epochs = row["parameters"]["epochs"]
-    samples = round(row["parameters"]["max_samples"] * 0.9)
-    (directory / "metrics.jsonl").write_text(
-        "\n".join(
-            json.dumps({"ep": epoch, "samples": samples, "acc": 10.0})
-            for epoch in range(1, epochs + 1)
-        )
-        + "\n"
-    )
+    config = dict(expected, **identity, microbatch_size=None)
+    write_json_atomic(directory / "config.json", config)
+    epochs = expected["epochs"]
+    samples = round(expected["max_samples"] * (1 - recipe.VALIDATION_FRACTION))
     state = {
         "W_ff.0": torch.ones(784, 1024),
         "W_ff.1": torch.ones(1024, 10),
@@ -493,38 +413,369 @@ def _write_valid_cell(row: dict) -> Path:
         "best_validation": {
             "filename": "weights.pth",
             "epoch": 1,
-            "sha256": exp022.sha256_file(directory / "weights.pth"),
+            "sha256": file_sha256(directory / "weights.pth"),
         },
         "final_epoch": {
             "filename": "weights_final.pth",
             "epoch": epochs,
-            "sha256": exp022.sha256_file(directory / "weights_final.pth"),
+            "sha256": file_sha256(directory / "weights_final.pth"),
         },
     }
     (directory / "metrics.json").write_text(
         json.dumps(
             {
                 **identity,
-                "config": {**expected, "weight_initialization": initialization},
+                "config": config,
                 "best_epoch": 1,
                 "checkpoints": checkpoints,
-                "weight_final": {role: {"zero_fraction": 0.0} for role in roles},
+                "epochs": [
+                    dict(epoch=i, samples=samples) for i in range(1, epochs + 1)
+                ],
             }
         )
     )
     return directory
 
 
+def test_checkpoint_writer_preserves_roles_and_tensor_bits(tmp_path):
+    selected = {"W_ff.0": torch.tensor([[0.0, -0.0]]), "W_ee.1": torch.zeros(12, 12)}
+    final = {"W_ff.0": torch.tensor([[0.0, 1e-38]]), "W_ee.1": torch.zeros(12, 12)}
+    records = evidence.save_checkpoints(
+        tmp_path, best_epoch=7, selected=selected, epochs=50, final=final
+    )
+    write_json_atomic(
+        tmp_path / "metrics.json",
+        {
+            "training_cell_name": "example",
+            "best_epoch": 7,
+            "config": {"epochs": 50},
+            "checkpoints": records,
+        },
+    )
+    for role, filename, epoch, state in (
+        ("best_validation", "weights.pth", 7, selected),
+        ("final_epoch", "weights_final.pth", 50, final),
+    ):
+        pin = evidence.resolve_checkpoint(tmp_path, role)
+        assert pin["path"] == tmp_path / filename and pin["epoch"] == epoch
+        restored = torch.load(pin["path"], map_location="cpu", weights_only=True)
+        _assert_same_bits(restored, state)
+        assert restored["W_ee.1"].untyped_storage().nbytes() == 4
+        assert restored["W_ff.0"].is_contiguous()
+    with pytest.raises(ValueError, match="FP32"):
+        evidence.save_checkpoints(
+            tmp_path,
+            best_epoch=1,
+            selected={"W_ff.0": torch.ones(1, 1).bfloat16()},
+            epochs=2,
+            final=final,
+        )
+
+
+def _assert_same_bits(restored, original):
+    assert restored.keys() == original.keys()
+    for name, value in original.items():
+        assert restored[name].dtype == value.dtype == torch.float32
+        assert torch.equal(
+            restored[name].contiguous().view(torch.int32),
+            value.contiguous().view(torch.int32),
+        )
+
+
+def _save_snapshot(directory, bundle, parameters, *, stage="end"):
+    snapshot = sim.RunSnapshot(
+        dict(
+            schema=SNAPSHOT_SCHEMA,
+            kind="train",
+            stage=stage,
+            network=bundle.graph,
+            graph_digest=bundle.manifest["graph_digest"],
+            execution={},
+        ),
+        parameters,
+    )
+    sim.write_run_snapshot(directory / stage, snapshot)
+    return snapshot
+
+
+def _check_export(directory, identity, payload, expected):
+    evidence._write_model(directory, identity, *payload)
+    assert {p.name for p in directory.iterdir()} == {
+        "config.json",
+        "weights.pt",
+        "history.csv",
+    }
+    config = load_json(directory / "config.json")
+    states = read_model_weights(directory, config)
+    for role, original in expected.items():
+        _assert_same_bits(states[role], original)
+    return read_model_history(directory, config)
+
+
+def _export_parent(root, cell, kind, execution):
+    """Build distinct selected and final checkpoints without running the network."""
+    source = root / "native" / kind
+    source.mkdir(parents=True)
+    settings = cell["settings"]
+    bundle = recipe.author_network(settings)
+    final = exp022.initial_draws(settings)
+    final["input_to_E.weight"][0, 0] = 0.125
+    selected = {**final, "input_to_E.weight": final["input_to_E.weight"] + 1}
+    states = {
+        "best_validation": evidence.export_tensors(selected, settings),
+        "final_epoch": evidence.export_tensors(final, settings),
+    }
+    epochs = settings["epochs"]
+    evidence.save_checkpoints(
+        source,
+        best_epoch=1,
+        selected=states["best_validation"],
+        epochs=epochs,
+        final=states["final_epoch"],
+    )
+    for stage, params in (("training", final), ("best-validation", selected)):
+        evidence.save_bundle(bundle, source / stage / "network.bundle")
+        _save_snapshot(source / stage, bundle, params)
+    with pytest.raises(FileExistsError):
+        evidence.save_bundle(bundle, source / "training/network.bundle")
+    config = dict(
+        settings,
+        dataset_split={"official_test_used_during_training": False},
+        validation_encoder_draws=recipe.validation_protocol(),
+        graph_digest=bundle.manifest["graph_digest"],
+        realized_presentation_duration_ms=settings["t_ms"],
+    )
+    write_json_atomic(source / "config.json", config)
+    rows = [
+        dict(
+            epoch=i,
+            train_loss=1,
+            val_loss=i / 100,
+            val_accuracy_pct=81.0,
+            val_e_hz=2.0,
+            val_i_hz=1.0,
+            grad_norm=0.25,
+        )
+        for i in range(1, epochs + 1)
+    ]
+    write_json_atomic(
+        source / "metrics.json",
+        dict(
+            execution,
+            config=config,
+            best_epoch=1,
+            total_elapsed_s=1,
+            epochs=rows,
+        ),
+    )
+    directory = root / "portable" / kind
+    history = _check_export(
+        directory,
+        dict(name=cell["name"], model=kind),
+        evidence._base_payload(source, cell),
+        states,
+    )
+    assert history == rows
+    return directory, config, final
+
+
+def _student_checkpoints(source, student, initial, cfg):
+    """Write two genuine SNNLab checkpoints with distinct synthetic trainable weights."""
+    updates = (cfg["train_images"] + cfg["batch_size"] - 1) // cfg["batch_size"]
+    checkpoints = {}
+    for name, epoch in (("best", 4), ("final", cfg["epochs"])):
+        params = {
+            k: v + epoch if k in recipe.ARTIFICIAL_TRAINABLE else v
+            for k, v in initial.items()
+        }
+        checkpoints[name] = sim.TrainingCheckpoint(
+            graph_digest=student.manifest["graph_digest"],
+            training_digest="fixture",
+            completed_updates=epoch * updates,
+            data_state=dict(epoch=epoch, batch=0),
+            execution_protocol={},
+            initialization={},
+            parameters=params,
+            optimizer_state={},
+            rng_state=torch.get_rng_state(),
+        )
+        sim.save_training_checkpoint(source / f"{name}.checkpoint", checkpoints[name])
+    end = _save_snapshot(source / "training", student, checkpoints["final"].parameters)
+    evidence.save_selected_snapshot(
+        SimpleNamespace(
+            selected_checkpoint=checkpoints["best"], snapshots={"end": end}
+        ),
+        source / "best-validation",
+    )
+    assert not end.metadata["execution"]
+    selected = load_json(source / "best-validation/end/snapshot.json")
+    assert selected["execution"] == dict(
+        role="best_validation", completed_updates=4 * updates, selected_epoch=4
+    )
+    return dict(
+        best_validation=checkpoints["best"].parameters,
+        final_epoch=checkpoints["final"].parameters,
+    )
+
+
+def _student_metrics(cfg, execution):
+    count = cfg["train_images"] + cfg["validation_images"]
+    return dict(
+        execution,
+        training_seconds=1,
+        selection_record={"epoch": 4},
+        calibration=dict(
+            images=count,
+            max_mean_error=0,
+            max_sd_error=0,
+            poisson_rate_hz=evidence.rate_summary(np.ones((count, 1)), cfg),
+        ),
+        epochs=[
+            dict(
+                epoch=i,
+                validation_accuracy=0.81,
+                validation_cross_entropies={"objective[0]": abs(i - 4)},
+                observations={"validation": {"population_rates_hz": {"E": 2}}},
+            )
+            for i in range(cfg["epochs"] + 1)
+        ],
+    )
+
+
+@pytest.mark.parametrize("run_id", ["TR-01", "TR-02"])
+def test_portable_parent_and_student_weights(tmp_path, monkeypatch, run_id):
+    """Round-trip tiny native artifacts for a matched trio, with synthetic metrics."""
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Storage tests must not run a network")
+
+    monkeypatch.setattr(sim, "train", forbidden)
+    monkeypatch.setattr(sim, "simulate", forbidden)
+    monkeypatch.setattr(sim.GraphExecutor, "forward", forbidden)
+    for name, size in (
+        ("N_INPUT", 8),
+        ("N_EXCITATORY", 4),
+        ("N_INHIBITORY", 2),
+        ("N_OUTPUT", 3),
+    ):
+        monkeypatch.setattr(recipe, name, size)
+    execution = dict(
+        precision=dict(
+            requested="highest",
+            observed=[
+                dict(device="cuda", policy="highest", matmul="highest", autocast="off")
+            ],
+        ),
+        performance=dict(
+            resolved=dict(device="cuda", compile_mode="default", cuda_graphs="auto")
+        ),
+    )
+    cfg = recipe.artificial_configuration(training_run_id=run_id, device="cuda")
+    cells = {c["name"]: c for c in recipe.configuration()["cells"]}
+    parents, configs, final = {}, {}, {}
+    for kind in ("ping", "coba"):
+        parents[kind], configs[kind], final[kind] = _export_parent(
+            tmp_path, cells[cfg[kind + "_cell"]], kind, execution
+        )
+    cfg.update(
+        source_configurations=configs,
+        dataset_sha256={"pixels": "fixture", "labels": "fixture"},
+    )
+    source = tmp_path / "native/student"
+    source.mkdir()
+    student = recipe.artificial_author_network(cfg)
+    teacher = recipe.artificial_author_network(cfg, teacher=True)
+    run = SimpleNamespace(export=source, details={})
+    evidence.save_student_networks(run, student, teacher)
+    for name in ("teacher", "network"):
+        assert (source / f"{name}-circuit.svg").stat().st_size > 0
+    assert run.details["scientific_artifacts"]["snapshot_stages"] == {
+        "training": ["start", "end"],
+        "teacher": ["start"],
+        "best-validation": ["end"],
+    }
+    _save_snapshot(source / "teacher", teacher, final["ping"], stage="start")
+    initial = {**final["coba"], "artificial_to_E.weight": torch.ones(1, cfg["n_e"])}
+    _save_snapshot(source / "training", student, initial, stage="start")
+
+    expected = _student_checkpoints(source, student, initial, cfg)
+    metrics = _student_metrics(cfg, execution)
+    write_json_atomic(source / "native-metrics.json", metrics)
+    directory = tmp_path / "portable/artificial-i"
+    history = _check_export(
+        directory,
+        dict(model="artificial-i"),
+        evidence._student_payload(source, cfg, execution, parents),
+        expected,
+    )
+    assert [row["epoch"] for row in history] == list(range(11))
+    assert all(
+        r["val_i_hz"] is r["train_loss"] is r["grad_norm"] is None for r in history
+    )
+    config = load_json(directory / "config.json")
+    assert config["calibration"] == metrics["calibration"]
+    for kind, parent in parents.items():
+        pin = load_json(parent / "config.json")["checkpoints"]["final_epoch"]
+        assert config["parents"][kind] == dict(
+            pin, name=cfg[kind + "_cell"], role="final_epoch"
+        )
+    with pytest.raises(ValueError, match="Cannot reconstruct"):
+        evidence._check_graph(source / "teacher.bundle", student)
+    with pytest.raises(ValueError, match="Unexpected ping parent"):
+        evidence._student_payload(
+            source, cfg, execution, dict(parents, ping=parents["coba"])
+        )
+    states = read_model_weights(directory, config)
+    states["final_epoch"]["input_to_E.weight"][0, 0] += 1
+    torch.save(states, directory / "weights.pt")
+    with pytest.raises(ValueError, match="Changed weights file"):
+        read_model_weights(directory, config)
+    config["weights_sha256"] = file_sha256(directory / "weights.pt")
+    with pytest.raises(ValueError, match="Changed final_epoch"):
+        read_model_weights(directory, config)
+
+
+def test_compact_history_keeps_an_epoch_zero_winner(tmp_path):
+    directory = tmp_path / "student"
+    states = {
+        name: {"weight": torch.ones(1, 1)}
+        for name in ("best_validation", "final_epoch")
+    }
+    rows = [(epoch, None, 1.0, 85.0, 0.0, None, None) for epoch in range(11)]
+    evidence._write_model(
+        directory,
+        {"model": "artificial-i"},
+        {"settings": {"epochs": 10}},
+        rows,
+        states,
+        0,
+    )
+    config = load_json(directory / "config.json")
+    path = directory / "history.csv"
+    history = path.read_text()
+    assert history.splitlines()[1] == "0,,1.0,85.0,0.0,,"
+    for changed in (
+        history.replace("0,,1.0", "0,0,1.0", 1),
+        history.replace("85.0", "nan", 1),
+        history.replace("85.0", "84.0", 1),
+        history.replace("0.0,,", "0.0,", 1),
+        history.replace("0,,1.0", "1,,1.0", 1),
+    ):
+        path.write_text(changed)
+        with pytest.raises(ValueError):
+            read_model_history(directory, config)
+
+
 def test_validator_states_and_valid_checkpoint(tmp_path: Path) -> None:
     row = _manifest_cell(tmp_path)
-    assert exp022.validate_cell(row)["state"] == "missing"
+    assert evidence.validate_cell(row)["state"] == "missing"
     directory = Path(row["output_directory"])
     directory.mkdir(parents=True)
     (directory / "config.json").write_text("{}")
-    assert exp022.validate_cell(row)["state"] == "partial"
+    assert evidence.validate_cell(row)["state"] == "partial"
     directory.rename(tmp_path / "discarded")
     _write_valid_cell(row)
-    assert exp022.validate_cell(row) == {
+    assert evidence.validate_cell(row) == {
         "valid": True,
         "state": "complete",
         "reasons": [],
@@ -542,11 +793,11 @@ def test_validator_recognizes_w_ff_readout_without_named_output_key(
     assert "b_out" not in checkpoint
     torch.save(checkpoint, directory / "weights.pth")
     metrics = json.loads((directory / "metrics.json").read_text())
-    metrics["checkpoints"]["best_validation"]["sha256"] = exp022.sha256_file(
+    metrics["checkpoints"]["best_validation"]["sha256"] = file_sha256(
         directory / "weights.pth"
     )
     (directory / "metrics.json").write_text(json.dumps(metrics))
-    assert exp022.validate_cell(row) == {
+    assert evidence.validate_cell(row) == {
         "valid": True,
         "state": "complete",
         "reasons": [],
@@ -559,21 +810,21 @@ def test_validator_rejects_corrupt_mismatched_and_short_history(tmp_path: Path) 
     (directory / "weights.pth").write_bytes(b"not a checkpoint")
     assert any(
         "checkpoint load failed" in reason
-        for reason in exp022.validate_cell(row)["reasons"]
+        for reason in evidence.validate_cell(row)["reasons"]
     )
     _write_valid_cell(row)
     config = json.loads((directory / "config.json").read_text())
     config["seed"] = 44
     (directory / "config.json").write_text(json.dumps(config))
     assert any(
-        "seed mismatch" in reason for reason in exp022.validate_cell(row)["reasons"]
+        "seed mismatch" in reason for reason in evidence.validate_cell(row)["reasons"]
     )
     config["seed"] = 42
     (directory / "config.json").write_text(json.dumps(config))
-    (directory / "metrics.jsonl").write_text(
-        json.dumps({"ep": 1, "samples": 100}) + "\n"
-    )
-    assert any("epoch 2" in reason for reason in exp022.validate_cell(row)["reasons"])
+    metrics = load_json(directory / "metrics.json")
+    metrics["epochs"].pop()
+    write_json_atomic(directory / "metrics.json", metrics)
+    assert any("epoch 2" in reason for reason in evidence.validate_cell(row)["reasons"])
 
 
 def test_preserve_partial_never_overwrites(tmp_path: Path) -> None:
@@ -581,7 +832,7 @@ def test_preserve_partial_never_overwrites(tmp_path: Path) -> None:
     directory = Path(row["output_directory"])
     directory.mkdir(parents=True)
     (directory / "broken.txt").write_text("evidence")
-    preserved = exp022.preserve_partial(directory)
+    preserved = evidence.preserve_partial(directory)
     assert (
         preserved is not None and (preserved / "broken.txt").read_text() == "evidence"
     )
@@ -591,33 +842,32 @@ def test_preserve_partial_never_overwrites(tmp_path: Path) -> None:
 def _fake_native_attempt(tmp_path, monkeypatch):
     row = _manifest_cell(tmp_path)
     manifest = _attempt_manifest(tmp_path, row)
-    monkeypatch.setattr(exp022, "_checked_bank_manifest", lambda _: manifest)
-    monkeypatch.setattr(exp022, "_gpu_metadata", lambda: {})
+    monkeypatch.setattr(evidence, "checked_bank_manifest", lambda _: manifest)
+    monkeypatch.setattr(evidence, "_gpu_metadata", dict)
     monkeypatch.setattr(exp022.sim.NetworkSnapshot, "read", lambda *a, **k: None)
 
-    def fake_train(spec, directory, samples, epochs):
+    def fake_train(spec, directory):
+        assert spec["settings"] == row["parameters"]["settings"]
         _write_valid_cell(dict(row, output_directory=str(directory)))
-        cfg = exp022.load_json(directory / "config.json")
+        cfg = load_json(directory / "config.json")
         cfg.update(
             executor="snnlab.sim.train",
             graph_digest="fixture",
             precision="highest",
             validation_encoder_draws=recipe.validation_protocol(),
         )
-        exp022.write_json_atomic(directory / "config.json", cfg)
-        metrics = exp022.load_json(directory / "metrics.json")
+        write_json_atomic(directory / "config.json", cfg)
+        metrics = load_json(directory / "metrics.json")
         metrics["precision"] = dict(
             requested="highest",
             observed=[
                 dict(device="cuda", policy="highest", matmul="highest", autocast="off")
             ],
         )
-        exp022.write_json_atomic(directory / "metrics.json", metrics)
+        write_json_atomic(directory / "metrics.json", metrics)
         for stage in ("training", "best-validation"):
             for f in ("network.bundle/manifest.json", "end/snapshot.json"):
-                exp022.write_json_atomic(
-                    directory / stage / f, {"graph_digest": "fixture"}
-                )
+                write_json_atomic(directory / stage / f, {"graph_digest": "fixture"})
 
     monkeypatch.setattr(exp022, "train_cell", fake_train)
     assert exp022._train_bank_cell(tmp_path / "bank.json", row["name"]) == 0
@@ -629,7 +879,7 @@ def test_status_identifies_retry_cells(tmp_path, monkeypatch):
     manifest["cells"].append(
         dict(row, name="missing", output_directory=str(tmp_path / "cells/missing"))
     )
-    status = exp022.summarize_status(manifest)
+    status = evidence.summarize_status(manifest)
     assert status["counts"] == {"complete": 1, "missing": 1}
     assert status["retry_cells"] == ["missing"]
 
@@ -637,29 +887,29 @@ def test_status_identifies_retry_cells(tmp_path, monkeypatch):
 def test_bank_worker_does_not_touch_valid_cell(tmp_path, monkeypatch):
     manifest, row = _fake_native_attempt(tmp_path, monkeypatch)
     directory = Path(row["output_directory"])
-    before = exp022.tree_digest(directory)
+    before = tree_digest(directory)
     monkeypatch.setattr(
         exp022, "train_cell", lambda *a: pytest.fail("duplicate training")
     )
     assert exp022._train_bank_cell(tmp_path / "bank.json", row["name"]) == 0
-    assert exp022.tree_digest(directory) == before
+    assert tree_digest(directory) == before
     # Crash after directory rename but before the success status was recorded.
-    status = exp022.status_path(manifest, row["name"])
+    status = evidence.status_path(manifest, row["name"])
     status.unlink()
-    assert exp022.summarize_status(manifest)["retry_cells"] == [row["name"]]
+    assert evidence.summarize_status(manifest)["retry_cells"] == [row["name"]]
     assert exp022._train_bank_cell(tmp_path / "bank.json", row["name"]) == 0
-    assert exp022.tree_digest(directory) == before
-    assert exp022.completed_result(manifest, row) == exp022.load_json(status)
+    assert tree_digest(directory) == before
+    assert evidence.completed_result(manifest, row) == load_json(status)
     # Crash after sealing the attempt but before promotion.
-    attempt_id = exp022.load_json(status)["attempt_id"]
+    attempt_id = load_json(status)["attempt_id"]
     directory.rename(tmp_path / "attempts" / row["name"] / attempt_id / row["name"])
     status.unlink()
     assert exp022._train_bank_cell(tmp_path / "bank.json", row["name"]) == 0
-    assert exp022.tree_digest(directory) == before
+    assert tree_digest(directory) == before
     (directory / "weights_final.pth").write_bytes(b"corrupt")
-    assert not exp022.result_status(manifest, row)["valid"]
+    assert not evidence.result_status(manifest, row)["valid"]
     with pytest.raises(ValueError, match="payload"):
-        exp022.completed_result(manifest, row)
+        evidence.completed_result(manifest, row)
 
 
 def _attempt_manifest(tmp_path: Path, row: dict) -> dict:
@@ -670,78 +920,96 @@ def _attempt_manifest(tmp_path: Path, row: dict) -> dict:
         "repository": {"commit": "deadbeef", "dirty": False},
         "bank_root": str(tmp_path),
         "cells": [row],
-        "_runtime_commands": {row["name"]: ["tool", "train"]},
     }
 
 
 def test_running_cell_is_reported_and_excluded_from_retry(tmp_path: Path) -> None:
     row = _manifest_cell(tmp_path)
     manifest = _attempt_manifest(tmp_path, row)
-    record, lock = exp022.acquire_attempt(manifest, row)
-    status = exp022.summarize_status(manifest, load_checkpoint=False)
+    record, lock = evidence.acquire_attempt(manifest, row)
+    status = evidence.summarize_status(manifest, load_checkpoint=False)
     assert status["cells"][0]["state"] == "running"
     assert status["retry_cells"] == []
-    exp022.status_path(manifest, row["name"]).unlink()
-    lock_only_status = exp022.summarize_status(manifest, load_checkpoint=False)
+    evidence.status_path(manifest, row["name"]).unlink()
+    lock_only_status = evidence.summarize_status(manifest, load_checkpoint=False)
     assert lock_only_status["cells"][0]["state"] == "running"
     assert lock_only_status["retry_cells"] == []
-    exp022.release_attempt(lock, record["attempt_id"])
+    evidence.release_attempt(lock, record["attempt_id"])
+
+
+def test_slurm_attempt_waits_for_explicit_recovery(tmp_path, monkeypatch):
+    row = _manifest_cell(tmp_path)
+    manifest = _attempt_manifest(tmp_path, row)
+    monkeypatch.setenv("SLURM_JOB_ID", "1234")
+    record, lock = evidence.acquire_attempt(manifest, row)
+    record["pid"] = 999_999_999
+    write_json_atomic(evidence.status_path(manifest, row["name"]), record)
+
+    def unexpected_query(*args, **kwargs):
+        pytest.fail("Bank status must not query Slurm for individual jobs")
+
+    monkeypatch.setattr(evidence.subprocess, "run", unexpected_query)
+    status = evidence.summarize_status(manifest, load_checkpoint=False)
+    assert status["cells"][0]["state"] == "running"
+    assert status["retry_cells"] == status["recoverable_cells"] == []
+    with pytest.raises(RuntimeError, match="unresolved Slurm attempt lock"):
+        evidence.acquire_attempt(manifest, row)
+    assert lock.exists()
 
 
 def test_duplicate_attempt_cannot_move_live_output(tmp_path: Path, monkeypatch) -> None:
     row = _manifest_cell(tmp_path)
     manifest = _attempt_manifest(tmp_path, row)
-    record, lock = exp022.acquire_attempt(manifest, row)
+    record, lock = evidence.acquire_attempt(manifest, row)
     directory = Path(row["output_directory"])
     directory.mkdir(parents=True)
-    evidence = directory / "live.txt"
-    evidence.write_text("still writing")
-    monkeypatch.setattr(exp022, "_checked_bank_manifest", lambda _path: manifest)
+    live_file = directory / "live.txt"
+    live_file.write_text("still writing")
+    monkeypatch.setattr(evidence, "checked_bank_manifest", lambda _path: manifest)
     with pytest.raises(RuntimeError, match="active attempt"):
         exp022._train_bank_cell(tmp_path / "bank.json", row["name"])
-    assert evidence.read_text() == "still writing"
+    assert live_file.read_text() == "still writing"
     assert not (tmp_path / "failed").exists()
-    exp022.release_attempt(lock, record["attempt_id"])
+    evidence.release_attempt(lock, record["attempt_id"])
 
 
 def test_stale_attempt_requires_explicit_recovery(tmp_path: Path) -> None:
     row = _manifest_cell(tmp_path)
     manifest = _attempt_manifest(tmp_path, row)
-    record, lock = exp022.acquire_attempt(manifest, row)
-    status_file = exp022.status_path(manifest, row["name"])
+    record, lock = evidence.acquire_attempt(manifest, row)
+    status_file = evidence.status_path(manifest, row["name"])
     stale = json.loads(status_file.read_text())
     stale["pid"] = 999_999_999
-    exp022.atomic_json(status_file, stale)
-    status = exp022.summarize_status(manifest, load_checkpoint=False)
+    write_json_atomic(status_file, stale)
+    status = evidence.summarize_status(manifest, load_checkpoint=False)
     assert status["cells"][0]["state"] == "stale"
     assert status["retry_cells"] == []
     assert status["recoverable_cells"] == [row["name"]]
-    with pytest.raises(RuntimeError, match="use --recover-stale"):
-        exp022.acquire_attempt(manifest, row)
-    recovered, recovered_lock = exp022.acquire_attempt(
-        manifest, row, recover_stale=True
-    )
+    with pytest.raises(RuntimeError, match="stale attempt lock"):
+        evidence.acquire_attempt(manifest, row)
+    evidence.release_attempt(lock, "different owner")
+    assert lock.exists()
+    evidence.release_attempt(lock, record["attempt_id"])
+    recovered, recovered_lock = evidence.acquire_attempt(manifest, row)
+    assert recovered["previous_attempt"] == stale
     assert recovered["attempt_id"] != record["attempt_id"]
-    exp022.release_attempt(recovered_lock, recovered["attempt_id"])
-    lock.unlink(missing_ok=True)
+    evidence.release_attempt(recovered_lock, recovered["attempt_id"])
 
 
 def test_failed_native_training_without_metrics_records_failure(tmp_path, monkeypatch):
-    from experiments.exp022.code import compute as training
-
     row = _manifest_cell(tmp_path)
     manifest = _attempt_manifest(tmp_path, row)
-    monkeypatch.setattr(exp022, "_checked_bank_manifest", lambda _: manifest)
-    monkeypatch.setattr(exp022, "_gpu_metadata", lambda: {"available": False})
+    monkeypatch.setattr(evidence, "checked_bank_manifest", lambda _: manifest)
+    monkeypatch.setattr(evidence, "_gpu_metadata", lambda: {"available": False})
 
     def fail(*args):
         raise RuntimeError("native training failed")
 
-    monkeypatch.setattr(training, "train_cell", fail)
+    monkeypatch.setattr(exp022, "train_cell", fail)
     with pytest.raises(RuntimeError, match="native training failed"):
         exp022._train_bank_cell(tmp_path / "bank.json", row["name"])
     assert (
-        json.loads(exp022.status_path(manifest, row["name"]).read_text())["state"]
+        json.loads(evidence.status_path(manifest, row["name"]).read_text())["state"]
         == "failed"
     )
 
@@ -753,10 +1021,10 @@ def test_preserve_partial_avoids_timestamp_collision(
     directory = Path(row["output_directory"])
     directory.mkdir(parents=True)
     (directory / "evidence").write_text("new")
-    monkeypatch.setattr(exp022, "utc_now", lambda: "2026-08-11T00:00:00+00:00")
+    monkeypatch.setattr(evidence, "utc_now", lambda: "2026-08-11T00:00:00+00:00")
     occupied = tmp_path / "failed" / row["name"] / "2026-08-11T00-00-00+00-00"
     occupied.mkdir(parents=True)
-    preserved = exp022.preserve_partial(directory)
+    preserved = evidence.preserve_partial(directory)
     assert preserved is not None
     assert preserved.name.endswith("-1")
     assert (preserved / "evidence").read_text() == "new"
@@ -765,30 +1033,110 @@ def test_preserve_partial_avoids_timestamp_collision(
 def _write_checked_manifest(
     tmp_path: Path, monkeypatch, tier: str = "variable_rate"
 ) -> Path:
-    monkeypatch.setattr(exp022, "git_identity", lambda _repo: ("deadbeef", False))
+    monkeypatch.setattr(evidence, "git_identity", lambda _repo: ("deadbeef", False))
     monkeypatch.setattr(
-        exp022,
+        evidence,
         "lock_identity",
         lambda _repo: {"path": "uv.lock", "sha256": "lock"},
     )
-    from experiments.exp022.code import compute as training
-
-    monkeypatch.setattr(training, "execution_identity", lambda: {"fixture": True})
-    cells = recipe.cells_in_resource_tier(tier)
-    payload = exp022.create_manifest(
-        repo=exp022.REPO,
+    monkeypatch.setattr(evidence, "execution_identity", lambda: {"fixture": True})
+    payload = evidence.create_manifest(
+        repo=evidence.REPO,
         bank_root=tmp_path,
         bank_id="checked",
-        cells=cells,
-        tier_for=recipe.cell_resource_tier,
-        samples_epochs=recipe.cell_samples_epochs,
-        build_settings=recipe.training_settings,
-        scientific_contract_for=recipe.scientific_contract,
         selection_tier=tier,
     )
     path = tmp_path / "bank.json"
-    exp022.write_manifest(path, payload)
+    evidence.write_manifest(path, payload)
     return path
+
+
+def test_execution_identity_pins_training_and_evidence_sources(tmp_path, monkeypatch):
+    raw = tmp_path / "MNIST/raw"
+    raw.mkdir(parents=True)
+    for split in ("train", "t10k"):
+        for field in ("images-idx3", "labels-idx1"):
+            (raw / f"{split}-{field}-ubyte").write_bytes(b"fixture")
+    monkeypatch.setenv("PINGLAB_DATASET_CACHE", str(tmp_path))
+    identity = evidence.execution_identity()
+    assert identity["training_source"] == file_sha256(Path(exp022.__file__))
+    for module in (evidence, recipe, exp022.concurrent_compute, evidence.provenance):
+        assert identity["helper_source"][module.__name__] == file_sha256(
+            Path(module.__file__)
+        )
+
+
+def test_compute_help_shows_selection_and_hides_internal_workers(capsys):
+    with pytest.raises(SystemExit) as exc:
+        exp022.main(["--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--bank MANIFEST" in help_text and "--seed" in help_text
+    assert "--bank-train-" not in help_text
+
+
+def test_bank_commands_match_worker_and_attempt_record(tmp_path, monkeypatch):
+    path = _write_checked_manifest(tmp_path, monkeypatch, tier="all")
+    manifest = evidence.checked_bank_manifest(path)
+    assert manifest == evidence.load_manifest(path)
+    calls = []
+
+    def record(bank, name, *, student):
+        calls.append((bank, name, student))
+        return 0
+
+    monkeypatch.setattr(exp022, "_train_bank_cell", record)
+    for row in [*manifest["cells"], *evidence.student_rows(manifest)]:
+        command = evidence.run_record_base(manifest, row)["command"]
+        assert command[1:3] == ["-m", exp022.__name__]
+        student = row["resource_tier"] == "student"
+        if not student:
+            assert command == row["command"]
+        assert exp022.main(command[3:]) == 0
+        assert calls[-1] == (path, row["name"], student)
+    assert len(calls) == 123
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--bank-train-cell", "base"],
+        ["--list", "--bank-train-student", "student"],
+        ["--bank", "bank.json", "--bank-train-cell", "base", "--seed", "42"],
+        ["--bank", "bank.json", "--bank-train-student", "student", "--retry-only"],
+        [
+            "--bank",
+            "bank.json",
+            "--bank-train-cell",
+            "base",
+            "--bank-train-student",
+            "student",
+        ],
+    ],
+)
+def test_bank_worker_rejects_mixed_modes(args):
+    with pytest.raises(SystemExit) as exc:
+        exp022.main(args)
+    assert exc.value.code == 2
+
+
+def test_retired_shortcut_cannot_start_production(tmp_path, monkeypatch):
+    path = _write_checked_manifest(tmp_path, monkeypatch)
+    monkeypatch.setenv("PINGLAB_NB022_PLUMBING", "1")
+    with pytest.raises(ValueError, match="epoch-50"):
+        evidence.checked_bank_manifest(path)
+    with pytest.raises(ValueError, match="epoch-50"):
+        exp022.main()
+
+
+def test_bank_rejects_symlinked_output(tmp_path, monkeypatch):
+    path = _write_checked_manifest(tmp_path, monkeypatch)
+    row = evidence.load_manifest(path)["cells"][0]
+    output = Path(row["output_directory"])
+    output.parent.mkdir()
+    output.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(SystemExit, match="escapes"):
+        evidence.checked_bank_manifest(path)
 
 
 @pytest.mark.parametrize(
@@ -796,6 +1144,8 @@ def _write_checked_manifest(
     [
         "command",
         "command_shell",
+        "profile",
+        "settings",
         "output_directory",
         "required_outputs",
         "duplicate",
@@ -808,13 +1158,17 @@ def test_checked_manifest_rejects_rehashed_executable_mutations(
     mutation: str,
 ) -> None:
     path = _write_checked_manifest(tmp_path, monkeypatch)
-    exp022._checked_bank_manifest(path)
-    payload = exp022.load_manifest(path)
+    evidence.checked_bank_manifest(path)
+    payload = evidence.load_manifest(path)
     payload.pop("manifest_sha256")
     if mutation == "command":
         payload["cells"][0]["command"][-1] = "tampered"
     elif mutation == "command_shell":
         payload["cells"][0]["command_shell"] += " --tampered"
+    elif mutation == "profile":
+        payload["profile"] = "partial"
+    elif mutation == "settings":
+        payload["cells"][0]["parameters"]["settings"]["epochs"] = 2
     elif mutation == "output_directory":
         payload["cells"][0]["output_directory"] = str(tmp_path.parent / "escape")
     elif mutation == "required_outputs":
@@ -823,9 +1177,9 @@ def test_checked_manifest_rejects_rehashed_executable_mutations(
         payload["cells"].append(dict(payload["cells"][0]))
     else:
         payload["cells"].pop()
-    exp022.write_manifest(path, payload)
+    evidence.write_manifest(path, payload)
     with pytest.raises(SystemExit):
-        exp022._checked_bank_manifest(path)
+        evidence.checked_bank_manifest(path)
 
 
 def test_bank_creation_refuses_existing_destination(
@@ -833,11 +1187,21 @@ def test_bank_creation_refuses_existing_destination(
 ) -> None:
     root = tmp_path / "bank"
     root.mkdir()
-    evidence = root / "keep.txt"
-    evidence.write_text("existing work")
+    live_file = root / "keep.txt"
+    live_file.write_text("existing work")
+    monkeypatch.setattr(exp022, "production_runtime", lambda cache: None)
     with pytest.raises(SystemExit, match="already exists"):
-        exp022._handle_bank_cli(["--bank-create", str(root)])
-    assert evidence.read_text() == "existing work"
+        exp022.main(["--bank-create", str(root)])
+    assert live_file.read_text() == "existing work"
+
+
+def test_selected_model_cannot_read_a_different_mnist_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("PINGLAB_DATASET_CACHE", str(tmp_path))
+    monkeypatch.setattr(
+        exp022, "load_dataset", lambda *a, **k: pytest.fail("unexpected MNIST read")
+    )
+    with pytest.raises(ValueError, match="/tmp/mnist"):
+        exp022.load_mnist()
 
 
 def test_hpc_array_uses_frozen_cells_and_shared_wrapper(tmp_path: Path) -> None:
@@ -845,7 +1209,7 @@ def test_hpc_array_uses_frozen_cells_and_shared_wrapper(tmp_path: Path) -> None:
 
     manifest = dict(
         cells=recipe.CANONICAL_CELLS,
-        students=recipe.ARTIFICIAL_CELLS,
+        students=recipe.STUDENT_CELLS,
         campaign_id="bank",
         compute_run_id="run",
         manifest_sha256="hash",
@@ -855,7 +1219,8 @@ def test_hpc_array_uses_frozen_cells_and_shared_wrapper(tmp_path: Path) -> None:
         ("tr01", "0-5%6"),
         ("parents", "6-41%8"),
         ("sweeps", "42-101%10"),
-        ("students", "0-17%8"),
+        ("students", "105-122%8"),
+        ("tr01_students", "102-104%3"),
     ]:
         command = hpc.command(plan, tmp_path / "plan.json", stage)
         assert f"--array={spec}" in command
@@ -867,7 +1232,7 @@ def test_hpc_array_uses_frozen_cells_and_shared_wrapper(tmp_path: Path) -> None:
             "--mem=32G",
             "--no-requeue",
         } <= set(command)
-    assert str(exp022.REPO / "libraries/hpc/slurm-stage.sbatch") in command
+    assert str(evidence.REPO / "libraries/hpc/slurm-stage.sbatch") in command
     assert command[-1] == "exp022"
 
 
@@ -877,7 +1242,7 @@ def test_mnist_link_helper_accepts_existing_concurrent_and_stale_links(
     cache = tmp_path / "cache"
     (cache / "MNIST").mkdir(parents=True)
     link = tmp_path / "mnist"
-    helper = exp022.REPO / "libraries" / "hpc" / "ensure-mnist-link.sh"
+    helper = evidence.REPO / "libraries" / "hpc" / "ensure-mnist-link.sh"
     command = [str(helper), str(cache), str(link)]
 
     def start_workers():
@@ -914,7 +1279,7 @@ def test_wilkes_modules_load_in_sanitized_environment(tmp_path: Path) -> None:
     initializer.write_text(
         'module() { printf "%s\\n" "$*" >> "$EXP022_MODULE_CALLS"; }\n'
     )
-    helper = exp022.REPO / "libraries" / "hpc" / "load-wilkes-modules.sh"
+    helper = evidence.REPO / "libraries" / "hpc" / "load-wilkes-modules.sh"
     subprocess.run(
         [
             "env",
@@ -953,91 +1318,14 @@ def test_file_entrypoints_resolve_from_an_external_directory(entrypoint, tmp_pat
     assert "usage:" in completed.stdout
 
 
-"""Physical-time checks for the collection's nonintegral analysis bins."""
-
-
-def periodic_raster(dt, period_ms=30.0, duration_ms=1800.0):
-    raster = np.zeros((round(duration_ms / dt), 10), dtype=bool)
-    events = np.rint(np.arange(0, duration_ms, period_ms) / dt).astype(int)
-    raster[events] = True
-    return raster
-
-
-@pytest.mark.parametrize("dt", [0.05, 0.1, 0.2, 0.3, 0.6])
-def test_spectrum_reports_physical_frequency_across_timestep_grid(dt):
-    frequencies, power, peak = _gamma_psd(periodic_raster(dt), dt)
-    assert frequencies.shape == power.shape
-    assert peak == pytest.approx(1000 / 30, abs=0.7)
-
-
-@pytest.mark.parametrize("dt", [0.1, 0.3, 0.6])
-def test_autocorrelation_lags_and_scalar_lookup_use_physical_time(dt):
-    raster = periodic_raster(dt)
-    lags, ac = figure_metrics.spike_autocorrelogram(raster, dt, max_lag_ms=60)
-    window = (lags >= 20) & (lags <= 40)
-    peak_lag = lags[window][np.argmax(ac[window])]
-    assert peak_lag == pytest.approx(30, abs=1.2)
-    # IEI bins remain physical milliseconds and can differ from the AC bins.
-    result = figure_metrics.rhythmicity_scalars(
-        lags, ac, np.array([30.0]), np.array([1]), bio_lag_ms=30.0
-    )
-    expected = ac[round(30 / (lags[1] - lags[0]))]
-    assert result["biophysical"] == expected
-    assert result["iei_anchored"] == expected
-
-
-@pytest.mark.parametrize("dt,steps", [(0.1, 2000), (0.3, 666), (0.6, 333)])
-def test_snapshot_rate_integral_preserves_spike_counts_in_partial_bin(
-    tmp_path, dt, steps
-):
-    spikes = np.zeros((steps, 2), dtype=bool)
-    spikes[-1] = True
-    source, destination = tmp_path / "recording.npz", tmp_path / "rasters.npz"
-    np.savez(source, spk_e=spikes, spk_i=spikes, dt=np.float32(dt))
-    measure_snapshot(source, destination)
-    with np.load(destination) as measured:
-        assert measured["bin_widths_ms"].sum() == pytest.approx(steps * dt)
-        assert len(measured["bin_widths_ms"]) == 200
-        assert measured["bin_widths_ms"][-1] == pytest.approx(1.0 if dt == 0.1 else 0.8)
-        for population in ("e", "i"):
-            integrated = (
-                np.sum(measured[f"{population}_rate"] * measured["bin_widths_ms"])
-                / 1000
-            )
-            assert integrated == pytest.approx(1.0)
-            assert measured[f"{population}_hz"] == pytest.approx(1000 / (steps * dt))
-
-
-def test_bank_composition_rejects_overlap_or_missing_cells():
-    record = {
-        "inputs": {"retained_bank": {"run_id": "source", "payload_digest": "digest"}},
-        "bank_reuse": {
-            "plan": {
-                "reused_cells": ["old"],
-                "new_cells": ["new"],
-                "diagnostic_policy": "regenerate_all",
-            }
-        },
-    }
-    result = bank_composition(record, {"old", "new"})
-    assert result["reused_cells"] == result["new_cells"] == 1
-    with pytest.raises(ValueError, match="partition"):
-        bank_composition(record, {"old", "new", "missing"})
-    record["bank_reuse"]["plan"]["new_cells"].append("old")
-    with pytest.raises(ValueError, match="partition"):
-        bank_composition(record, {"old", "new"})
-
-
-def test_exp022_planned_bank_targets_exp082() -> None:
-    cells = bank_recipe.PLANNED_VARIABLE_RATE_CELLS
+def test_variable_rate_registry() -> None:
+    cells = bank_recipe.VARIABLE_RATE_CELLS
     assert [cell["name"] for cell in cells] == [
         "ping__variable_rate__seed42",
         "ping__variable_rate__seed43",
         "ping__variable_rate__seed44",
     ]
-    assert all(cell["consumer"] == "exp082" for cell in cells)
     assert all(cell["readout"] == "spike-count" for cell in cells)
-    assert all(cell["status"] == "ready_to_train" for cell in cells)
     assert all(cell["training_run_id"] == "TR-06" for cell in cells)
     assert all(
         tuple(cell["input_rates_hz"]) == bank_recipe.VARIABLE_RATE_TRAINING_RATES_HZ
@@ -1047,7 +1335,7 @@ def test_exp022_planned_bank_targets_exp082() -> None:
 
 
 def test_exp022_variable_rate_settings():
-    cell = bank_recipe.PLANNED_VARIABLE_RATE_CELLS[0]
+    cell = bank_recipe.VARIABLE_RATE_CELLS[0]
     cfg = bank_recipe.training_settings(cell, 7000, 50)
     assert (
         cfg["readout_mode"] == "spike-count"
@@ -1089,31 +1377,6 @@ def test_training_run_ids_match_documented_families() -> None:
     }
 
 
-def test_completed_cell_artifacts_are_stamped_with_training_run_id(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    cell = bank_recipe.PLANNED_VARIABLE_RATE_CELLS[0]
-    directory = tmp_path / cell["name"]
-    directory.mkdir()
-    (directory / "config.json").write_text('{"mode": "train"}\n')
-    (directory / "metrics.json").write_text('{"config": {"epochs": 50}}\n')
-    monkeypatch.setitem(
-        exp022._stamp_training_run_identity.__globals__,
-        "cell_dir",
-        lambda _name: directory,
-    )
-
-    exp022._stamp_training_run_identity(cell)
-
-    config = exp022.json.loads((directory / "config.json").read_text())
-    metrics = exp022.json.loads((directory / "metrics.json").read_text())
-    assert config["training_run_id"] == "TR-06"
-    assert config["training_cell_name"] == cell["name"]
-    assert metrics["training_run_id"] == "TR-06"
-    assert metrics["config"]["training_run_id"] == "TR-06"
-
-
 @pytest.fixture
 def toy_mnist(monkeypatch):
     """Fabricated inputs, dimensions and weights. Never open the MNIST cache."""
@@ -1146,16 +1409,15 @@ def toy_mnist(monkeypatch):
 
     monkeypatch.setattr(recipe, "training_settings", small)
     monkeypatch.setattr(
-        exp022,
+        evidence,
         "execution_identity",
         lambda: {"versions": {}, "runtime": {}, "dataset_files": {}},
     )
     pixels = np.random.default_rng(42).uniform(0.45, 1, (30, 16)).astype(np.float32)
     labels = np.arange(30, dtype=np.int64) % 3
 
-    def load(name, **kwargs):
-        if kwargs.get("evaluation_only"):
-            return None, pixels[:3], None, labels[:3]
+    def load(name):
+        assert name == "mnist"
         return pixels, labels
 
     monkeypatch.setattr(exp022, "load_dataset", load)
@@ -1197,47 +1459,50 @@ def test_native_training_snapshots_capture_final_and_selected_weights(
     monkeypatch.setenv("PINGLAB_DEVICE", device)
     cell = next(c for c in recipe.CANONICAL_CELLS if c["name"] == name)
     directory = tmp_path / "native-training"
-    exp022.train_cell(cell, directory, 30, 2)
+    exp022.train_cell(
+        dict(cell, settings=recipe.training_settings(cell, 30, 2)), directory
+    )
+    config = load_json(directory / "config.json")
+    metrics = load_json(directory / "metrics.json")
+    for record in (config, metrics, metrics["config"]):
+        assert record["training_run_id"] == cell["training_run_id"]
+        assert record["training_cell_name"] == name
     settings = recipe.training_settings(cell, 30, 2)
-    settings["execution_digest"] = exp022.execution_digest(exp022.execution_identity())
+    settings["execution_digest"] = evidence.manifest_hash(evidence.execution_identity())
     row = dict(
         name=name,
         training_run_id=cell["training_run_id"],
         resource_tier=recipe.cell_resource_tier(cell),
         output_directory=str(directory),
-        parameters=exp022.resolved_parameters(
-            cell, settings, 30, 2, recipe.scientific_contract(cell, 30, 2)
-        ),
+        parameters=evidence.resolved_parameters(cell, settings),
     )
     manifest = dict(
         bank_id="fixture", manifest_sha256="hash", repository={"commit": "test"}
     )
-    exp022._stamp_bank_identity(directory, manifest, row)
-    assert exp022.validate_cell(row)["valid"]
+    evidence._stamp_bank_identity(directory, manifest, row)
+    assert evidence.validate_cell(row)["valid"]
     if device == "cuda":
-        exp022._validate_output(manifest, row, directory, full=True)
+        evidence._validate_output(manifest, row, directory, full=True)
     metrics = json.loads((directory / "metrics.json").read_text())
     cfg = metrics["config"]
     rows = metrics["epochs"]
-    assert rows == [
-        json.loads(line)
-        for line in (directory / "metrics.jsonl").read_text().splitlines()
-    ]
-    assert [row["ep"] for row in rows] == [1, 2]
+    assert [row["epoch"] for row in rows] == [1, 2]
     counts = metrics["protocol"]["batch_counts"]
     assert counts["optimizer_updates"] == 14 and counts["examples"] == 54
     assert counts["effective_batch_size"] == 4
     assert counts["microbatches"] == 14 and counts["microbatch_size"] == 4
     assert (
         metrics["best_epoch"]
-        == min(rows, key=lambda row: (row["test_loss"], -row["acc"], row["ep"]))["ep"]
+        == min(rows, key=lambda r: (r["val_loss"], -r["val_accuracy_pct"], r["epoch"]))[
+            "epoch"
+        ]
     )
     assert metrics["precision"]["observed"][0]["autocast"] == "off"
     assert torch.device(cfg["device"]).type == device
     perf = metrics["performance"]
     assert perf["requested"]["precision"] == "highest"
     if device == "cuda":
-        exp022.precision.require_cuda_report(metrics["precision"])
+        evidence.require_cuda_report(metrics["precision"])
         assert perf["resolved"]["compile_mode"] == "default"
         replay = perf["resolved"]["cuda_graphs"]
         assert replay["selected"] == "cuda_graphs", replay
@@ -1248,26 +1513,17 @@ def test_native_training_snapshots_capture_final_and_selected_weights(
     assert metrics["protocol"]["validation"]["draw_seeds"] == list(
         recipe.VALIDATION_DRAW_SEEDS
     )
-    assert metrics["init"].keys() >= {"rate_e", "rate_i", "contrast"}
+    assert "reference_probe" not in cfg
+    assert not {"init", "end"} & metrics.keys()
     for row in rows:
-        assert row["samples"] == 27 and row["grad_norm_updates"] == 7
-        assert row["grad_norm_max"] >= row["grad_norm"] >= 0
-        assert row["test_loss"] == pytest.approx(
-            np.mean([d["test_loss"] for d in row["validation_draws"]])
-        )
-        assert row["acc"] == pytest.approx(
-            100 * sum(d["n_correct"] for d in row["validation_draws"]) / 9
-        )
-        assert [d["n_total"] for d in row["validation_draws"]] == [3, 3, 3]
-        if cfg["input_rates"]:
-            bins = row["test_output_by_input_rate"]
-            assert sum(b["n_samples"] for b in bins) == 9
-            assert {b["rate_hz"] for b in bins} <= set(cfg["input_rates"])
+        assert row["samples"] == 27 and row["grad_norm"] >= 0
+        assert min(row["val_e_hz"], row["val_i_hz"], row["val_loss"]) >= 0
+        assert 0 <= row["val_accuracy_pct"] <= 100
     for prefix, filename in [
         ("training", "weights_final.pth"),
         ("best-validation", "weights.pth"),
     ]:
-        expected = exp022.checkpoint_tensors(directory / filename, cfg)
+        expected = evidence.checkpoint_tensors(directory / filename, cfg)
         snapshot = directory / prefix / "end"
         metadata = json.loads((snapshot / "snapshot.json").read_text())
         assert metadata["stage"] == "end"
@@ -1275,49 +1531,229 @@ def test_native_training_snapshots_capture_final_and_selected_weights(
         with np.load(snapshot / "parameters.npz") as arrays:
             for param, spec in metadata["parameters"].items():
                 np.testing.assert_array_equal(
-                    arrays[spec["key"]], expected[exp022.PARAMETERS[param]].numpy()
+                    arrays[spec["key"]], expected[evidence.PARAMETERS[param]].numpy()
                 )
-    probe = tmp_path / "probe"
-    request = recipe.diagnostic_request(cfg, cell)
-    exp022.run_inference(
-        train=directory,
-        output=probe,
-        attachments=tmp_path / "scratch",
-        training=cfg,
-        request=request,
-    )
-    assert exp022.portable.check_probe(probe, cfg)[0] == 0
-    assert (probe / "inference/start/snapshot.json").exists()
-    probe_metrics = json.loads((probe / "metrics.json").read_text())
-    probe_precision = probe_metrics["precision"]
-    assert probe_precision["observed"]
-    if device == "cuda":
-        exp022.precision.require_cuda_report(probe_precision)
-        assert probe_metrics["performance"]["resolved"]["compile_mode"] == "default"
-        assert probe_metrics["performance"]["requested"]["cuda_graphs"] == "auto"
+    assert not (directory / "probe").exists()
     assert not list(directory.rglob("train.npz")) and not list(
         directory.rglob("validation.npz")
     )
-    for subdir, source, mode in (
-        (directory / "training/end", "weights_final.pth", "identity"),
-        (directory / "best-validation/end", "weights.pth", "identity"),
-        (probe / "inference/start", "weights_final.pth", "probe"),
-    ):
-        original = (subdir / "parameters.npz").read_bytes()
-        assert exp022.portable_snapshots.reference_snapshot(
-            tmp_path, subdir, directory / source, mode, recipe.ARTIFICIAL_MAPPING
+
+
+def test_base_history_checks_draws_and_preserves_unpenalised_loss():
+    cfg = dict(
+        seed=42,
+        epochs=1,
+        dataset_split=dict(optimizer_train_samples=3, validation_samples=2),
+    )
+    seeds = recipe.VALIDATION_DRAW_SEEDS
+
+    def protocol(root, draws):
+        return dict(
+            batch_encoding=dict(
+                schema="snnlab.batch-encoding/v1",
+                streams=dict(spike_encoding=root, rate_selection=root, epoch_order=42),
+                draw_seeds=list(draws),
+            )
         )
-        restored = tmp_path / "restored" / subdir.parent.name
-        exp022.portable_snapshots.restore_snapshot(tmp_path, subdir, restored)
-        assert (restored / "parameters.npz").read_bytes() == original
-        snapshot = exp022.sim.NetworkSnapshot.read(restored, parameters=True)
-        assert set(snapshot.load_parameters()) == set(exp022.PARAMETERS)
+
+    row = dict(
+        epoch=1,
+        train_examples=3,
+        dropped_examples=0,
+        validation_loss=2.1,
+        validation_cross_entropies={"objective[0]": 0.6},
+        validation_accuracy=0.5,
+        validation_draws=[
+            dict(draw_index=i, seed=seed, sample_count=2)
+            for i, seed in enumerate(seeds)
+        ],
+        observations=dict(
+            validation=dict(sample_count=6, population_rates_hz=dict(E=1, I=3)),
+            gradients=dict(
+                global_pre_clip_l2_norm=dict(status="ok", updates=2, mean=0.75)
+            ),
+        ),
+    )
+    result = SimpleNamespace(
+        selected_checkpoint=SimpleNamespace(data_state={"epoch": 1}),
+        metrics=dict(
+            execution_protocol=protocol(42, [42]),
+            validation_protocol=protocol(0, seeds),
+            history_coverage={"complete": True},
+            epochs=[{"epoch": 0}, row],
+            updates=[dict(epoch=1, loss=loss) for loss in (1, 2)],
+        ),
+    )
+    assert exp022.observations.history(result, cfg) == [
+        dict(
+            epoch=1,
+            samples=3,
+            train_loss=1.5,
+            val_loss=0.6,
+            val_accuracy_pct=50,
+            val_e_hz=1,
+            val_i_hz=3,
+            grad_norm=0.75,
+        )
+    ]
+    row["validation_draws"].pop()
+    with pytest.raises(ValueError, match="draw set"):
+        exp022.observations.history(result, cfg)
+
+
+def test_calibration_keeps_only_inputs_and_summary(tmp_path, monkeypatch):
+    """Feed fabricated teacher outputs through the fitter, including a short batch."""
+
+    cfg = recipe.artificial_configuration(
+        train_images=2,
+        validation_images=1,
+        calibration_batch_size=2,
+        n_e=2,
+        n_i=1,
+        duration_ms=0.3,
+        inhibition_prehistory_ms=0,
+    )
+    traces = torch.tensor(
+        [
+            [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]],
+            [[1.0, 0.0], [2.0, 0.0], [3.0, 0.0]],
+            [[2.0, 0.0], [3.0, 0.0], [4.0, 0.0]],
+        ]
+    )
+
+    def teacher(*args, batch_offset=0, **kwargs):
+        trace = traces[:, batch_offset : batch_offset + 2]
+        return SimpleNamespace(
+            model=object(),
+            outputs=dict(g_ping=trace, i_count=torch.ones(trace.shape[1], 1)),
+        )
+
+    monkeypatch.setattr(exp022.concurrent_compute, "native", teacher)
+    monkeypatch.setattr(exp022.concurrent_compute, "forward", teacher)
+    monkeypatch.setattr(
+        exp022, "sensory_device", lambda pixels, *args: torch.zeros(3, len(pixels), 784)
+    )
+    rates, amplitude, summary = exp022.calibrate_dataset(
+        None, None, np.zeros((3, 784)), np.arange(3), cfg, tmp_path / "teacher"
+    )
+    assert not list(tmp_path.iterdir())
+    assert rates.shape == amplitude.shape == (3, 2)
+    assert np.all(rates[:, 1] == 0) and np.all(amplitude[:, 1] == 0)
+    assert set(summary) == {
+        "images",
+        "max_mean_error",
+        "max_sd_error",
+        "poisson_rate_hz",
+    }
+    assert evidence.student_calibration({"calibration": summary}, cfg) == summary
+    assert (
+        summary["poisson_rate_hz"]["train"]["max"]
+        < summary["poisson_rate_hz"]["validation"]["max"]
+    )
+
+
+@pytest.mark.parametrize(
+    "run_id,nt,n", [("TR-01", 54000, 60000), ("TR-02", 6300, 7000)]
+)
+def test_calibration_summary_and_parent_split(run_id, nt, n):
+    cfg = recipe.artificial_configuration(training_run_id=run_id)
+    ids = np.arange(n)[::-1]
+    split = dict(
+        optimizer_train_samples=nt,
+        validation_samples=n - nt,
+        train_ids_sha256=evidence.array_digest(ids[:nt].astype("<i8")),
+        validation_ids_sha256=evidence.array_digest(ids[nt:].astype("<i8")),
+        official_test_used_during_training=False,
+    )
+    cfg["source_configurations"] = {
+        k: {"dataset_split": dict(split)} for k in ("coba", "ping")
+    }
+    evidence.check_parent_split(cfg, ids[:nt], ids[nt:])
+    with pytest.raises(ValueError, match="Different MNIST split"):
+        evidence.check_parent_split(cfg, ids[:nt][::-1], ids[nt:])
+    rates = np.ones((n, 2), dtype=np.float64)
+    rates[nt:] *= 2
+    summary = dict(
+        images=n,
+        max_mean_error=0,
+        max_sd_error=1e-8,
+        poisson_rate_hz=evidence.rate_summary(rates, cfg),
+    )
+    assert evidence.student_calibration({"calibration": summary}, cfg) == summary
+    assert summary["poisson_rate_hz"]["train"]["mean"] == 1
+    assert summary["poisson_rate_hz"]["validation"]["mean"] == 2
+    for change in (
+        dict(images=n - 1),
+        dict(max_mean_error=0.1),
+        dict(max_sd_error=float("nan")),
+    ):
+        with pytest.raises(ValueError, match="calibration"):
+            evidence.student_calibration({"calibration": dict(summary, **change)}, cfg)
+
+
+def test_student_calibration_preserves_moments_and_silence():
+    cfg = recipe.artificial_configuration(n_e=2)
+    target = np.array([[0.1, 0.0], [0.2, 0.0], [0.6, 0.0]])
+    rates, amplitudes, mean_error, sd_error = exp022.calibrate(target, cfg, 42)
+    assert rates[1] == amplitudes[1] == 0
+    mean, sd = evidence.poisson_expected_moments(rates, amplitudes, cfg)
+    np.testing.assert_allclose(mean, target.mean(0), rtol=1e-6)
+    np.testing.assert_allclose(sd, target.std(0), rtol=1e-6)
+    assert max(mean_error, sd_error) <= 1e-6
+    with pytest.raises(ValueError, match="Unsupported inhibition"):
+        recipe.artificial_configuration(inhibition_method="count_matched_timing_v2")
+    with pytest.raises(ValueError, match="encoding_method"):
+        recipe.artificial_configuration(encoding_method="unknown")
+
+
+@pytest.mark.parametrize(
+    "phase,coordinate",
+    [("train", {"epoch": 3}), ("validation", {"draw": 1})],
+)
+def test_student_encoder_preserves_draw_and_synaptic_state(
+    monkeypatch, phase, coordinate
+):
+    cfg = recipe.artificial_configuration(n_e=2)
+    arrays = dict(
+        features=np.zeros((3, 784), dtype=np.uint8),
+        poisson_rate_hz=np.arange(6).reshape(3, 2),
+        amplitude=np.ones((3, 2)),
+    )
+    selected = [2, 0]
+    context = SimpleNamespace(phase=phase, epoch=2, draw_seed=1, sample_ids=[99, 14])
+    events, conductance, pending = (
+        torch.zeros(1, 2, 2),
+        torch.ones(2, 2),
+        torch.ones(1, 2, 2),
+    )
+
+    def private_input(rates, amplitudes, indices, settings, device, **kwargs):
+        assert kwargs == coordinate
+        np.testing.assert_array_equal(indices, context.sample_ids)
+        np.testing.assert_array_equal(rates, arrays["poisson_rate_hz"][selected])
+        np.testing.assert_array_equal(amplitudes, arrays["amplitude"][selected])
+        return events, conductance, pending
+
+    monkeypatch.setattr(exp022, "artificial_device", private_input)
+    monkeypatch.setattr(exp022, "sensory_device", lambda *args: torch.zeros(1, 2, 784))
+    batch = exp022.encode_native(
+        arrays,
+        selected,
+        dt_ms=cfg["dt_ms"],
+        channels=784,
+        seed=42,
+        config={"recipe": cfg, "signature": "fixture"},
+        context=context,
+    )
+    assert batch.inputs["artificial"] is events
+    assert batch.initial_state.conductances["artificial_to_E"] is conductance
+    assert batch.initial_state.input_histories["artificial"] is pending
 
 
 def test_full_mnist_students_share_the_canonical_split_and_no_penalty_protocol():
-    from experiments.exp022.code.custom import artificial_compute as ac
-    from libraries.rerun_evidence import training_paths
     from sklearn.model_selection import train_test_split
+
+    from experiments.exp022.code.recipe import training_paths
 
     labels = np.arange(60000) % 10
     for run_id, size in (("TR-01", 60000), ("TR-02", 7000)):
@@ -1329,14 +1765,16 @@ def test_full_mnist_students_share_the_canonical_split_and_no_penalty_protocol()
         expected = train_test_split(
             pool, test_size=size // 10, random_state=42, stratify=labels[pool]
         )
-        actual = ac.source_indices(labels, run_id)
+        actual = exp022.source_indices(labels, run_id)
         for saved, generated in zip(expected, actual, strict=True):
             np.testing.assert_array_equal(saved, generated)
     cells = recipe.training_run_cells("TR-01")
     assert len(cells) == 9
     assert list(cells[6:]) == recipe.TR01_ARTIFICIAL_CELLS
-    definition = recipe.configuration(tr01_students=True)
+    definition = recipe.configuration()
+    assert definition["schema"] == "exp022.recipe/v12"
     paths = training_paths(definition)
+    assert len(paths) == 123 and not any(p.endswith("/probe") for p in paths.values())
     for seed, row in zip((42, 43, 44), cells[6:], strict=True):
         cfg = recipe.artificial_configuration(
             training_run_id="TR-01", seed=seed, device="cuda"
@@ -1352,15 +1790,18 @@ def test_full_mnist_students_share_the_canonical_split_and_no_penalty_protocol()
         assert cfg["rate_target_hz"] is None and cfg["rate_penalty"] == 0
         assert cfg["epochs"] == 10 and cfg["validation_draws"] == 3
         assert (
-            cfg["precision"] == "highest" and ac.performance(cfg).cuda_graphs == "auto"
+            cfg["precision"] == "highest"
+            and exp022.student_performance(cfg).cuda_graphs == "auto"
         )
         assert cfg["compile_mode"] == "default" and cfg["microbatch_size"] is None
         for model in ("ping", "coba"):
             parent = recipe.training_run_cell("TR-01", model=model, seed=seed)
             settings = recipe.training_settings(parent, 60000, 50)
-            ac.validate_source_configuration(settings, cfg)
+            evidence.validate_source_configuration(settings, cfg)
             with pytest.raises(ValueError):
-                ac.validate_source_configuration(dict(settings, max_samples=7000), cfg)
+                evidence.validate_source_configuration(
+                    dict(settings, max_samples=7000), cfg
+                )
     for bad in (
         dict(rate_target_hz=1),
         dict(train_images=6300),
@@ -1383,7 +1824,7 @@ def test_tr02_ends_with_eighteen_matched_students():
     assert len(runs) == 54
     assert {c["family"] for c in runs[:36]} == {"activity_frontier"}
     cells = runs[36:]
-    assert list(cells) == recipe.configuration()["students"]
+    assert list(cells) == recipe.ARTIFICIAL_CELLS
     assert [(c["rate_target_hz"], c["seed"]) for c in cells] == [
         (target, seed) for target in (None, 25, 10, 5, 2.5, 1) for seed in (42, 43, 44)
     ]
@@ -1395,23 +1836,10 @@ def test_tr02_ends_with_eighteen_matched_students():
     assert recipe.cell_samples_epochs(cells[0]) == (7000, 10)
     with pytest.raises(ValueError, match="source-pinned"):
         recipe.training_settings(cells[0], 7000, 50)
-    with pytest.raises(ValueError, match="recorded artificial_configuration"):
-        recipe.scientific_contract(cells[0], 7000, 50)
-    actual = [c["name"] for c in recipe.TRAINING_CELLS]
-    assert len(set(actual)) == len(actual) == 123
-    assert len(recipe.cells_for_names(actual)) == 123
-    legacy = [
-        c["name"]
-        for c in recipe.TRAINING_CELLS
-        if c["model"] != "coba_artificial"
-        or (c["seed"] == 42 and c["training_run_id"] == "TR-02")
-    ]
-    assert len(recipe.cells_for_names(legacy)) == 108
-    with pytest.raises(ValueError):
-        recipe.cells_for_names(actual + ["invented_model"])
+    assert len({c["name"] for c in recipe.TRAINING_CELLS}) == 123
 
 
-def test_tr02_fine_tuning_requires_an_explicit_source():
+def test_tr02_fine_tuning_settings():
     sweep = recipe.artificial_sweep_configurations()
     assert len(sweep) == 18
     assert recipe.artificial_sweep_configurations(seed=42) == sweep[::3]
@@ -1420,27 +1848,26 @@ def test_tr02_fine_tuning_requires_an_explicit_source():
         assert cfg["rate_target_hz"] == cell["rate_target_hz"]
         assert cfg["training_family"] == "artificial_inhibition"
         assert cfg["training_run_id"] == "TR-02"
-        assert cfg["source_run"] is None and cfg["source_digest"] is None
+        assert cfg["source_run"] is None
         assert (
             cfg["epochs"] == 10
             and cfg["inhibition_method"] == "poisson_moment_matched_v1"
         )
         assert cfg["rate_penalty"] == (0 if cfg["rate_target_hz"] is None else 0.041)
-    from experiments.exp022.code.custom.artificial_compute import load_source
 
-    with pytest.raises(ValueError, match="explicit --source"):
-        load_source(recipe.artificial_configuration())
     with pytest.raises(ValueError, match="final part of TR-02"):
         recipe.artificial_configuration(training_run_id="TR-08")
 
 
 def test_sequential_tr02_finishes_before_tr03(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     order = []
 
-    def base(cell, plumbing):
-        assert not plumbing
+    definition = recipe.configuration()
+    expected = {cell["name"]: cell for cell in definition["cells"]}
+
+    def base(cell, directory):
+        assert directory == tmp_path / "cells" / cell["name"]
+        assert cell == expected[cell["name"]]
         order.append(cell["name"])
 
     def students(run, root, run_id):
@@ -1451,128 +1878,34 @@ def test_sequential_tr02_finishes_before_tr03(tmp_path, monkeypatch):
             if cell["training_run_id"] == run_id
         )
 
-    monkeypatch.setattr(exp022, "_train_one_cell", base)
+    monkeypatch.setattr(exp022, "train_cell", base)
     monkeypatch.setattr(exp022, "train_students", students)
-    exp022.train_sequential(SimpleNamespace(export=tmp_path))
+    exp022.train_sequential(
+        SimpleNamespace(
+            export=tmp_path, details={"execution": {"configuration": definition}}
+        )
+    )
     assert order == [c["name"] for c in recipe.TRAINING_CELLS]
 
 
-def test_report_groups_legacy_and_current_students_identically():
-    from experiments.exp022.report.figures import tr02_rows
-
-    current = recipe.TRAINING_CELLS
-    legacy = [
-        dict(c, training_run_id="TR-08") if c["model"] == "coba_artificial" else c
-        for c in current
-        if c["model"] != "coba_artificial"
-        or (c["seed"] == 42 and c["training_run_id"] == "TR-02")
-    ]
-    for rows in (legacy, current):
-        tr02, students = tr02_rows(rows)
-        assert [r["name"] for r in tr02] == [
-            c["name"]
-            for c in recipe.training_run_cells("TR-02")
-            if rows is current or c["model"] != "coba_artificial" or c["seed"] == 42
-        ]
-        assert students == tr02[36:]
-
-
-def test_complete_candidate_includes_all_students_before_publication(
-    tmp_path, monkeypatch
-):
-    from experiments.exp022.code import analyse
-    from experiments.exp022.code.custom import artificial_compute
-
-    monkeypatch.setattr(exp022, "REPO", tmp_path)
-    slot = tmp_path / "experiments" / "exp022" / "data/live"
-    for destination in (
-        slot / "compute/export",
-        slot.parent / "archive/test/compute/export",
-    ):
+def test_publication_requires_a_complete_current_bank(tmp_path, monkeypatch):
+    monkeypatch.setattr(evidence, "REPO", tmp_path)
+    slot = evidence.live_slot()
+    for destination in (slot / "compute", slot.parent / "archive/test/compute"):
         with pytest.raises(ValueError):
-            exp022._writable_compute_root(destination)
-
-    def student(task, bank, pins, *, rate_target_hz, seed, training_run_id):
-        assert training_run_id == "TR-02"
-        assert len(pins) == 2
-        cfg = recipe.artificial_configuration(
-            rate_target_hz=rate_target_hz, seed=seed, source_run=bank.run_id
-        )
-        for key in ["coba_cell", "ping_cell"]:
-            assert cfg[key] in pins
-            artificial_compute.validate_source_configuration(
-                json.loads(bank.file(cfg[key], "config.json").read_text()), cfg
-            )
-        history = [
-            dict(
-                epoch=j,
-                validation_cross_entropies={"objective[0]": abs(3 - j)},
-                validation_accuracy=0.8,
-                observations={"validation": {"population_rates_hz": {"E": 4}}},
-            )
-            for j in range(11)
-        ]
-        (task.export / "native-metrics.json").write_text(
-            json.dumps({"epochs": history})
-        )
-        return cfg
-
-    def fake_bank(run):
-        import hashlib
-
-        exp022._writable_compute_root(run.export / "cells")
-        for cell in recipe.CANONICAL_CELLS:
-            directory = run.export / cell["name"]
-            directory.mkdir()
-            if cell["seed"] == 42:
-                (run.export / "snapshots" / cell["name"]).mkdir(parents=True)
-            if cell["training_run_id"] == "TR-02":
-                settings = recipe.training_settings(cell, 7000, 50)
-                (directory / "config.json").write_text(json.dumps(settings))
-                (directory / "weights_final.pth").write_bytes(b"fixture")
-                pin = dict(
-                    filename="weights_final.pth",
-                    epoch=50,
-                    sha256=hashlib.sha256(b"fixture").hexdigest(),
-                )
-                (directory / "metrics.json").write_text(
-                    json.dumps(
-                        dict(config={"epochs": 50}, checkpoints={"final_epoch": pin})
-                    )
-                )
-
-    # This focused transaction fixture only supplies the 36 parent files.
-    # The complete producer and reader are exercised in test_scientific_rerun.py.
-    monkeypatch.setattr(exp022, "require_base_results", lambda root: None)
-    monkeypatch.setattr(exp022.portable, "compact_bank", lambda run: None)
-    monkeypatch.setattr(exp022.portable, "inventory", lambda *args: None)
-    monkeypatch.setattr(exp022, "require_student_results", lambda *args: None)
-    monkeypatch.setattr(artificial_compute, "train_student", student)
-    with exp022.bank_stage(recipe.configuration()) as run:
-        fake_bank(run)
-        exp022.train_students(run, run.export, "TR-02")
-    hashes = metadata_hashes(slot)
-    rows = list(analyse.students(read_recording(slot / "compute")))
-    assert len(rows) == 18 and all(row["best_epoch"] == 3 for row, _, _ in rows)
-    assert {row["training_run_id"] for row, _, _ in rows} == {"TR-02"}
-    assert {row["model"] for row, _, _ in rows} == {"coba_artificial"}
-
-    def fail(*args, **kwargs):
-        raise ValueError("adaptation failed")
-
-    monkeypatch.setattr(artificial_compute, "train_student", fail)
-    with (
-        pytest.raises(ValueError, match="adaptation failed"),
-        exp022.bank_stage(recipe.configuration()) as run,
+            evidence.require_writable_root(destination)
+    definition = recipe.configuration()
+    for invalid in (
+        dict(definition, schema="unsupported"),
+        dict(definition, students=[]),
     ):
-        fake_bank(run)
-        exp022.train_students(run, run.export, "TR-02")
-    assert metadata_hashes(slot) == hashes
+        with pytest.raises(ValueError), evidence.bank_stage(invalid):
+            pytest.fail("Invalid bank opened for writing")
+    assert not slot.exists()
 
 
 def test_native_observers_and_resume(tmp_path, toy_mnist, monkeypatch):
     """Use a tiny graph to compare full, unobserved and interrupted training."""
-    from snnlab import sim
 
     # This small population generates smaller gradients than a full network.
     monkeypatch.setattr(recipe, "GRAD_CLIP_NORM", 0.25)
@@ -1633,13 +1966,14 @@ def test_native_observers_and_resume(tmp_path, toy_mnist, monkeypatch):
         return result
 
     monkeypatch.setattr(sim, "train", verify)
-    exp022.train_cell(cell, tmp_path / "toy", 18, 2)
+    exp022.train_cell(
+        dict(cell, settings=recipe.training_settings(cell, 18, 2)), tmp_path / "toy"
+    )
     assert calls == [2]
     assert max(norms) > recipe.GRAD_CLIP_NORM
 
 
 def test_native_paired_inputs_and_draws(tmp_path, toy_mnist):
-    from snnlab import sim
     from snnlab.sim.inputs.provider import DatasetProvider
 
     observed = []
@@ -1684,24 +2018,29 @@ def test_native_paired_inputs_and_draws(tmp_path, toy_mnist):
         assert torch.equal(ping, coba)
 
 
-def test_reference_silence_is_undefined():
-    from types import SimpleNamespace
+def test_base_training_requests_validation_without_probes(
+    tmp_path, toy_mnist, monkeypatch
+):
+    """Inspect the native request before any network can run."""
+    cell = next(c for c in recipe.CANONICAL_CELLS if c["name"] == "ping__dt0p3__seed42")
+    directory = tmp_path / "cell"
 
-    from experiments.exp022.code.custom.observations import Reference
+    def inspect(operation, **request):
+        assert operation is exp022.sim.train
+        assert request["metrics"].initial == ()
+        assert request["metrics"].test == "none"
+        assert request["validation"].encoding_seeds == recipe.VALIDATION_DRAW_SEEDS
+        assert not request["observations"].probes
+        assert request["observations"].population_rates == ("E", "I")
+        assert request["observations"].per_draw_validation
+        assert request["observations"].global_gradient_norm
+        raise RuntimeError("checked training request")
 
-    reducer = Reference({})
-    reducer.add(
-        SimpleNamespace(
-            sample_count=1,
-            dt_ms=0.1,
-            signals={
-                "E.spikes": torch.zeros(2000, 1, 4, requires_grad=True),
-                "I.spikes": torch.zeros(2000, 1, 2, requires_grad=True),
-            },
+    monkeypatch.setattr(exp022.concurrent_compute, "native", inspect)
+    with pytest.raises(RuntimeError, match="checked training request"):
+        exp022.train_cell(
+            dict(cell, settings=recipe.training_settings(cell, 30, 2)), directory
         )
-    )
-    result = reducer.finish()
-    assert result["rate_e"] == 0
-    assert result["contrast"] is None
-    assert result["contrast_reason"] == "no_excitatory_spikes"
-    json.dumps(result, allow_nan=False)
+    cfg = load_json(directory / "config.json")
+    assert "reference_probe" not in cfg
+    assert cfg["realized_presentation_duration_ms"] == pytest.approx(9.9)

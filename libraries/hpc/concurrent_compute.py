@@ -1,4 +1,4 @@
-"""Parallel workers write disjoint outputs in the coordinator’s temporary directory."""
+"""Execution controls for local and remote SNNLab workers."""
 
 from __future__ import annotations
 
@@ -9,12 +9,13 @@ import os
 import socket
 import sys
 from collections.abc import Iterator, Mapping, Sequence
+from contextvars import ContextVar
+from importlib.metadata import version
 from multiprocessing.connection import wait
 from pathlib import Path
 from typing import Any
 
-from libraries.atomic import load_json, write_json_atomic
-from libraries.hpc.provenance import utc_now
+from libraries.hpc.provenance import load_json, utc_now, write_json_atomic
 
 SHARD_SCHEMA = "pinglab.concurrent-shard/v1"
 SCHEDULER_KEYS = ("SLURM_JOB_ID", "SLURM_ARRAY_JOB_ID", "SLURM_ARRAY_TASK_ID")
@@ -228,3 +229,115 @@ def run_active_workers(*, run, items, worker, arguments=(), inventory):
         for record in records
     ]
     return records
+
+
+# Capture the numerical policy actually observed by each worker.
+PRECISION = "highest"
+_observations = ContextVar("precision_observations", default=None)
+
+
+def check_precision():
+    import torch
+
+    if (
+        os.getenv("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE") == "1"
+        or os.getenv("NVIDIA_TF32_OVERRIDE") == "1"
+        or torch.get_float32_matmul_precision() != PRECISION
+        or torch.backends.cuda.matmul.allow_tf32
+        or torch.backends.cudnn.allow_tf32
+        or any(torch.is_autocast_enabled(d) for d in ("cpu", "cuda", "mps"))
+    ):
+        raise RuntimeError("Reduced precision enabled outside the SNNLab executor")
+
+
+@contextlib.contextmanager
+def highest_precision():
+    """Cover loss, backward and optimizer operations outside SNNLab's scope."""
+    import torch
+
+    previous = torch.get_float32_matmul_precision(), torch.backends.cudnn.allow_tf32
+    token = _observations.set([])
+    try:
+        torch.set_float32_matmul_precision(PRECISION)
+        torch.backends.cudnn.allow_tf32 = False
+        check_precision()
+        yield
+    finally:
+        _observations.reset(token)
+        torch.backends.cudnn.allow_tf32 = previous[1]
+        torch.set_float32_matmul_precision(previous[0])
+
+
+def precision_report():
+    import torch
+
+    return dict(
+        requested=PRECISION,
+        torch=str(torch.__version__),
+        snnlab=version("snnlab"),
+        observed=list(_observations.get() or ()),
+    )
+
+
+def _verify_precision(metrics, device, *, native=False):
+    """Only accept executed observations, never a build-only performance report."""
+    import torch
+
+    check_precision()
+    device = torch.device(device)
+    if native:
+        perf = metrics.get("performance", {})
+        resolved = perf.get("resolved", {})
+        policy = perf.get("requested", {}).get("precision")
+        if resolved.get("device", "").split(":")[0] != device.type:
+            raise RuntimeError(f"SNNLab did not execute on {device}")
+        record = resolved.get("precision", {})
+        training = metrics.get("precision", {})
+        # simulate reports the policy name, train also reports actual autocast.
+        if isinstance(training, str):
+            training = {"policy": training}
+        if (
+            not isinstance(training, dict)
+            or training.get("policy", policy) != PRECISION
+            or training.get("autocast", "off") != "off"
+        ):
+            raise RuntimeError(f"Reduced native precision on {device}: {training}")
+    else:
+        record = metrics.get("precision", {})
+        policy = record.get("policy")
+    matmul = "highest" if device.type == "cuda" else "caller"
+    if (policy, record.get("autocast"), record.get("matmul")) != (
+        PRECISION,
+        "off",
+        matmul,
+    ):
+        raise RuntimeError(f"Unverified SNNLab precision on {device}: {record}")
+    observed = _observations.get()
+    row = dict(device=str(device), policy=policy, autocast="off", matmul=matmul)
+    if observed is not None and row not in observed:
+        observed.append(row)
+
+
+def forward(model, *args, **kwargs):
+    import torch
+
+    check_precision()
+    if model.precision != PRECISION:
+        raise RuntimeError("GraphExecutor requires highest precision")
+    parameters = tuple(model.parameters())
+    if not parameters or any(
+        p.dtype not in (torch.float32, torch.float64) for p in parameters
+    ):
+        raise RuntimeError("Reduced-precision model parameters")
+    result = model(*args, **kwargs)
+    _verify_precision(result.metrics, parameters[0].device)
+    return result
+
+
+def native(operation, **kwargs):
+    check_precision()
+    if kwargs["performance"].precision != PRECISION:
+        raise RuntimeError("Native SNNLab execution requires highest precision")
+    result = operation(**kwargs)
+    _verify_precision(result.metrics, kwargs["device"], native=True)
+    return result
