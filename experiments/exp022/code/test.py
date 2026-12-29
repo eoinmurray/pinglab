@@ -2390,6 +2390,7 @@ def fake_measurements(row):
             execution["cuda_graphs"]["replayed_updates"] = count
     return {
         **audit.data,
+        "peak_gpu_allocated_bytes": 80,
         "peak_gpu_reserved_bytes": 100,
         "peak_host_bytes": 200,
         "export_seconds": 1,
@@ -2536,8 +2537,14 @@ def test_quick_preflight(tmp_path, monkeypatch):
     preflight.require_report(gpu=True)
     results = load_json(path)["cases"]
     assert sorted(r["metrics"]["validation_batches"] for r in results.values()) == [
+        [188],
         [256, 112],
         [256, 188],
     ]
+    fine = results["ping__dt0p05__seed42"]["metrics"]
+    settings = fine["settings"]
+    assert settings["dt"] == 0.05 and settings["t_ms"] == 200
+    assert settings["batch_size"] == 256
+    assert fine["updates_per_epoch"] == 7 and fine["last_training_batch"] == 156
     assert all("estimate_seconds" not in r for r in results.values())
     assert len(preflight.cases(recipe.configuration())) == 9

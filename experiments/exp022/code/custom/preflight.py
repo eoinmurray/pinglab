@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import math
 import os
 import platform
@@ -45,9 +46,10 @@ def cases(definition, *, quick=False):
     ]
     rows = {r["name"]: r for r in definition["cells"] + definition["students"]}
     if quick:
-        # Keep a full batch before each historical short validation batch.
+        # Measure the longest unroll first, before other CUDA graphs can accumulate.
         selected = []
         for tr, condition, model, pool in (
+            ("tr04", "dt-0.05ms", "ping", 1880),
             ("tr01", "full-mnist", "coba", 3680),
             ("tr02", "1hz", "ping", 4440),
         ):
@@ -348,6 +350,7 @@ def train_case(root, row, definition, audit):
         checkpoints=config["checkpoints"],
         execution=config["execution"],
         settings=config["settings"],
+        peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(),
         peak_gpu_reserved_bytes=max(
             audit.calibration_peak, torch.cuda.max_memory_reserved()
         ),
@@ -383,6 +386,10 @@ def measure(root, row, definition):
     try:
         train_case(root, row, definition, audit)
     except Exception:
+        audit.data.update(
+            peak_gpu_allocated_bytes=torch.cuda.max_memory_allocated(),
+            peak_gpu_reserved_bytes=torch.cuda.max_memory_reserved(),
+        )
         write_json_atomic(root / f"{name}.partial.json", audit.data)
         raise
     write_json_atomic(root / f"{name}.json", audit.data)
@@ -416,7 +423,12 @@ def validate_measurements(row, metrics):
         raise ValueError("Insufficient CUDA graph replay")
     require("compile mode", execution["compile_mode"], "default")
     require("graph selection", execution["cuda_graphs"]["selected"], "cuda_graphs")
-    fields = ["peak_gpu_reserved_bytes", "peak_host_bytes", "export_seconds"]
+    fields = [
+        "peak_gpu_allocated_bytes",
+        "peak_gpu_reserved_bytes",
+        "peak_host_bytes",
+        "export_seconds",
+    ]
     if audit.student:
         fields.append("calibration_seconds")
         evidence.student_calibration(metrics, metrics["settings"])
@@ -462,6 +474,8 @@ def run(output, mnist_cache, *, quick=False):
         for row in selected:
             name = row["name"]
             if quick:
+                gc.collect()
+                torch.cuda.empty_cache()
                 print(f"Checking {name}", flush=True)
                 start = perf_counter()
                 measure(root, row, definition)

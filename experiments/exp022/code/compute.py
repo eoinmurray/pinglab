@@ -161,7 +161,7 @@ def main(argv=None):
     parser.add_argument(
         "--quick",
         action="store_true",
-        help="Check two short MNIST splits in one process with --preflight",
+        help="Check three short MNIST splits in one process with --preflight",
     )
     parser.add_argument("--mnist-cache", type=Path, help="Preflight MNIST cache")
     modes.add_argument("--bank-create", type=Path, metavar="ROOT")

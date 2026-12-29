@@ -274,15 +274,19 @@ sbatch experiments/exp022/code/custom/quick.sbatch /rds/user/em586/hpc-work/exp0
 ```
 
 The job has nine minutes from allocation, including startup. Queue time is
-separate. Two seed-42 cases share one process and use production network
-sizes and presentation duration. TR-01 COBA uses 3,680 MNIST images and
-TR-02 PING at 1 Hz uses 4,440. Both run two epochs. Each validation draw
-must show 256 images followed by 112 or 188 respectively. The check verifies
-precision, compilation, graph replay, gradients and checkpoint reload.
+separate. Three seed-42 cases run two epochs each in one process, using
+production network sizes, 200 ms presentations and batches of 256.
 
-The quick report can be selected for training using `PINGLAB_PREFLIGHT_REPORT`.
-It provides no full-job timing estimates, student calibration or fine-timestep
-coverage. The job never launches training arrays.
+1. TR-04 PING at 0.05 ms runs first to measure 4,000 steps before other
+   cases allocate GPU memory. Its 1,880 images give six full training batches,
+   a final batch of 156 and one validation batch of 188 per draw.
+2. TR-01 COBA uses 3,680 images. Each validation draw uses batches of 256 and 112.
+3. TR-02 PING at 1 Hz uses 4,440 images. Each validation draw uses batches of 256 and 188.
+
+The check records peak allocated and reserved GPU memory, verifies precision,
+compilation, graph replay, gradients and checkpoint reload. Select the report
+with `PINGLAB_PREFLIGHT_REPORT` for training. It provides no full-job timing
+estimates or student calibration. The job never launches training arrays.
 
 #### Full rehearsal
 
