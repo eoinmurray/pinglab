@@ -12,40 +12,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from experiments.exp022.code import evidence, recipe
 from libraries.hpc.provenance import (
     EXP022_RUN_SCHEMA,
-    load_json,
     operation_lock,
     write_json_atomic,
 )
 
+METRICS = ("val_loss", "val_accuracy_pct", "val_e_hz", "val_i_hz")
 
-def model_summary(compute, cell):
-    """Use selected accuracy and final validation rates for both training protocols."""
-    student = cell["model"] == "coba_artificial"
-    key = ("students/" if student else "") + cell["name"]
-    directory = compute.unit(key)
-    config = load_json(directory / "config.json")
-    history = evidence.read_model_history(directory, config)
-    best = config["checkpoints"]["best_validation"]["epoch"]
-    selected = next(row for row in history if row["epoch"] == best)
-    identity = {
-        key: cell[key]
-        for key in ("name", "family", "training_run_id", "model", "tag", "seed")
-    }
-    result = dict(
-        identity,
-        best_epoch=best,
-        acc=selected["val_accuracy_pct"],
-        rate_e=history[-1]["val_e_hz"],
-        rate_i=history[-1]["val_i_hz"],
-    )
-    if student:
-        result["protocol"] = cell["protocol"]
-    curve = dict(
-        identity,
-        epochs=[r["epoch"] for r in history],
-        accuracy_pct=[r["val_accuracy_pct"] for r in history],
-    )
-    return result, curve
+
+def diagnostics(histories, controls):
+    """Report one row per fit and group seeds within each scientific condition."""
+    results, groups = {}, {}
+    for name, (config, history) in histories.items():
+        identity = config["identity"]
+        condition = "/".join(
+            identity[k] for k in ("training_run_id", "condition", "model")
+        )
+        epochs = {row["epoch"]: row for row in history}
+        row = dict(identity)
+        for role in ("best_validation", "final_epoch"):
+            selected = epochs[config["checkpoints"][role]["epoch"]]
+            row[role] = {k: selected[k] for k in ("epoch", *METRICS)}
+        results[name] = row
+        groups.setdefault(condition, []).append(row)
+    means = {}
+    for condition, rows in groups.items():
+        if sorted(row["seed"] for row in rows) != list(recipe.TRAINING_SEEDS):
+            raise ValueError(f"Incomplete or repeated seeds for {condition}")
+        means[condition] = {
+            role: {
+                metric: fmean(row[role][metric] for row in rows)
+                if rows[0][role][metric] is not None
+                else None
+                for metric in METRICS
+            }
+            for role in ("best_validation", "final_epoch")
+        }
+    return {"models": results, "shared_controls": controls, "means": means}
 
 
 def measure(compute):
@@ -58,33 +60,16 @@ def measure(compute):
         raise ValueError(
             f"exp022 analysis requires a current {recipe.COMPACT_SCHEMA} bank"
         )
-    evidence.verify_training_stage(compute)
+    histories = {}
+    evidence.verify_training_stage(compute, histories=histories)
+    summary = diagnostics(histories, definition["shared_controls"])
+    summary["compute_run_id"] = compute.run_id
     configuration = {
-        "measurement": "training and validation histories",
-        "schema": "exp022.measurement/v5",
+        "measurement": "validation by checkpoint",
+        "schema": "exp022.measurement/v6",
     }
     with evidence.analysis_stage(compute, configuration) as run:
-        results, curves, accuracies = [], [], {}
-        for cell in recipe.TRAINING_CELLS:
-            row, curve = model_summary(compute, cell)
-            results.append(row)
-            curves.append(curve)
-            condition = "/".join([row["training_run_id"], row["model"], row["tag"]])
-            accuracies.setdefault(condition, []).append(row["acc"])
-        summary = {
-            "compute_run_id": compute.run_id,
-            "n_cells": len(results),
-            "cells": results,
-            "mean_selected_accuracy_pct": {
-                key: fmean(values) for key, values in accuracies.items()
-            },
-            "measurement_notes": {
-                "accuracy": "Validation accuracy (%) at the minimum cross-entropy epoch. Ties favour higher accuracy, then earlier epochs.",
-                "rates": "Mean E and I rates (Hz) at final validation. Artificial inhibition has no biological I rate.",
-            },
-        }
         write_json_atomic(run.export / "results.json", summary)
-        write_json_atomic(run.export / "curves.json", {"cells": curves})
     return run.run_id
 
 

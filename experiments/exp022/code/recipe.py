@@ -14,9 +14,10 @@ from snnlab import lang
 from snnlab.lang import duration_steps
 
 TRAINING_ONLY_SCHEMA = "exp022.recipe/v11"
-COMPACT_SCHEMA = "exp022.recipe/v12"
-PROBE_FREE_SCHEMAS = {TRAINING_ONLY_SCHEMA, COMPACT_SCHEMA}
-TRAINING_FOLDERS = {f"TR-{i:02}": f"tr{i:02}" for i in range(1, 8)}
+COMPACT_SCHEMA = "exp022.recipe/v13"
+INDEXED_SCHEMAS = {"exp022.recipe/v12", COMPACT_SCHEMA}
+PROBE_FREE_SCHEMAS = {TRAINING_ONLY_SCHEMA, *INDEXED_SCHEMAS}
+TRAINING_FOLDERS = {f"TR-{i:02}": f"tr{i:02}" for i in range(1, 7)}
 TRAINING_SEEDS = (42, 43, 44)
 TR02_TARGETS = (None, 25.0, 10.0, 5.0, 2.5, 1.0)
 VALIDATION_DRAW_SEEDS = (20260415, 20260416, 20260417)
@@ -26,7 +27,7 @@ SLUG = "exp022"
 RESULT_CHECKPOINT_ROLE = "final_epoch"
 
 
-# MNIST split and optimisation shared by the seven runs.
+# MNIST split and optimisation shared by the six runs.
 MNIST_TRAIN_SAMPLES = 60000  # official training partition
 MNIST_TEST_SAMPLES = 10000  # untouched official test partition
 CANONICAL_MAX_SAMPLES = MNIST_TRAIN_SAMPLES  # all official training data
@@ -67,13 +68,13 @@ REFRACTORY_E_MS = 1.2
 REFRACTORY_I_MS = 0.6
 REFRACTORY_POLICY = "exact"
 TAU_GABA_GAMMA = 6.0
-SHARED_W_IN_SUMMED_PARENT_MEAN = "0.9"
+SHARED_W_IN_SUMMED_PARENT_MEAN = 0.9
 
 # Stored readout weights use Normal(5.1, 3.8) / 1024 × 225.
-SHARED_READOUT_W_INIT_MEAN = "1.12060546875"
-SHARED_READOUT_W_INIT_STD = "0.8349609375"
-TR06_READOUT_W_INIT_MEAN = "0.05"
-TR06_READOUT_W_INIT_STD = "0.04"
+SHARED_READOUT_W_INIT_MEAN = 1.12060546875
+SHARED_READOUT_W_INIT_STD = 0.8349609375
+TR06_READOUT_W_INIT_MEAN = 0.05
+TR06_READOUT_W_INIT_STD = 0.04
 
 
 BIOPHYSICS = {
@@ -90,8 +91,6 @@ BIOPHYSICS = {
 
 # Sweep definitions. COBA disables the E→I→E loop.
 MODELS = ["coba", "ping"]
-SEEDS_BASELINE = list(TRAINING_SEEDS)
-RATE_TARGET_GRID_HZ: list[float | None] = list(TR02_TARGETS)
 # TR-05 values give initial E→I strength, trainable E→I and trainable I→E.
 INIT_CONDITIONS: dict[str, tuple] = {
     "frozen_ping": (1.0, False, False),
@@ -117,12 +116,8 @@ VARIABLE_RATE_TRAINING_RATES_HZ = (
     25.0,
 )
 
-LOW_W_IN_VALUES = (0.05, 0.1, 0.3, 0.9)
 
 ARTIFICIAL_TRAINABLE = ("input_to_E.weight", "readout_projection.weight")
-ARTIFICIAL_RATE_TARGETS_HZ = TR02_TARGETS
-ARTIFICIAL_RATE_PENALTY_STRENGTH = FR_STRENGTH_UPPER
-ARTIFICIAL_SOURCE_SEEDS = TRAINING_SEEDS
 ARTIFICIAL_POISSON_METHOD = "poisson_moment_matched_v1"
 ARTIFICIAL_MAPPING = {
     "input_to_E.weight": "W_ff.0",
@@ -139,7 +134,6 @@ TRAINING_RUNS = {
     "TR-04": "Simulation timestep",
     "TR-05": "Inhibitory weight initialisation",
     "TR-06": "Variable input rate",
-    "TR-07": "Low input weight",
 }
 STUDENT_FAMILIES = {
     "TR-01": "canonical_artificial_inhibition",
@@ -147,24 +141,61 @@ STUDENT_FAMILIES = {
 }
 
 
+# These comparisons share a baseline by design. Never merge unrelated fits
+# merely because two sets of hyperparameters happen to agree.
+SHARED_CONTROLS = {
+    f"{stem}__seed{seed}": f"ping__off__seed{seed}"
+    for stem in ("ping__tg6", "ping__dt0p1", "frozen_ping")
+    for seed in TRAINING_SEEDS
+}
+
+
+def _resolved(cell):
+    return {
+        "name": cell["name"],
+        "training_run_id": cell["training_run_id"],
+        "settings": training_settings(cell, *cell_samples_epochs(cell)),
+    }
+
+
+def _controls():
+    return (_resolved(c) for c in _base_cells() if c["name"] in SHARED_CONTROLS)
+
+
+def _validate_sources(definition):
+    if definition.get("shared_controls") != SHARED_CONTROLS:
+        raise ValueError("Missing or incorrect shared controls")
+    sources = {c["name"]: c for c in definition["cells"]}
+    expected = {c["name"] for c in _base_cells()}
+    if (
+        sources.keys() != expected - SHARED_CONTROLS.keys()
+        or not SHARED_CONTROLS.keys() <= expected
+    ):
+        raise ValueError("Incomplete exp022 source grid")
+    for control in _controls():
+        name = control["name"]
+        source = sources[SHARED_CONTROLS[name]]
+        if (
+            source["training_run_id"] != "TR-02"
+            or source["settings"] != control["settings"]
+        ):
+            raise ValueError(f"Different shared control settings for {name}")
+
+
 def configuration():
-    """Resolve all 102 base models and 21 students in Slurm order."""
+    """Resolve all 81 base models and 21 students in Slurm order."""
     cells, students = _bank_cells()
-    return dict(
-        schema=COMPACT_SCHEMA,
-        validation_encoder_draws=validation_protocol(),
-        precision="highest",
-        profile="production",
-        cells=[
-            dict(
-                name=cell["name"],
-                training_run_id=cell["training_run_id"],
-                settings=training_settings(cell, *cell_samples_epochs(cell)),
-            )
-            for cell in cells
-        ],
-        students=students,
-    )
+    definition = {
+        "schema": COMPACT_SCHEMA,
+        "shared_controls": dict(SHARED_CONTROLS),
+        "validation_encoder_draws": validation_protocol(),
+        "precision": "highest",
+        "profile": "production",
+        "cells": [_resolved(cell) for cell in cells],
+        "students": students,
+    }
+    _validate_sources(definition)
+    return definition
 
 
 def training_grid(definition):
@@ -173,15 +204,17 @@ def training_grid(definition):
         raise ValueError(f"Expected {COMPACT_SCHEMA} training settings")
     paths = training_paths(definition)
     grid = {}
-    rows = definition["cells"] + definition["students"]
+    rows = definition["cells"] + definition["students"] + list(_controls())
     for row in sorted(rows, key=lambda row: row["training_run_id"]):
         name = row["name"]
-        relative = paths[name] if name in paths else paths["students/" + name]
-        tr, condition, model, _, seed = relative.split("/")
+        source = definition["shared_controls"].get(name, name)
+        relative = paths[source] if source in paths else paths["students/" + source]
+        label = relative if name == source else _base_directory(row)
+        tr, condition, model, _, seed = label.split("/")
         key = (tr, condition, model, int(seed))
         if key in grid:
             raise ValueError(f"Duplicate training task {relative}")
-        grid[key] = (name, relative)
+        grid[key] = (source, relative)
     return grid
 
 
@@ -190,17 +223,17 @@ def training_grid(definition):
 
 def validation_protocol():
     """Fixed draw IDs. SNNLab derives two streams for each validation batch."""
-    return dict(
-        schema="exp022.validation/v2",
-        count=len(VALIDATION_DRAW_SEEDS),
-        draw_seeds=list(VALIDATION_DRAW_SEEDS),
-        encoder="rate_poisson",
-        rng_policy="batch_v1",
-        root_seed=0,
-        epoch=0,
-        aggregation_unit="validation_sample_then_encoder_draw",
-        checkpoint_selection="minimum_mean_cross_entropy; tie maximum_mean_accuracy; tie earliest_epoch",
-    )
+    return {
+        "schema": "exp022.validation/v2",
+        "count": len(VALIDATION_DRAW_SEEDS),
+        "draw_seeds": list(VALIDATION_DRAW_SEEDS),
+        "encoder": "rate_poisson",
+        "rng_policy": "batch_v1",
+        "root_seed": 0,
+        "epoch": 0,
+        "aggregation_unit": "validation_sample_then_encoder_draw",
+        "checkpoint_selection": "minimum_mean_cross_entropy; tie maximum_mean_accuracy; tie earliest_epoch",
+    }
 
 
 def paired_name(run_id, model, target, seed):
@@ -240,6 +273,8 @@ def _base_directory(cell):
     """Derive a readable condition from the same settings used for training."""
     name = cell["name"]
     folder = TRAINING_FOLDERS.get(cell["training_run_id"])
+    if cell["training_run_id"] == "TR-07":  # Historical banks only.
+        folder = "tr07"
     settings = cell["settings"]
     seed = settings["seed"]
     if type(seed) is not int or seed not in TRAINING_SEEDS:
@@ -303,7 +338,11 @@ def training_paths(definition):
         seeds.setdefault(Path(paths[name]).parent, set()).add(seed)
         if seed == 42 and schema not in PROBE_FREE_SCHEMAS:
             paths[f"snapshots/{name}"] = f"{paths[name]}/probe"
-    if len(seeds) != 34 or any(s != set(TRAINING_SEEDS) for s in seeds.values()):
+    if schema == COMPACT_SCHEMA:
+        _validate_sources(definition)
+    elif len(seeds) != 34:
+        raise ValueError("Incomplete historical exp022 grid")
+    if any(s != set(TRAINING_SEEDS) for s in seeds.values()):
         raise ValueError("Incomplete exp022 condition and seed grid")
     expected = student_conditions(include_tr01=schema != "exp022.recipe/v9")
     students = definition["students"]
@@ -331,11 +370,6 @@ def rate_target_display(target_hz: float | None) -> str:
     return "off" if target_hz is None else f"{target_hz:g} Hz"
 
 
-def seeds_for(target_hz: float | None) -> list[int]:
-    """All activity targets use the same three seeds."""
-    return list(TRAINING_SEEDS)
-
-
 def cell_name(model: str, target_hz: float | None, seed: int) -> str:
     """Activity-frontier cell name, including its rate target and seed."""
     label = "off" if target_hz is None else f"rt{_label(target_hz)}hz"
@@ -344,14 +378,6 @@ def cell_name(model: str, target_hz: float | None, seed: int) -> str:
 
 def _label(x: float) -> str:
     return f"{x:g}".replace(".", "p")
-
-
-def _low_w_in_stem(w_in: float) -> str:
-    return f"ping__low_w_in__win{_label(w_in)}"
-
-
-def low_w_in_cell_name(w_in: float, seed: int) -> str:
-    return f"{_low_w_in_stem(w_in)}__seed{seed}"
 
 
 def _split_sizes(pool_size):
@@ -470,18 +496,9 @@ def _base_cells():
         readout="spike-count",
         input_rates_hz=list(VARIABLE_RATE_TRAINING_RATES_HZ),
         rate_sampling="uniform categorical per presentation",
-        readout_w_init_mean=float(TR06_READOUT_W_INIT_MEAN),
-        readout_w_init_std=float(TR06_READOUT_W_INIT_STD),
+        readout_w_init_mean=TR06_READOUT_W_INIT_MEAN,
+        readout_w_init_std=TR06_READOUT_W_INIT_STD,
     )
-    for w_in in LOW_W_IN_VALUES:
-        yield from seeded(
-            "TR-07",
-            "low_w_in",
-            f"W_in={w_in:g}",
-            stem=_low_w_in_stem(w_in),
-            w_in=w_in,
-            rate_target_hz=1.0,
-        )
 
 
 def _student(parent):
@@ -489,26 +506,25 @@ def _student(parent):
     run_id = parent["training_run_id"]
     target = parent.get("rate_target_hz")
     seed = parent["seed"]
-    return dict(
-        name=paired_name(run_id, "coba_artificial", target, seed),
-        model="coba_artificial",
-        family=STUDENT_FAMILIES[run_id],
-        training_run_id=run_id,
-        tag=parent["tag"],
-        seed=seed,
-        rate_target_hz=target,
-        dt_ms=parent["dt_ms"],
-        tau_gaba=parent["tau_gaba"],
-        epochs=STUDENT_EPOCHS,
-        max_samples=cell_samples_epochs(parent)[0],
-        protocol="fine_tuning",
-        refractory_timing=REFRACTORY_TIMING,
-    )
+    return {
+        "name": paired_name(run_id, "coba_artificial", target, seed),
+        "model": "coba_artificial",
+        "family": STUDENT_FAMILIES[run_id],
+        "training_run_id": run_id,
+        "tag": parent["tag"],
+        "seed": seed,
+        "rate_target_hz": target,
+        "dt_ms": parent["dt_ms"],
+        "tau_gaba": parent["tau_gaba"],
+        "epochs": STUDENT_EPOCHS,
+        "max_samples": cell_samples_epochs(parent)[0],
+        "protocol": "fine_tuning",
+        "refractory_timing": REFRACTORY_TIMING,
+    }
 
 
 def _bank_cells():
-    # Preserve Slurm indices 99–101 for TR-06, which follows TR-07 in the bank.
-    cells = sorted(_base_cells(), key=lambda c: c["training_run_id"] == "TR-06")
+    cells = [cell for cell in _base_cells() if cell["name"] not in SHARED_CONTROLS]
     students = [_student(cell) for cell in cells if cell["model"] == "coba"]
     return cells, students
 
@@ -531,7 +547,7 @@ def training_settings(cell, max_samples, epochs):
             "Students require artificial_configuration and the source-pinned fine-tuning adapter"
         )
     target = cell.get("rate_target_hz")
-    w_in = cell.get("w_in", float(SHARED_W_IN_SUMMED_PARENT_MEAN))
+    w_in = SHARED_W_IN_SUMMED_PARENT_MEAN
     return {
         "model": "ping",
         "dataset": "mnist",
@@ -556,11 +572,9 @@ def training_settings(cell, max_samples, epochs):
         "w_in_initial_zero_fraction": 0.95,
         "recurrent_initial_zero_fraction": 0.0,
         "readout_w_init_mean": cell.get(
-            "readout_w_init_mean", float(SHARED_READOUT_W_INIT_MEAN)
+            "readout_w_init_mean", SHARED_READOUT_W_INIT_MEAN
         ),
-        "readout_w_init_std": cell.get(
-            "readout_w_init_std", float(SHARED_READOUT_W_INIT_STD)
-        ),
+        "readout_w_init_std": cell.get("readout_w_init_std", SHARED_READOUT_W_INIT_STD),
         "readout_w_out_scale": None,
         "readout_mode": cell.get("readout", "mem-mean"),
         "ei_strength": cell.get("ei_strength", 0.0 if cell["model"] == "coba" else 1.0),
@@ -624,26 +638,13 @@ def cells_in_resource_tier(tier: str) -> list[dict]:
 # TR-01 and TR-02 fine-tune COBA from matched epoch-50 checkpoints.
 
 
-def artificial_sweep_configurations(*, seed=None, **overrides):
-    """Return all matched TR-02 pairs or restrict the sweep to one parent seed."""
-    if seed is not None and (type(seed) is not int or seed not in TRAINING_SEEDS):
-        raise ValueError("Source seed must be 42, 43 or 44")
-    return [
-        artificial_configuration(
-            seed=row["seed"], rate_target_hz=row["rate_target_hz"], **overrides
-        )
-        for row in configuration()["students"]
-        if row["training_run_id"] == "TR-02" and (seed is None or row["seed"] == seed)
-    ]
-
-
 def artificial_resolve_condition(cfg, overrides):
     if type(cfg["seed"]) is not int or cfg["seed"] not in TRAINING_SEEDS:
         raise ValueError("Source seed must be 42, 43 or 44")
     target = cfg["rate_target_hz"]
-    if isinstance(target, bool) or target not in ARTIFICIAL_RATE_TARGETS_HZ:
+    if isinstance(target, bool) or target not in TR02_TARGETS:
         raise ValueError("Unsupported TR02 activity ceiling")
-    strength = 0.0 if target is None else ARTIFICIAL_RATE_PENALTY_STRENGTH
+    strength = 0.0 if target is None else FR_STRENGTH_UPPER
     if "rate_penalty" in overrides and cfg["rate_penalty"] != strength:
         raise ValueError("Rate penalty must match the TR02 ceiling protocol")
     cfg["rate_penalty"] = strength
@@ -664,55 +665,55 @@ def student_split(run_id):
 
 def artificial_configuration(*, training_run_id="TR-02", **overrides):
     train_images, validation_images = student_split(training_run_id)
-    cfg = dict(
-        training_family=STUDENT_FAMILIES[training_run_id],
-        training_run_id=training_run_id,
-        source_run=None,
-        coba_cell=None,
-        ping_cell=None,
-        seed=TRAINING_SEEDS[0],
-        execution_backend="snnlab.sim.train",
-        train_images=train_images,
-        validation_images=validation_images,
-        microbatch_size=None,
-        sensory_seed=171001,
-        encoding_method="torch_device_v1",
-        shuffle_seed=171003,
-        training_seed=171004,
-        validation_seed=171005,
-        epochs=STUDENT_EPOCHS,
-        batch_size=BATCH_SIZE,
-        validation_draws=len(VALIDATION_DRAW_SEEDS),
-        dt_ms=DT_MS,
-        duration_ms=T_MS,
-        inhibition_method=ARTIFICIAL_POISSON_METHOD,
-        inhibition_prehistory_ms=60.0,
-        input_rate_hz=INPUT_RATE_HZ,
-        tau_gaba_ms=TAU_GABA_GAMMA,
-        tau_ampa_ms=TAU_AMPA_MS,
-        n_input=N_INPUT,
-        n_e=N_EXCITATORY,
-        n_i=N_INHIBITORY,
-        n_output=N_OUTPUT,
-        lr=LEARNING_RATE,
-        weight_decay=WEIGHT_DECAY,
-        grad_clip=GRAD_CLIP_NORM,
-        surrogate_slope=SURROGATE_SLOPE,
-        voltage_grad_dampen=VOLTAGE_GRAD_DAMPEN,
-        rate_penalty=0.0,
-        rate_target_hz=None,
-        device="cpu",
-        threads=8,
-        compile_mode="auto",
-        precision="highest",
-        calibration_batch_size=1,
-        calibration_inflight_batches=2,
-        checkpoint_role=RESULT_CHECKPOINT_ROLE,
-        refractory_timing=REFRACTORY_TIMING,
-        inhibition="Independent Poisson counts per timestep and private E channel; per-image rates and constant amplitudes analytically fitted to frozen PING conductance mean and variance using the exact discrete exponential filter; fitted parameters frozen, fresh training draws and three fixed validation draws; 60-ms inhibition-only prehistory; fresh neurons at t=0; one-step delay; finite-trial moments fluctuate",
-        primary_comparison="final_epoch versus epoch_zero; paired validation inputs",
-        validation_limitation="Original validation partition already used for source checkpoint selection; no independent test-set claim",
-    )
+    cfg = {
+        "training_family": STUDENT_FAMILIES[training_run_id],
+        "training_run_id": training_run_id,
+        "source_run": None,
+        "coba_cell": None,
+        "ping_cell": None,
+        "seed": TRAINING_SEEDS[0],
+        "execution_backend": "snnlab.sim.train",
+        "train_images": train_images,
+        "validation_images": validation_images,
+        "microbatch_size": None,
+        "sensory_seed": 171001,
+        "encoding_method": "torch_device_v1",
+        "shuffle_seed": 171003,
+        "training_seed": 171004,
+        "validation_seed": 171005,
+        "epochs": STUDENT_EPOCHS,
+        "batch_size": BATCH_SIZE,
+        "validation_draws": len(VALIDATION_DRAW_SEEDS),
+        "dt_ms": DT_MS,
+        "duration_ms": T_MS,
+        "inhibition_method": ARTIFICIAL_POISSON_METHOD,
+        "inhibition_prehistory_ms": 60.0,
+        "input_rate_hz": INPUT_RATE_HZ,
+        "tau_gaba_ms": TAU_GABA_GAMMA,
+        "tau_ampa_ms": TAU_AMPA_MS,
+        "n_input": N_INPUT,
+        "n_e": N_EXCITATORY,
+        "n_i": N_INHIBITORY,
+        "n_output": N_OUTPUT,
+        "lr": LEARNING_RATE,
+        "weight_decay": WEIGHT_DECAY,
+        "grad_clip": GRAD_CLIP_NORM,
+        "surrogate_slope": SURROGATE_SLOPE,
+        "voltage_grad_dampen": VOLTAGE_GRAD_DAMPEN,
+        "rate_penalty": 0.0,
+        "rate_target_hz": None,
+        "device": "cpu",
+        "threads": 8,
+        "compile_mode": "auto",
+        "precision": "highest",
+        "calibration_batch_size": 1,
+        "calibration_inflight_batches": 2,
+        "checkpoint_role": RESULT_CHECKPOINT_ROLE,
+        "refractory_timing": REFRACTORY_TIMING,
+        "inhibition": "Independent Poisson counts per timestep and private E channel; per-image rates and constant amplitudes analytically fitted to frozen PING conductance mean and variance using the exact discrete exponential filter; fitted parameters frozen, fresh training draws and three fixed validation draws; 60-ms inhibition-only prehistory; fresh neurons at t=0; one-step delay; finite-trial moments fluctuate",
+        "primary_comparison": "final_epoch versus epoch_zero; paired validation inputs",
+        "validation_limitation": "Original validation partition already used for source checkpoint selection; no independent test-set claim",
+    }
     if set(overrides) - set(cfg):
         raise ValueError("Unknown configuration override")
     if (
@@ -1099,37 +1100,12 @@ def artificial_author_network(cfg, *, teacher=False):
     )
 
 
-# Training metadata in bank order and in TR order.
-CANONICAL_CELLS, STUDENT_CELLS = _bank_cells()
-VARIABLE_RATE_CELLS = [c for c in CANONICAL_CELLS if c["family"] == "variable_rate"]
-TR01_ARTIFICIAL_CELLS = [c for c in STUDENT_CELLS if c["training_run_id"] == "TR-01"]
-ARTIFICIAL_CELLS = [c for c in STUDENT_CELLS if c["training_run_id"] == "TR-02"]
-TRAINING_CELLS = sorted(
-    CANONICAL_CELLS + STUDENT_CELLS, key=lambda c: c["training_run_id"]
-)
-TRAINING_RUN_IDS = {c["family"]: c["training_run_id"] for c in TRAINING_CELLS}
-
-
 def training_run_cells(training_run_id: str) -> tuple[dict, ...]:
     """Return the production cells in training order, including fine-tuning."""
     if training_run_id not in TRAINING_RUNS:
         raise ValueError(f"unknown exp022 training-run ID {training_run_id!r}")
-    cells, students = _bank_cells()
-    return tuple(
-        cell for cell in cells + students if cell["training_run_id"] == training_run_id
-    )
-
-
-def training_run_values(training_run_id: str, field: str) -> tuple:
-    """Return unique registered values for ``field`` in registry order."""
-    values = []
-    for cell in training_run_cells(training_run_id):
-        if field not in cell:
-            raise ValueError(f"{training_run_id} cell {cell['name']} has no {field!r}")
-        value = cell[field]
-        if not any(value == existing for existing in values):
-            values.append(value)
-    return tuple(values)
+    cells = [c for c in _base_cells() if c["training_run_id"] == training_run_id]
+    return tuple(cells + [_student(c) for c in cells if c["model"] == "coba"])
 
 
 def training_run_cell(training_run_id: str, **identity: object) -> dict:
@@ -1145,17 +1121,3 @@ def training_run_cell(training_run_id: str, **identity: object) -> dict:
             f"found {len(matches)}"
         )
     return matches[0]
-
-
-def require_training_run_cells(
-    training_run_id: str, expected_names: list[str] | tuple[str, ...] | set[str]
-) -> None:
-    """Fail clearly when a consumer's expected cell bank drifts from exp022."""
-    registered = {cell["name"] for cell in training_run_cells(training_run_id)}
-    expected = set(expected_names)
-    if expected != registered:
-        missing = sorted(registered - expected)
-        extra = sorted(expected - registered)
-        raise ValueError(
-            f"{training_run_id} cell contract mismatch; missing={missing}, extra={extra}"
-        )

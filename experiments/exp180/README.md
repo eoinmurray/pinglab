@@ -1,10 +1,41 @@
 # Exp180 after the exp022 training rerun
 
-Exp022 now exports `exp022.recipe/v12` with 102 base models and 21
+Exp022 now exports `exp022.recipe/v13` with 81 base models and 21
 artificial-inhibition students. **Exp180 still needs the changes below
-before it can use v12.** Preserve the v9, v10 and archived readers for
+before it can use v13.** Preserve the v9, v10 and archived readers for
 the existing figures. The comparison uses the six seed-42 TR-02 students.
 Keep TR-01 students and other seeds separate from that comparison.
+
+## Resolve shared controls before inference
+
+1. Verify the complete v13 bank. Expect 102 physical models, including
+   21 students, and nine entries in
+   `bank.details["execution"]["configuration"]["shared_controls"]`.
+   Earlier v12 banks have 123 models and separate controls. Never apply
+   v13 mappings to historical evidence.
+2. Keep the requested sweep label in the analysis. Resolve it once to the
+   actual source before opening the folder. For example, TR-04 at 0.1 ms
+   and seed 42 requests `ping__dt0p1__seed42`. The same unpenalised TR-02
+   PING source supplies TR-03 at 6 ms and TR-05 frozen recurrence.
+
+   ```python
+   requested = "ping__dt0p1__seed42"
+   controls = bank.details["execution"]["configuration"]["shared_controls"]
+   source = controls.get(requested, requested)
+   assert source == "ping__off__seed42"
+   directory = bank.unit(source)
+   ```
+
+3. In frequency, participation, timestep and recurrent learning, verify the
+   source identity, settings, seed, weight role and digest. Record both names.
+   Reject missing, chained, cross-seed or inconsistent mappings. Each
+   comparison retains three seeds. Shared baselines cannot count as new
+   independent replicates across sweeps.
+4. Remove TR-07 from the v13 baseline contract and history checks. Preserve
+   TR-02 inference that scales trained weights. Scaling at inference and
+   varying initial weights during training are separate interventions.
+5. Test all nine mappings, a direct lookup and invalid mappings before
+   replacing any evidence. The following steps remain future exp180 work.
 
 ## Read the three-file model folders
 
@@ -19,7 +50,7 @@ Keep TR-01 students and other seeds separate from that comparison.
    and read each base or student configuration from its own `config.json`.
    Only shared settings remain under `execution.configuration`. Remove
    assumptions about `cells`, `students` and `student_executions` in the
-   v12 selection path. Its fingerprint now uses the merged `run.json`
+   v13 selection path. Its fingerprint now uses the merged `run.json`
    after verifying the payload. Older banks keep their original hashes.
 2. **Read configuration and history.** Use `identity.model` to distinguish
    COBA and PING, which share the same training implementation. Read
@@ -44,7 +75,7 @@ Keep TR-01 students and other seeds separate from that comparison.
    Update direct PyTorch loads and filename checks in baseline, timestep,
    recurrent learning, insertion/deletion, replay jitter, decay, decision
    budget and pool size. Remove assumptions about `weights.pth`,
-   `weights_final.pth` and native training checkpoints on the v12 path.
+   `weights_final.pth` and native training checkpoints on the v13 path.
    Preserve each task's role. Deployment performance uses `best_validation`
    and endpoint dynamics use `final_epoch`.
 4. **Rebuild the networks.** The portable bank contains no SNNLab bundles
@@ -75,7 +106,7 @@ Keep TR-01 students and other seeds separate from that comparison.
    `execution.updates_per_epoch`. The TR-02 endpoint has 250 updates.
    Update `selected-checkpoint-source.json` and the decision-budget checks
    to use this provenance. The native checkpoint manifest and
-   `tensors.npz` hash are unavailable in v12.
+   `tensors.npz` hash are unavailable in v13.
    Read `calibration` as a training summary only. Generate the per-image
    teacher conductances and Poisson parameters for exp180's test inputs.
    Use the moment-matched Poisson path and the recorded device encoder
@@ -119,7 +150,7 @@ Keep TR-01 students and other seeds separate from that comparison.
       record excitatory spikes for all four conditions and three model seeds.
       Compute Figure 4B contrast with `snnlab.analysis.rhythmicity_metrics`.
       Update the [history reader](code/custom/recurrent_learning/evidence.py)
-      to accept validation-only rates in v12. Preserve undefined contrasts as
+      to accept validation-only rates in v13. Preserve undefined contrasts as
       null with a reason, count genuine zeros and report measurable seeds out
       of three. Show a mean for at least one measurement and a standard error
       for at least two. Accuracy and rates still use all three seeds.
@@ -128,7 +159,7 @@ Keep TR-01 students and other seeds separate from that comparison.
       from their spike counts. Use these rates in `baseline_rows`. Reject
       missing measurements instead of silently assigning zero. Keep the
       separate test-set baseline for relative perturbations.
-6. **Test both layouts.** Cover v12 selection without probes, missing or
+6. **Test both layouts.** Cover v13 selection without probes, missing or
    swapped roles, epoch-zero selection, wrong parents, graph mismatches,
    missing CSV values, stimulus mismatches, spike-count reconciliation
    and offline reanalysis. Test missing and undefined reference measurements

@@ -33,6 +33,7 @@ from torchvision.datasets import MNIST
 
 from experiments.exp022.code import evidence, recipe
 from experiments.exp022.code.custom import observations
+from experiments.exp022.code.custom import preflight as checks
 from libraries.hpc import concurrent_compute
 from libraries.hpc.provenance import write_json_atomic
 
@@ -120,6 +121,11 @@ def train_sequential(run):
             train_students(run, bank, run_id)
 
 
+def preflight(*, output, mnist_cache):
+    """Run isolated two-epoch checks on one allocated A100."""
+    return checks.run(Path(output), Path(mnist_cache))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     evidence.require_production_mode()
@@ -146,6 +152,13 @@ def main(argv=None):
         action="store_true",
         help="Train and publish the complete bank sequentially",
     )
+    modes.add_argument(
+        "--preflight",
+        type=Path,
+        metavar="OUTPUT",
+        help="Run the nine isolated A100 checks in a fresh directory",
+    )
+    parser.add_argument("--mnist-cache", type=Path, help="Preflight MNIST cache")
     modes.add_argument("--bank-create", type=Path, metavar="ROOT")
     for action in ("status", "list", "validate", "finalize"):
         modes.add_argument(f"--bank-{action}", type=Path, metavar="MANIFEST")
@@ -160,6 +173,8 @@ def main(argv=None):
         parser.print_help()
         return
     args = parser.parse_args(argv)
+    if args.mnist_cache and not args.preflight:
+        parser.error("--mnist-cache requires --preflight")
     if (args.tier or args.retry_only) and not args.bank_list:
         parser.error("--tier and --retry-only require --bank-list")
     student = args.bank_train_student is not None
@@ -169,11 +184,18 @@ def main(argv=None):
         if not args.bank or has_selection(args):
             parser.error("A single worker requires --bank without selection filters")
         name = args.bank_train_student if student else args.bank_train_cell
+        production_runtime(os.environ.get("PINGLAB_DATASET_CACHE", "/tmp/mnist"))
+        checks.require_report(gpu=True)
         return _train_bank_cell(args.bank, name, student=student)
     if has_selection(args) and not (args.list or args.bank):
         parser.error("Use --list or --bank for a selection")
     if args.bank and not has_selection(args):
         parser.error("Specify a TR, set, model or seed for --bank")
+    if args.preflight:
+        if not args.mnist_cache:
+            parser.error("--preflight requires --mnist-cache")
+        print(preflight(output=args.preflight, mnist_cache=args.mnist_cache))
+        return
     if args.list or args.bank:
         try:
             tasks = selected_tasks(args)
@@ -183,6 +205,8 @@ def main(argv=None):
             print("\n".join(tasks.values()))
             return
     production_runtime(os.environ.get("PINGLAB_DATASET_CACHE", "/tmp/mnist"))
+    if args.full or args.bank:
+        checks.require_report(gpu=True)
     if args.bank:
         run_selected(args.bank, tasks)
         return
@@ -194,11 +218,10 @@ def main(argv=None):
         raise RuntimeError("The full exp022 rerun requires CUDA")
     with evidence.bank_stage(recipe.configuration()) as run:
         train_sequential(run)
-        evidence.promote_cells(run.export)
     print(run.run_id)
 
 
-# TR-01 through TR-07 — base model training
+# TR-01 through TR-06 — base model training
 
 
 def execution_device():
@@ -295,27 +318,27 @@ def dataset_bindings(scratch, cfg):
     ):
         raise ValueError("Invalid official MNIST training partition")
     train, validation = recipe.mnist_indices(labels, cfg["max_samples"])
-    cfg["dataset_split"] = dict(
-        source_train_partition="official_mnist_train",
-        source_test_partition="official_mnist_test",
-        validation_fraction=recipe.VALIDATION_FRACTION,
-        split_seed=recipe.SPLIT_SEED,
-        optimizer_train_samples=len(train),
-        validation_samples=len(validation),
-        official_test_samples=recipe.MNIST_TEST_SAMPLES,
-        checkpoint_selection_partition="validation",
-        official_test_used_during_training=False,
-        train_ids_sha256=evidence.array_digest(train.astype("<i8")),
-        validation_ids_sha256=evidence.array_digest(validation.astype("<i8")),
-    )
+    cfg["dataset_split"] = {
+        "source_train_partition": "official_mnist_train",
+        "source_test_partition": "official_mnist_test",
+        "validation_fraction": recipe.VALIDATION_FRACTION,
+        "split_seed": recipe.SPLIT_SEED,
+        "optimizer_train_samples": len(train),
+        "validation_samples": len(validation),
+        "official_test_samples": recipe.MNIST_TEST_SAMPLES,
+        "checkpoint_selection_partition": "validation",
+        "official_test_used_during_training": False,
+        "train_ids_sha256": evidence.array_digest(train.astype("<i8")),
+        "validation_ids_sha256": evidence.array_digest(validation.astype("<i8")),
+    }
 
     def binding(split, indices, root):
         path = scratch / f"{split}.npz"
         np.savez(path, features=pixels[indices], labels=labels[indices], ids=indices)
         rates = (
-            dict(rates_hz=cfg["input_rates"])
+            {"rates_hz": cfg["input_rates"]}
             if cfg["input_rates"]
-            else dict(max_rate_hz=cfg["input_rate"])
+            else {"max_rate_hz": cfg["input_rate"]}
         )
         encoder = sim.DatasetEncoder(
             "rate_poisson",
@@ -340,7 +363,7 @@ def dataset_bindings(scratch, cfg):
     )
 
 
-def train_native(bundle, initial, bindings, cfg, directory):
+def train_native(bundle, initial, bindings, cfg, directory, *, audit=None):
     def report(epoch):
         concurrent_compute.check_precision()
         ce = epoch.validation.cross_entropies[observations.OBJECTIVE]
@@ -374,7 +397,10 @@ def train_native(bundle, initial, bindings, cfg, directory):
             tie_break=(sim.SelectionMetric("accuracy", direction="max"),),
             include_initial=False,
         ),
-        observations=observations.epoch_observations(),
+        observations=observations.epoch_observations()
+        if audit is None
+        else audit.observations(),
+        training_timing=audit is not None,
         on_epoch_end=report,
         snapshot=sim.SnapshotSpec(directory / "training/end", stage="end"),
         retain_final_state=False,
@@ -399,7 +425,7 @@ def require_batch_schedule(cfg, counts):
 
 @concurrent_compute.highest_precision()
 @torch.compiler.config.patch(recompile_limit=recipe.COMPILER_RECOMPILE_LIMIT)
-def train_cell(cell, directory):
+def train_cell(cell, directory, *, audit=None):
     """Train one base network and retain two separately authenticated weight roles."""
     directory = Path(directory)
     evidence.require_writable_root(directory)
@@ -429,7 +455,9 @@ def train_cell(cell, directory):
         bindings = dataset_bindings(Path(scratch), cfg)
         write_json_atomic(directory / "config.json", cfg)
         started = perf_counter()
-        result = train_native(bundle, initial, bindings, cfg, directory)
+        result = train_native(bundle, initial, bindings, cfg, directory, audit=audit)
+        if audit is not None:
+            audit.record(result.metrics, cfg)
     counts = result.metrics["batch_counts"]
     require_batch_schedule(cfg, counts)
     history = observations.history(result, cfg)
@@ -447,40 +475,42 @@ def train_cell(cell, directory):
     )
     write_json_atomic(
         directory / "metrics.json",
-        dict(
-            config=cfg,
-            epochs=history,
-            best_epoch=best_epoch,
-            precision=concurrent_compute.precision_report(),
-            performance=result.metrics["performance"],
-            checkpoints=checkpoints,
-            protocol=dict(
-                training=result.metrics["execution_protocol"]["batch_encoding"],
-                validation=result.metrics["validation_protocol"]["batch_encoding"],
-                batching=dict(
-                    order="shuffle", remainder="keep", batch_size=cfg["batch_size"]
-                ),
-                batch_counts=counts,
-                rng_policy="batch_v1",
-                epoch_index_origin=0,
-                fused_optimizer="off",
-                nonfinite_gradient="error",
-                trainable=result.metrics["trainable_parameters"],
-                selection_policy=result.metrics["checkpoint_selection"]["policy"],
-                selection_values=result.metrics["selection_record"]["values"],
-            ),
-            environment=dict(
-                versions=environment["versions"],
-                dataset_files=environment["dataset_files"],
-                runtime=environment["runtime"],
-                hardware=torch.cuda.get_device_name(device)
+        {
+            "config": cfg,
+            "epochs": history,
+            "best_epoch": best_epoch,
+            "precision": concurrent_compute.precision_report(),
+            "performance": result.metrics["performance"],
+            "checkpoints": checkpoints,
+            "protocol": {
+                "training": result.metrics["execution_protocol"]["batch_encoding"],
+                "validation": result.metrics["validation_protocol"]["batch_encoding"],
+                "batching": {
+                    "order": "shuffle",
+                    "remainder": "keep",
+                    "batch_size": cfg["batch_size"],
+                },
+                "batch_counts": counts,
+                "rng_policy": "batch_v1",
+                "epoch_index_origin": 0,
+                "fused_optimizer": "off",
+                "nonfinite_gradient": "error",
+                "trainable": result.metrics["trainable_parameters"],
+                "selection_policy": result.metrics["checkpoint_selection"]["policy"],
+                "selection_values": result.metrics["selection_record"]["values"],
+            },
+            "environment": {
+                "versions": environment["versions"],
+                "dataset_files": environment["dataset_files"],
+                "runtime": environment["runtime"],
+                "hardware": torch.cuda.get_device_name(device)
                 if device.type == "cuda"
                 else platform.machine(),
-            ),
-            total_elapsed_s=perf_counter() - started,
-            training_run_id=cell["training_run_id"],
-            training_cell_name=cell["name"],
-        ),
+            },
+            "total_elapsed_s": perf_counter() - started,
+            "training_run_id": cell["training_run_id"],
+            "training_cell_name": cell["name"],
+        },
     )
 
 
@@ -850,18 +880,20 @@ def calibrate_dataset(bundle, checkpoint, pixels, indices, cfg, snapshot):
     rates, amplitudes = np.stack(rates), np.stack(amplitudes)
     if rates.shape != (len(indices), cfg["n_e"]):
         raise ValueError("Incomplete teacher calibration")
-    summary = dict(
-        images=len(indices),
-        max_mean_error=max(mean_errors),
-        max_sd_error=max(sd_errors),
-        poisson_rate_hz=evidence.rate_summary(rates, cfg),
-    )
+    summary = {
+        "images": len(indices),
+        "max_mean_error": max(mean_errors),
+        "max_sd_error": max(sd_errors),
+        "poisson_rate_hz": evidence.rate_summary(rates, cfg),
+    }
     return rates, amplitudes, summary
 
 
 @concurrent_compute.highest_precision()
 @torch.compiler.config.patch(recompile_limit=recipe.COMPILER_RECOMPILE_LIMIT)
-def train_student(run, bank, pins, *, rate_target_hz, seed, training_run_id="TR-02"):
+def train_student(
+    run, bank, pins, *, rate_target_hz, seed, training_run_id="TR-02", audit=None
+):
     """Fine-tune a COBA model with its same-target, same-seed PING teacher."""
     started = perf_counter()
     cfg = recipe.artificial_configuration(
@@ -880,7 +912,11 @@ def train_student(run, bank, pins, *, rate_target_hz, seed, training_run_id="TR-
         raise RuntimeError("Student fine-tuning requires CUDA")
     cfg["compiler_recompile_limit"] = torch.compiler.config.recompile_limit
     torch.set_num_threads(cfg["threads"])
-    parameters = evidence.checked_parameters(cfg, bank, pins)
+    if audit is not None:
+        cfg["epochs"] = checks.EPOCHS
+    parameters = evidence.checked_parameters(
+        cfg, bank, pins, preflight=audit is not None
+    )
     dataset = MNIST(
         root=os.environ.get("PINGLAB_DATASET_CACHE", "/tmp/mnist"),
         train=True,
@@ -905,7 +941,8 @@ def train_student(run, bank, pins, *, rate_target_hz, seed, training_run_id="TR-
         recipe.artificial_author_network(cfg),
         recipe.artificial_author_network(cfg, teacher=True),
     )
-    evidence.save_student_networks(run, bundle, teacher)
+    evidence.save_bundle(bundle, run.export / "network.bundle")
+    evidence.save_bundle(teacher, run.export / "teacher.bundle")
     teacher_weights = run.scratch / "teacher.pt"
     student_parameter_file(teacher, parameters["ping"], cfg, teacher_weights)
     tick = perf_counter()
@@ -913,6 +950,8 @@ def train_student(run, bank, pins, *, rate_target_hz, seed, training_run_id="TR-
         teacher, teacher_weights, pixels, ids, cfg, run.export / "teacher" / "start"
     )
     calibration_seconds = perf_counter() - tick
+    if audit is not None:
+        audit.calibrated(calibration_seconds)
     path = run.scratch / "dataset.npz"
     np.savez(
         path,
@@ -949,8 +988,12 @@ def train_student(run, bank, pins, *, rate_target_hz, seed, training_run_id="TR-
         performance=student_performance(cfg),
         training_timing=True,
         diagnostics=False,
-        metrics=sim.TrainingMetrics(train="none", test="none"),
-        observations=sim.EpochObservations(population_rates=("E",)),
+        metrics=sim.TrainingMetrics(
+            train="none", test="none", update_history=audit is not None
+        ),
+        observations=sim.EpochObservations(population_rates=("E",))
+        if audit is None
+        else audit.observations(),
         checkpoint_selection=sim.CheckpointSelection(
             tie_break=(sim.SelectionMetric("accuracy", direction="max"),),
             include_initial=True,
@@ -964,6 +1007,8 @@ def train_student(run, bank, pins, *, rate_target_hz, seed, training_run_id="TR-
             f"epoch {row.epoch}, updates {row.updates}", flush=True
         ),
     )
+    if audit is not None:
+        audit.record(result.metrics, cfg)
     verify_changes(result.model, params)
     counts = result.metrics["batch_counts"]
     if counts["optimizer_updates"] != cfg["epochs"] * int(
@@ -1004,15 +1049,15 @@ def _run_attempt(manifest, row, directory):
         with tempfile.TemporaryDirectory(dir=directory.parent) as scratch:
             cfg, details = _train_student(row, bank, directory, Path(scratch) / "work")
         write_json_atomic(
-            directory / "student.json", dict(configuration=cfg, details=details)
+            directory / "student.json", {"configuration": cfg, "details": details}
         )
     else:
         train_cell(
-            dict(
-                name=name,
-                training_run_id=row["training_run_id"],
-                settings=row["parameters"]["settings"],
-            ),
+            {
+                "name": name,
+                "training_run_id": row["training_run_id"],
+                "settings": row["parameters"]["settings"],
+            },
             directory,
         )
 
@@ -1051,7 +1096,7 @@ def _handle_bank_cli(args):
         print(f"valid bank {manifest['bank_id']} {manifest['manifest_sha256']}")
         return
     if args.bank_finalize:
-        print(finalize_parallel(manifest))
+        print(evidence.finalize_parallel(manifest))
         return
     # Full validation belongs inside a Slurm allocation.
     status = evidence.summarize_status(manifest, load_checkpoint=False)
@@ -1067,14 +1112,6 @@ def _handle_bank_cli(args):
         print("\n".join(cell["name"] for cell in cells))
     else:
         print(json.dumps(status, indent=2, sort_keys=True))
-
-
-def finalize_parallel(manifest):
-    """Collect verified results or repair an interrupted publication receipt."""
-    with evidence.parallel_bank(manifest) as run:
-        if run is not None:
-            evidence.promote_cells(run.export)
-    return manifest["compute_run_id"]
 
 
 if __name__ == "__main__":

@@ -36,8 +36,8 @@ from experiments.exp022.code import recipe
 from experiments.exp022.code.custom import observations
 from experiments.exp022.code.recipe import (
     COMPACT_SCHEMA,
+    INDEXED_SCHEMAS,
     PROBE_FREE_SCHEMAS,
-    TRAINING_FOLDERS,
     VALIDATION_DRAW_SEEDS,
     paired_name,
     tr02_directory,
@@ -45,7 +45,7 @@ from experiments.exp022.code.recipe import (
     validation_protocol,
 )
 from experiments.exp022.code.recipe import (
-    student_conditions as student_conditions,
+    student_conditions as student_conditions,  # noqa: PLC0414 - exp180 imports this name
 )
 from libraries.hpc import concurrent_compute, provenance
 from libraries.hpc.provenance import (
@@ -66,7 +66,7 @@ from libraries.hpc.provenance import (
 REPO = Path(__file__).resolve().parents[3]
 
 SCHEMA = "pinglab.exp022.bank"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 CHECKPOINT_FILES = {
     "best_validation": "weights.pth",
     "final_epoch": "weights_final.pth",
@@ -129,13 +129,15 @@ def validate_draws(draws, *, native=False):
     if isinstance(draws, dict):
         if draws == validation_protocol():
             return
-        if not native and "schema" not in draws and "draw_seeds" not in draws:
-            if (
-                draws.get("count") == 3
-                and draws.get("encoder_seeds") == list(VALIDATION_DRAW_SEEDS)
-                and draws.get("input_rate_seeds") == [20270415, 20270416, 20270417]
-            ):
-                return
+        if (
+            not native
+            and "schema" not in draws
+            and "draw_seeds" not in draws
+            and draws.get("count") == 3
+            and draws.get("encoder_seeds") == list(VALIDATION_DRAW_SEEDS)
+            and draws.get("input_rate_seeds") == [20270415, 20270416, 20270417]
+        ):
+            return
     raise ValueError("Invalid validation encoder-draw contract")
 
 
@@ -158,13 +160,13 @@ def require_cuda_report(report):
 def model_identity(cell, relative):
     """Keep the scientific identity separate from the shared PING/COBA executor."""
     _, condition, model, _, seed = relative.split("/")
-    return dict(
-        name=cell["name"],
-        training_run_id=cell["training_run_id"],
-        condition=condition,
-        model=model,
-        seed=int(seed),
-    )
+    return {
+        "name": cell["name"],
+        "training_run_id": cell["training_run_id"],
+        "condition": condition,
+        "model": model,
+        "seed": int(seed),
+    }
 
 
 def parameter_digest(parameters):
@@ -188,7 +190,7 @@ def parameter_digest(parameters):
 
 
 def read_model_weights(directory, config):
-    """Verify the complete v12 file and the two individual parameter sets."""
+    """Verify the complete weights file and the two individual parameter sets."""
 
     path = directory / "weights.pt"
     if file_sha256(path) != config["weights_sha256"]:
@@ -241,13 +243,15 @@ def read_model_history(directory, config):
 
 
 def _indexed_grid(bank, definition):
-    """Derive the expected grid from model settings without importing the live recipe."""
+    """Reconstruct the physical grid from the indexed model files."""
     cells, students = [], []
     configs = {}
     for key in bank.details["unit_paths"]:
         config = load_json(bank.file(key, "config.json"))
         name = config["identity"]["name"]
-        row = dict(name=name, training_run_id=config["identity"]["training_run_id"])
+        if key != ("students/" if key.startswith("students/") else "") + name:
+            raise ValueError(f"Different model identity for {key}")
+        row = {"name": name, "training_run_id": config["identity"]["training_run_id"]}
         settings = config["settings"]
         if key.startswith("students/"):
             students.append(
@@ -263,7 +267,7 @@ def _indexed_grid(bank, definition):
     return dict(definition, cells=cells, students=students), configs
 
 
-def _verify_model_configs(bank, definition, paths, files, configs):
+def _verify_model_configs(bank, definition, paths, files, configs, histories):
     """Bind the portable model records to the grid and the exact parent weights."""
 
     parents = {}
@@ -271,7 +275,7 @@ def _verify_model_configs(bank, definition, paths, files, configs):
         name = cell["name"]
         path = paths[name if name in paths else "students/" + name]
         directory = bank.directory / path
-        config = configs[name] if configs else load_json(directory / "config.json")
+        config = configs[name]
         settings = config["settings"]
         if (
             config.get("schema") != MODEL_SCHEMA
@@ -280,7 +284,9 @@ def _verify_model_configs(bank, definition, paths, files, configs):
         ):
             raise ValueError(f"Different model identity or weights for {name}")
         require_cuda_report(config["execution"]["precision"])
-        read_model_history(directory, config)
+        history = read_model_history(directory, config)
+        if histories is not None:
+            histories[name] = (config, history)
         if name in paths:
             if settings != cell["settings"] or settings["epochs"] != 50:
                 raise ValueError(f"Different training settings for {name}")
@@ -304,26 +310,28 @@ def _verify_model_configs(bank, definition, paths, files, configs):
                 raise ValueError(f"Different {kind} parent for {name}")
 
 
-def training_digest(compute, *, files=None):
+def training_digest(compute, *, schema, files=None):
     """Hash the complete compute payload before writing its own metadata."""
-    if {p.name for p in compute.glob("tr[0-9]*")} != set(TRAINING_FOLDERS.values()):
-        raise ValueError("Expected exp022 folders tr01 through tr07")
-    if not all((compute / name).is_dir() for name in TRAINING_FOLDERS.values()):
-        raise ValueError("Invalid exp022 training folder")
+    folders = set(recipe.TRAINING_FOLDERS.values())
+    if schema != COMPACT_SCHEMA:
+        folders.add("tr07")
+    if {p.name for p in compute.glob("tr[0-9]*")} != folders or not all(
+        (compute / name).is_dir() for name in folders
+    ):
+        raise ValueError("Invalid exp022 training folders")
     return tree_digest(compute, exclude=("run.json", "details.json"), files=files)
 
 
-def verify_training_stage(bank):
+def verify_training_stage(bank, *, histories=None):
     """Check the recorded layout and bytes before consuming or extending a bank."""
     definition = bank.details["execution"]["configuration"]
-    configs = {}
-    if bank.record.get("schema") == EXP022_RUN_SCHEMA:
-        if definition.get("schema") != COMPACT_SCHEMA:
-            raise ValueError("Unexpected indexed exp022 recipe")
+    compact = definition.get("schema") in INDEXED_SCHEMAS
+    if compact != (bank.record.get("schema") == EXP022_RUN_SCHEMA):
+        raise ValueError("Unexpected indexed exp022 recipe")
+    if compact:
         definition, configs = _indexed_grid(bank, definition)
     paths = training_paths(definition)
     training_only = definition["schema"] in PROBE_FREE_SCHEMAS
-    compact = definition["schema"] == COMPACT_SCHEMA
     if training_only and (
         "digit_zero_off" in bank.details or "digit_zero" in bank.details
     ):
@@ -351,7 +359,7 @@ def verify_training_stage(bank):
     if training_only and (not retention or retention.get("student_replays") != "none"):
         raise ValueError("Expected exp022 training evidence without student replays")
     files = {} if retention is not None else None
-    digest = training_digest(bank.directory, files=files)
+    digest = training_digest(bank.directory, schema=definition["schema"], files=files)
     if bank.details.get("payload_sha256") != digest:
         raise ValueError("Changed or incomplete exp022 bank")
     if retention is not None:
@@ -365,7 +373,7 @@ def verify_training_stage(bank):
                 for directory in expected
             ):
                 raise ValueError("Expected exactly three files per exp022 model")
-            _verify_model_configs(bank, definition, paths, files, configs)
+            _verify_model_configs(bank, definition, paths, files, configs, histories)
         if training_only and any(
             Path(name).name
             in {
@@ -384,7 +392,7 @@ def verify_training_stage(bank):
             or retention.get("payload_bytes")
             != sum(row["bytes"] for row in files.values())
             or load_json(bank.file("integrity.json"))
-            != dict(schema="exp022.integrity/v1", files=files)
+            != {"schema": "exp022.integrity/v1", "files": files}
         ):
             raise ValueError("Portable exp022 inventory mismatch")
     return digest
@@ -415,12 +423,7 @@ def selected_checkpoint(root):
 def require_student_results(root, execution, cfg, target, seed, run_id="TR-02"):
     if (
         cfg.get("training_run_id") != run_id
-        or cfg.get("training_family")
-        != (
-            "canonical_artificial_inhibition"
-            if run_id == "TR-01"
-            else "artificial_inhibition"
-        )
+        or cfg.get("training_family") != recipe.STUDENT_FAMILIES[run_id]
         or cfg["rate_target_hz"] != target
         or cfg["precision"] != concurrent_compute.PRECISION
         or cfg["seed"] != seed
@@ -866,20 +869,6 @@ def save_selected_snapshot(result, directory):
     )
 
 
-def save_student_networks(run, student, teacher):
-    """Keep both graphs, diagrams and snapshot roles with each adaptation."""
-    for name, bundle in (("network", student), ("teacher", teacher)):
-        save_bundle(bundle, run.export / f"{name}.bundle")
-        bundle.visualise(run.export / f"{name}-circuit.svg", view="circuit")
-    run.details["scientific_artifacts"] = {
-        "snapshot_stages": {
-            "training": ["start", "end"],
-            "teacher": ["start"],
-            "best-validation": ["end"],
-        }
-    }
-
-
 # Base checkpoints and their scientific roles
 
 
@@ -935,9 +924,11 @@ def save_checkpoints(directory, *, best_epoch, selected, epochs, final):
         filename = CHECKPOINT_FILES[role]
         path = directory / filename
         save_weights(path, state)
-        checkpoints[role] = dict(
-            filename=filename, epoch=epoch, sha256=file_sha256(path)
-        )
+        checkpoints[role] = {
+            "filename": filename,
+            "epoch": epoch,
+            "sha256": file_sha256(path),
+        }
     return checkpoints
 
 
@@ -1006,7 +997,7 @@ def resolve_checkpoint(train_dir: Path, role: str) -> dict:
         ) from exc
     recorded = metrics.get("checkpoints", {}).get(role)
     if not isinstance(recorded, dict):
-        raise RuntimeError(f"{metrics_path} does not register checkpoint role {role!r}")
+        raise RuntimeError(f"{metrics_path} does not register checkpoint role {role!r}")  # noqa: TRY004 - missing checkpoint metadata
     filename = recorded.get("filename")
     if filename != CHECKPOINT_FILES[role]:
         raise RuntimeError(
@@ -1109,9 +1100,12 @@ def validate_source_configuration(conf, cfg):
         raise ValueError("Source settings do not match the ceiling and seed")
 
 
-def checked_parameters(cfg, bank, provenance):
+def checked_parameters(cfg, bank, provenance, *, preflight=False):
     if cfg["source_run"] != bank.run_id:
         raise ValueError("Student requires parents from its own working bank")
+    if preflight and (not bank.run_id.startswith("preflight-") or cfg["epochs"] != 2):
+        raise ValueError("Expected an isolated two-epoch preflight bank")
+    parent_epoch = 2 if preflight else recipe.EPOCHS_STANDARD
     params, configurations, pins = {}, {}, {}
     for kind in ("coba", "ping"):
         cell = cfg[kind + "_cell"]
@@ -1122,7 +1116,8 @@ def checked_parameters(cfg, bank, provenance):
         if (
             pin["training_cell"] != cell
             or pin["role"] != cfg["checkpoint_role"]
-            or pin["epoch"] != 50
+            or pin["epoch"] != parent_epoch
+            or conf["epochs"] != parent_epoch
             or file_sha256(path) != pin["sha256"]
         ):
             raise ValueError("Invalid final-epoch checkpoint")
@@ -1174,11 +1169,11 @@ def relative_moment_error(actual, target):
 
 def rate_summary(rates, cfg):
     return {
-        name: dict(
-            mean=float(rates[part].mean()),
-            min=float(rates[part].min()),
-            max=float(rates[part].max()),
-        )
+        name: {
+            "mean": float(rates[part].mean()),
+            "min": float(rates[part].min()),
+            "max": float(rates[part].max()),
+        }
         for name, part in {
             "train": slice(None, cfg["train_images"]),
             "validation": slice(cfg["train_images"], None),
@@ -1229,17 +1224,17 @@ def _execution(metrics, report, seconds):
     require_cuda_report(report)
     performance = metrics["performance"]
     resolved = performance["resolved"]
-    return dict(
-        executor="snnlab.sim.train",
-        optimizer="AdamW",
-        objective="cross_entropy",
-        precision=report,
-        training_seconds=seconds,
-        device=resolved["device"],
-        compile_mode=resolved["compile_mode"],
-        cuda_graphs=resolved["cuda_graphs"],
-        fallbacks=performance.get("fallbacks", []),
-    )
+    return {
+        "executor": "snnlab.sim.train",
+        "optimizer": "AdamW",
+        "objective": "cross_entropy",
+        "precision": report,
+        "training_seconds": seconds,
+        "device": resolved["device"],
+        "compile_mode": resolved["compile_mode"],
+        "cuda_graphs": resolved["cuda_graphs"],
+        "fallbacks": performance.get("fallbacks", []),
+    }
 
 
 def _base_payload(source, cell):
@@ -1261,18 +1256,20 @@ def _base_payload(source, cell):
         native = {name: state[key] for name, key in PARAMETERS.items()}
         _check_snapshot(source / stage / "end", graph, native)
         states[role] = state
-    config = dict(
-        settings=settings,
-        dataset=cfg["dataset_split"],
-        validation=cfg["validation_encoder_draws"],
-        network=dict(
-            graph_digest=graph,
-            biophysics=recipe.BIOPHYSICS,
-            refractory_timing=recipe.REFRACTORY_TIMING,
-            presentation_ms=cfg["realized_presentation_duration_ms"],
+    config = {
+        "settings": settings,
+        "dataset": cfg["dataset_split"],
+        "validation": cfg["validation_encoder_draws"],
+        "network": {
+            "graph_digest": graph,
+            "biophysics": recipe.BIOPHYSICS,
+            "refractory_timing": recipe.REFRACTORY_TIMING,
+            "presentation_ms": cfg["realized_presentation_duration_ms"],
+        },
+        "execution": _execution(
+            metrics, metrics["precision"], metrics["total_elapsed_s"]
         ),
-        execution=_execution(metrics, metrics["precision"], metrics["total_elapsed_s"]),
-    )
+    }
     rows = [tuple(row[k] for k in HISTORY_COLUMNS) for row in metrics["epochs"]]
     return config, rows, states, metrics["best_epoch"]
 
@@ -1333,26 +1330,26 @@ def _student_payload(source, cfg, execution, parents):
             raise ValueError(f"Invalid {role} student parameters in {source}")
         _check_snapshot(source / stage / "end", graph, native.parameters)
         states[role] = native.parameters
-    config = dict(
-        settings=settings,
-        dataset=dict(
+    config = {
+        "settings": settings,
+        "dataset": dict(
             **cfg["source_configurations"]["coba"]["dataset_split"],
             sha256=cfg["dataset_sha256"],
         ),
-        validation=dict(
-            draw_seeds=list(range(cfg["validation_draws"])),
-            seed=cfg["validation_seed"],
-            include_initial=True,
-        ),
-        network=dict(
+        "validation": {
+            "draw_seeds": list(range(cfg["validation_draws"])),
+            "seed": cfg["validation_seed"],
+            "include_initial": True,
+        },
+        "network": dict(
             graph_digest=graph,
             teacher_graph_digest=teacher,
             biophysics=recipe.BIOPHYSICS,
             **recipe.refractory_configuration(),
         ),
-        parents=pins,
-        calibration=student_calibration(metrics, cfg),
-        execution=dict(
+        "parents": pins,
+        "calibration": student_calibration(metrics, cfg),
+        "execution": dict(
             _execution(
                 metrics,
                 execution["precision"],
@@ -1360,7 +1357,7 @@ def _student_payload(source, cfg, execution, parents):
             ),
             updates_per_epoch=updates_per_epoch,
         ),
-    )
+    }
     rows = [
         (
             r["epoch"],
@@ -1383,12 +1380,12 @@ def _write_model(destination, identity, config, rows, states, best):
         identity=identity,
         selection="minimum validation cross-entropy, then highest accuracy, then earliest epoch",
         checkpoints={
-            role: dict(
-                epoch=best
+            role: {
+                "epoch": best
                 if role == "best_validation"
                 else config["settings"]["epochs"],
-                sha256=parameter_digest(state),
-            )
+                "sha256": parameter_digest(state),
+            }
             for role, state in states.items()
         },
     )
@@ -1421,13 +1418,13 @@ def export_models(run):
         models[key] = {"path": paths[key]}
         if "bank" in execution:
             models[key]["attempt"] = attempts[name]
-        source = run.export / key
+        source = run.export / "cells" / name if name in paths else run.export / key
         identity = model_identity(cell, paths[key])
         if identity["model"] == "artificial-i":
             cfg = run.details["students"][name]
             parents = {}
             for kind, parent in student_parents(cell).items():
-                directory = run.export / parent
+                directory = run.export / "cells" / parent
                 if cfg["source_checkpoints"][kind] != public_provenance(
                     resolve_checkpoint(directory, "final_epoch")
                 ):
@@ -1449,15 +1446,16 @@ def export_models(run):
     del run.details["students"], run.details["student_executions"]
     # Each config.json owns its settings. Keep only the shared recipe and one index.
     execution["configuration"] = {
-        key: definition[key] for key in ("schema", "profile", "precision")
+        key: definition[key]
+        for key in ("schema", "profile", "precision", "shared_controls")
     }
     run.details["models"] = models
-    run.details["retention"] = dict(
-        schema="exp022.portable/v2",
-        student_replays="none",
-        weights="FP32",
-        calibration="aggregate",
-    )
+    run.details["retention"] = {
+        "schema": "exp022.portable/v2",
+        "student_replays": "none",
+        "weights": "FP32",
+        "calibration": "aggregate",
+    }
 
 
 def write_inventory(root, details):
@@ -1465,7 +1463,7 @@ def write_inventory(root, details):
     files = {}
     tree_digest(root, exclude=("run.json", "integrity.json"), files=files)
     write_json_atomic(
-        root / "integrity.json", dict(schema="exp022.integrity/v1", files=files)
+        root / "integrity.json", {"schema": "exp022.integrity/v1", "files": files}
     )
     details["retention"]["payload_bytes"] = sum(
         item["bytes"] for item in files.values()
@@ -1486,10 +1484,6 @@ def _same(actual: Any, expected: Any) -> bool:
             for observed, wanted in zip(actual, expected, strict=True)
         )
     return actual == expected
-
-
-def _expected_config(cell):
-    return dict(cell["parameters"]["settings"])
 
 
 def _check_cell_checkpoints(
@@ -1549,7 +1543,7 @@ def validate_cell(
             reasons.append(f"{label} resolved scientific parameters mismatch")
     nested = metrics.get("config", {})
     try:
-        expected = _expected_config(cell)
+        expected = dict(cell["parameters"]["settings"])
         expected["microbatch_size"] = None
     except (KeyError, TypeError, ValueError) as exc:
         return {
@@ -1743,7 +1737,7 @@ def result_status(manifest, row, *, full=False):
     """Use metadata for scheduling decisions. Workers always verify all bytes."""
     directory = Path(row["output_directory"])
     if not directory.exists():
-        return dict(valid=False, state="missing", reasons=["missing result"])
+        return {"valid": False, "state": "missing", "reasons": ["missing result"]}
     try:
         completed_result(manifest, row, full=full)
         if not full and row["resource_tier"] == "student":
@@ -1755,8 +1749,8 @@ def result_status(manifest, row, *, full=False):
                 full=False,
             )
     except _RESULT_ERRORS as exc:
-        return dict(valid=False, state="invalid", reasons=[str(exc)])
-    return dict(valid=True, state="complete", reasons=[])
+        return {"valid": False, "state": "invalid", "reasons": [str(exc)]}
+    return {"valid": True, "state": "complete", "reasons": []}
 
 
 # Per-model attempt ownership and recovery
@@ -1924,8 +1918,8 @@ def summarize_status(
                         stale = True
                 elif attempt.get("state") == "failed" and result["state"] != "invalid":
                     result["state"] = "failed"
-            except Exception:  # noqa: BLE001
-                pass
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                result["reasons"].append(f"Unreadable attempt status: {exc}")
         rows.append(
             {
                 "name": cell["name"],
@@ -1972,6 +1966,7 @@ def _gpu_metadata() -> dict:
             ],
             capture_output=True,
             text=True,
+            check=False,
         )
     except FileNotFoundError:
         return {"available": False}
@@ -2122,20 +2117,9 @@ def analysis_stage(compute, configuration):
         _write_metadata(run)
 
 
-def promote_cells(export: Path) -> None:
-    """Promote a tool-native cells/ bank to canonical unit directories."""
-    cells = export / "cells"
-    for source in sorted(cells.iterdir()):
-        target = export / source.name
-        if target.exists():
-            raise ValueError(f"cell export already exists: {target}")
-        source.rename(target)
-    cells.rmdir()
-
-
-def require_base_results(root):
+def require_base_results(root, cells):
     split_by_size = {}
-    for cell in recipe.configuration()["cells"]:
+    for cell in cells:
         directory = root / cell["name"]
         cfg = load_json(directory / "config.json")
         if (
@@ -2170,7 +2154,7 @@ def bank_stage(configuration, *, identity=None):
             yield run
         finally:
             _candidate_cells.reset(token)
-        require_base_results(run.export)
+        require_base_results(run.export / "cells", configuration["cells"])
         expected = {cell["name"] for cell in configuration["students"]}
         if any(
             set(run.details.get(field, {})) != expected
@@ -2180,23 +2164,25 @@ def bank_stage(configuration, *, identity=None):
         export_models(run)
         shutil.rmtree(run.scratch)
         write_inventory(run.directory, run.details)
-        run.details["payload_sha256"] = training_digest(run.directory)
+        run.details["payload_sha256"] = training_digest(
+            run.directory, schema=COMPACT_SCHEMA
+        )
         _write_metadata(run)
         verify_training_stage(TrainingBank.read(run.directory))
 
 
-@contextmanager
 def _collect_bank(manifest):
     """Stage verified base models, then authenticate and add students."""
     definition = recipe.configuration()
     if [row["name"] for row in manifest["cells"]] != [
         row["name"] for row in definition["cells"]
     ] or manifest["students"] != definition["students"]:
-        raise ValueError("bank finalization requires all 102 cells and 21 students")
+        raise ValueError(
+            "bank finalization requires the complete base and student registry"
+        )
     students = student_rows(manifest)
     tasks = [*manifest["cells"], *students]
     attempts = {row["name"]: completed_result(manifest, row) for row in tasks}
-    source = Path(manifest["bank_root"]) / "cells"
     verify_backup(REPO, recipe.SLUG)
     with bank_stage(definition, identity=manifest["compute_run_id"]) as run:
         run.details["execution"]["bank"] = {
@@ -2209,24 +2195,11 @@ def _collect_bank(manifest):
                 for name, record in attempts.items()
             },
         }
-        for row in manifest["cells"]:
-            name = row["name"]
-            shutil.copytree(
-                source / name,
-                run.export / "cells" / name,
-                symlinks=True,
-                ignore=shutil.ignore_patterns("attempt.json"),
-            )
-            if (
-                tree_digest(run.export / "cells" / name)
-                != attempts[name]["payload_sha256"]
-            ):
-                raise ValueError(f"Changed base model during copy: {name}")
-        yield run
         run.details.update(students={}, student_executions={})
-        for row in students:
+        for row in tasks:
             name = row["name"]
-            dest = run.export / "students" / name
+            student = row["resource_tier"] == "student"
+            dest = run.export / ("students" if student else "cells") / name
             shutil.copytree(
                 row["output_directory"],
                 dest,
@@ -2234,8 +2207,12 @@ def _collect_bank(manifest):
                 ignore=shutil.ignore_patterns("attempt.json"),
             )
             if tree_digest(dest) != attempts[name]["payload_sha256"]:
-                raise ValueError(f"Changed student during copy: {name}")
-            cfg, details = _check_student(dest, row, run.export, run.run_id, full=True)
+                raise ValueError(f"Changed model during copy: {name}")
+            if not student:
+                continue
+            cfg, details = _check_student(
+                dest, row, run.export / "cells", run.run_id, full=True
+            )
             run.details["students"][name] = cfg
             run.details["student_executions"][name] = details
             (dest / "student.json").unlink()
@@ -2273,9 +2250,8 @@ def live_matches(manifest):
     )
 
 
-@contextmanager
-def parallel_bank(manifest):
-    """Yield a candidate for collection, or None to repair a publication receipt."""
+def finalize_parallel(manifest):
+    """Collect verified results or repair an interrupted publication receipt."""
     live = live_slot()
     marker = publication_path(manifest)
     run_id = manifest["compute_run_id"]
@@ -2283,12 +2259,9 @@ def parallel_bank(manifest):
         if not live_matches(manifest):
             if marker.exists():
                 raise ValueError("This bank was already published and live has changed")
-            with _collect_bank(manifest) as run:
-                yield run
-        else:
-            if marker.exists():
-                published_run(manifest)
-            yield None
+            _collect_bank(manifest)
+        elif marker.exists():
+            published_run(manifest)
         bank = TrainingBank.read(live / "compute")
         if (
             bank.run_id != run_id
@@ -2300,9 +2273,10 @@ def parallel_bank(manifest):
         bank.check_unchanged()
         write_json_atomic(
             marker,
-            dict(
-                run_id=run_id,
-                payload_sha256=digest,
-                run_sha256=file_sha256(bank.directory / "run.json"),
-            ),
+            {
+                "run_id": run_id,
+                "payload_sha256": digest,
+                "run_sha256": file_sha256(bank.directory / "run.json"),
+            },
         )
+        return run_id

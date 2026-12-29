@@ -13,6 +13,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from experiments.exp022.code import compute, evidence, recipe
+from experiments.exp022.code.custom import preflight
 from libraries.hpc.provenance import (
     capture_code,
     load_json,
@@ -65,46 +66,54 @@ def schedule(manifest):
     for index, row in enumerate(manifest["students"], start=len(manifest["cells"])):
         stage = {"TR-01": "tr01_students", "TR-02": "students"}[row["training_run_id"]]
         indices[stage].append(index)
-    if [len(v) for v in indices.values()] != [6, 36, 60, 18, 3, 0]:
+    expected = recipe.configuration()
+    if any(
+        [(r["name"], r["training_run_id"]) for r in manifest[group]]
+        != [(r["name"], r["training_run_id"]) for r in expected[group]]
+        for group in ("cells", "students")
+    ):
         raise ValueError("Unexpected exp022 training registry")
     return indices
 
 
-def build_plan(path, manifest, code, cache, backup):
-    plan = dict(
-        schema="exp022.hpc/v4",
-        repo=str(REPO),
-        code=code,
-        manifest=str(path),
-        manifest_sha256=manifest["manifest_sha256"],
-        campaign_id=manifest["campaign_id"],
-        compute_run_id=manifest["compute_run_id"],
-        mnist_cache=str(cache),
-        backup=backup,
-        account="OLEARY-SL2-GPU",
-        partition="ampere",
-        qos="gpu1",
-        cpus=8,
-        memory_gb=32,
-        indices=schedule(manifest),
-        stages={
-            key: dict(cap=cap, walltime=wall, after=list(PARENTS[key]))
+def build_plan(path, manifest, code, cache, backup, report=None):
+    plan = {
+        "schema": "exp022.hpc/v5",
+        "preflight": report,
+        "repo": str(REPO),
+        "code": code,
+        "manifest": str(path),
+        "manifest_sha256": manifest["manifest_sha256"],
+        "campaign_id": manifest["campaign_id"],
+        "compute_run_id": manifest["compute_run_id"],
+        "mnist_cache": str(cache),
+        "backup": backup,
+        "account": "OLEARY-SL2-GPU",
+        "partition": "ampere",
+        "qos": "gpu1",
+        "cpus": 8,
+        "memory_gb": 32,
+        "indices": schedule(manifest),
+        "stages": {
+            key: {"cap": cap, "walltime": wall, "after": list(PARENTS[key])}
             for key, (cap, wall) in LIMITS.items()
         },
-    )
+    }
     return dict(plan, plan_sha256=evidence.manifest_hash(plan))
 
 
 def check_plan(plan):
-    if plan.get("schema") != "exp022.hpc/v4" or plan.get("repo") != str(REPO):
-        raise ValueError("prepare a fresh v4 plan in the frozen checkout")
+    if plan.get("schema") != "exp022.hpc/v5" or plan.get("repo") != str(REPO):
+        raise ValueError("prepare a fresh v5 plan in the frozen checkout")
     code = capture_code(REPO, REPO)
     if code["dirty"] or code != plan["code"]:
         raise ValueError("HPC execution requires the exact frozen plan source")
     compute.production_runtime(plan["mnist_cache"])
     path = Path(plan["manifest"])
     manifest = evidence.checked_bank_manifest(path)
-    if plan != build_plan(path, manifest, code, plan["mnist_cache"], plan["backup"]):
+    if plan != build_plan(
+        path, manifest, code, plan["mnist_cache"], plan["backup"], plan["preflight"]
+    ):
         raise ValueError("HPC plan, identity or resource assignment changed")
     return manifest
 
@@ -136,6 +145,7 @@ def prepare(args):
         code,
         args.mnist_cache,
         str(Path(backup).resolve()) if backup else None,
+        preflight.report_reference(),
     )
     check_plan(plan)
     write_json_atomic(args.plan, plan)
@@ -191,6 +201,8 @@ def command(plan, path, stage, dependency=None, *, indices=None):
 
 
 def submit(args, plan, indices, receipt, *, existing=None, previous=None):
+    if args.live:
+        preflight.require_report(reference=plan["preflight"])
     existing = existing or {}
     steps = [s for s in LIMITS if s in indices]
     prerequisites = {
@@ -206,13 +218,13 @@ def submit(args, plan, indices, receipt, *, existing=None, previous=None):
         receipt=receipt,
         live=args.live,
         test_only=getattr(args, "test_only", False),
-        context=dict(
-            experiment=recipe.SLUG,
-            plan=str(args.plan),
-            plan_sha256=plan["plan_sha256"],
-            indices=indices,
-            previous=previous,
-        ),
+        context={
+            "experiment": recipe.SLUG,
+            "plan": str(args.plan),
+            "plan_sha256": plan["plan_sha256"],
+            "indices": indices,
+            "previous": previous,
+        },
         runner=subprocess.run,
     )
 
@@ -428,14 +440,14 @@ def plan_recovery(plan, manifest, recorded, queued):
             raise ValueError(f"Wait for outstanding {stage} subsets before recovery")
         active[stage] = job
     retry, reasons, locks = {}, {}, {}
-    recovery = dict(
-        indices=retry,
-        reasons=reasons,
-        active=active,
-        locks=locks,
-        previous=recorded.previous,
-        receipt=recorded.receipt,
-    )
+    recovery = {
+        "indices": retry,
+        "reasons": reasons,
+        "active": active,
+        "locks": locks,
+        "previous": recorded.previous,
+        "receipt": recorded.receipt,
+    }
     if "collect" in active:
         raise ValueError("Collector is still queued or running. Wait for it to finish")
     published = evidence.published_run(manifest)
@@ -507,6 +519,7 @@ def recover(args):
             return
         require_capacity(history, active, recovery["indices"])
         if args.live:
+            preflight.require_report(reference=plan["preflight"])
             release_stale(manifest, recovery["locks"])
         submit(
             args,
@@ -522,6 +535,8 @@ def worker(args):
     plan = load_json(args.plan)
     manifest = check_plan(plan)
     stage = args.stage
+    preflight.require_report(reference=plan["preflight"], gpu=True)
+    os.environ["PINGLAB_PREFLIGHT_REPORT"] = plan["preflight"]["path"]
     if stage == "collect":
         if plan.get("backup"):
             os.environ["PINGLAB_RERUN_BACKUP"] = plan["backup"]

@@ -8,7 +8,9 @@ from experiments.exp022.code.evidence import TrainingBank
 from libraries.hpc.provenance import file_sha256, write_json_atomic
 
 
-@pytest.mark.parametrize("student", recipe.STUDENT_CELLS, ids=lambda row: row["name"])
+@pytest.mark.parametrize(
+    "student", recipe.configuration()["students"], ids=lambda row: row["name"]
+)
 def test_student_loads_matched_parents_and_detects_corruption(tmp_path, student):
     bank = TrainingBank(tmp_path, {"id": "working-bank"}, {})
     cfg = recipe.artificial_configuration(
@@ -26,14 +28,14 @@ def test_student_loads_matched_parents_and_detects_corruption(tmp_path, student)
         weights["W_ff.0"] = torch.tensor([[2.0 if kind == "ping" else 1.0]])
         path = directory / "weights_final.pth"
         torch.save(weights, path)
-        pin = dict(epoch=50, filename=path.name, sha256=file_sha256(path))
+        pin = {"epoch": 50, "filename": path.name, "sha256": file_sha256(path)}
         write_json_atomic(
             directory / "metrics.json",
-            dict(
-                training_cell_name=name,
-                config=settings,
-                checkpoints={"final_epoch": pin},
-            ),
+            {
+                "training_cell_name": name,
+                "config": settings,
+                "checkpoints": {"final_epoch": pin},
+            },
         )
 
     pins = evidence.parent_checkpoints(bank, student)

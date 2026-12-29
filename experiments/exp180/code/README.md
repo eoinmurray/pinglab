@@ -19,12 +19,17 @@ select a single exp022 bank and its six seed-42 students in [dataset.py](dataset
 
 ## Scientific execution
 
+**Before using the new v13 bank**, complete the [exp180 migration checklist](../README.md).
+Exp180 can verify the merged `run.json` fingerprint. It still needs readers
+for the three-file model folders and must regenerate the fixed-image
+recordings and epoch-50 reference measurements.
+
 The [readiness report](../../rerun-readiness.md) covers the code checks and
 backup layout. New computations require a complete exp022 v9 or v10 bank in
 `experiments/exp022/data/live/compute/`. The `details.json` index locates the
 models in `trXX/<condition>/<model>/seeds/<seed>/` across all seven TRs.
 The 34 fixed-image recordings are under `probe/` in their seed-42 directories.
-Use the [exp022 layout](../../exp022/code/README.md#output-layout) for the condition names.
+Use the archived index for these condition names. The current exp022 layout shares controls across sweeps and omits TR-07.
 Selection validates all 18 TR-02 artificial-inhibition runs and their matched
 parents. For v10, it also verifies the three full-MNIST TR-01 students.
 The original artificial-inhibition and decision-budget comparisons retain

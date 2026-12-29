@@ -74,16 +74,16 @@ def history(result, cfg):
         ):
             raise ValueError("Incomplete native validation draw set")
         records.append(
-            dict(
-                epoch=epoch,
-                samples=row["train_examples"],
-                train_loss=sum(losses[epoch]) / len(losses[epoch]),
-                val_loss=row["validation_cross_entropies"][OBJECTIVE],
-                val_accuracy_pct=100 * row["validation_accuracy"],
-                val_e_hz=validation["population_rates_hz"]["E"],
-                val_i_hz=validation["population_rates_hz"]["I"],
-                grad_norm=gradient["mean"],
-            )
+            {
+                "epoch": epoch,
+                "samples": row["train_examples"],
+                "train_loss": sum(losses[epoch]) / len(losses[epoch]),
+                "val_loss": row["validation_cross_entropies"][OBJECTIVE],
+                "val_accuracy_pct": 100 * row["validation_accuracy"],
+                "val_e_hz": validation["population_rates_hz"]["E"],
+                "val_i_hz": validation["population_rates_hz"]["I"],
+                "grad_norm": gradient["mean"],
+            }
         )
     best = min(
         records, key=lambda r: (r["val_loss"], -r["val_accuracy_pct"], r["epoch"])
